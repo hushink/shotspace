@@ -1,0 +1,97 @@
+{
+  "$schema": "https://biomejs.dev/schemas/latest/schema.json",
+  "assist": {
+    "actions": {
+      "source": {
+        "organizeImports": "on",
+        "useSortedPackageJson": "on"
+      }
+    },
+    "enabled": true,
+    "includes": [
+      "**",
+      "!dist/**",
+      "!coverage/**",
+      "!node_modules/**",
+      "!build/**",
+      "!scripts/**",
+      "!python/**",
+      "!crates/**",
+      "!.agents/**",
+      "!.zcode/**",
+      "!pnpm-lock.yaml",
+      "!*.svg"
+    ]
+  },
+  "css": {
+    "parser": {
+      "cssModules": true
+    }
+  },
+  "formatter": {
+    "attributePosition": "auto",
+    "bracketSameLine": false,
+    "bracketSpacing": true,
+    "enabled": true,
+    "expand": "auto",
+    "formatWithErrors": false,
+    "includes": [
+      "**",
+      "!dist/**",
+      "!coverage/**",
+      "!node_modules/**",
+      "!build/**",
+      "!scripts/**",
+      "!python/**",
+      "!crates/**",
+      "!.agents/**",
+      "!.zcode/**",
+      "!packages/client/src/client/**",
+      "!packages/client/src/schema.d.ts",
+      "!packages/client/openapi.json",
+      "!pnpm-lock.yaml",
+      "!*.svg"
+    ],
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineEnding": "lf",
+    "lineWidth": 80,
+    "useEditorconfig": true
+  },
+  "javascript": {
+    "formatter": {
+      "quoteStyle": "single"
+    }
+  },
+  "linter": {
+    "enabled": true,
+    "includes": [
+      "**",
+      "!dist/**",
+      "!coverage/**",
+      "!node_modules/**",
+      "!build/**",
+      "!scripts/**",
+      "!python/**",
+      "!crates/**",
+      "!.agents/**",
+      "!.zcode/**",
+      "!packages/client/src/client/**",
+      "!packages/client/src/schema.d.ts",
+      "!packages/client/openapi.json",
+      "!pnpm-lock.yaml",
+      "!*.svg"
+    ],
+    "rules": {
+      "preset": "recommended",
+      "suspicious": {
+        "noUnsafeDeclarationMerging": "off"
+      }
+    }
+  },
+  "vcs": {
+    "clientKind": "git",
+    "enabled": true,
+    "useIgnoreFile": true
+  }
+}

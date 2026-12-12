@@ -1,0 +1,534 @@
+import { Box, Flex, Grid, Text } from '@chakra-ui/react';
+import { type ChangeEvent, useState } from 'react';
+import { useApp } from '../../app/AppContext';
+import { formatDate } from '../../app/appState';
+import { isDesktop, issueLicense } from '../../app/backend';
+import { copyText } from '../../app/clipboard';
+import {
+  downloadText,
+  keysToCsv,
+  storeFilename,
+} from '../../app/storeTransfer';
+import { icons } from '../../components/ui/Icons';
+import {
+  Field,
+  KButton,
+  PageHeader,
+  Panel,
+  SectionHeader,
+  TextInput,
+} from '../../components/ui/Primitives';
+
+const presets = [
+  { label: 'PRO 365', days: 365, windows: 5 },
+  { label: 'BASIC 30', days: 30, windows: 1 },
+  { label: '试用 7', days: 7, windows: 1 },
+] as const;
+
+export function GeneratePage() {
+  const { state, dispatch } = useApp();
+  const [customerOpen, setCustomerOpen] = useState(false);
+  const customer = state.customers.find(
+    (item) => item.id === state.generation.customerId,
+  );
+  const generated = state.lastGenerated
+    ? state.customers.find(
+        (item) => item.id === state.lastGenerated?.customerId,
+      )
+    : undefined;
+  const expiryHint = state.generation.start
+    ? formatDate(
+        new Date(
+          new Date(`${state.generation.start}T00:00:00`).getTime() +
+            ((Number.parseInt(state.generation.days, 10) || 1) - 1) * 86400000,
+        ),
+      )
+    : '签发后计算';
+
+  const handleCopy = (text: string) => {
+    dispatch({ type: 'SHOW_TOAST', message: '密钥已复制', tone: 'jade' });
+    void copyText(text);
+  };
+
+  const handleGenerate = async (exported: boolean) => {
+    if (!isDesktop()) {
+      dispatch({ type: 'GENERATE_KEY', exported });
+      return;
+    }
+
+    try {
+      const result = await issueLicense({
+        customerId: state.generation.customerId,
+        plan: state.generation.plan,
+        start: state.generation.start,
+        days: Number.parseInt(state.generation.days, 10) || 0,
+        windows: Number.parseInt(state.generation.windows, 10) || 0,
+        machine: state.generation.machine,
+        note: state.generation.note,
+      });
+      if (!result) return;
+
+      const owner =
+        result.snapshot.customers.find(
+          (item) => item.id === result.key.customerId,
+        )?.name ?? '客户';
+      dispatch({
+        type: 'HYDRATE',
+        snapshot: result.snapshot,
+        lastGenerated: {
+          serial: result.key.serial,
+          customerId: result.key.customerId,
+        },
+      });
+      dispatch({
+        type: 'SHOW_TOAST',
+        message: exported
+          ? `密钥已生成并导出 · 已售给${owner}`
+          : `密钥已生成 · 已售给${owner}`,
+        tone: 'jade',
+      });
+      if (exported) {
+        downloadText(
+          storeFilename('csv'),
+          keysToCsv([result.key], result.snapshot.customers),
+          'text/csv;charset=utf-8',
+        );
+      }
+    } catch (error) {
+      dispatch({
+        type: 'SHOW_TOAST',
+        message: String(error),
+        tone: 'red',
+      });
+    }
+  };
+
+  const field = (name: keyof typeof state.generation) => ({
+    value: state.generation[name],
+    onChange: (event: ChangeEvent<HTMLInputElement>) =>
+      dispatch({
+        type: 'SET_GENERATION_FIELD',
+        field: name,
+        value: event.target.value,
+      }),
+  });
+
+  return (
+    <Flex direction="column" gap="20px" height="full">
+      <PageHeader
+        eyebrow="生成密钥 / GENERATE"
+        title="生成密钥"
+        description="绑定客户与机器码后签发，生成即售出并锁定参数"
+        actions={
+          <>
+            <KButton
+              variant="secondary"
+              onClick={() => dispatch({ type: 'RESET_GENERATION' })}
+            >
+              清空
+            </KButton>
+            <KButton
+              variant="primary"
+              onClick={() => void handleGenerate(true)}
+            >
+              <icons.exportFile size={12} />
+              生成并导出
+            </KButton>
+          </>
+        }
+      />
+
+      <Flex
+        gap="18px"
+        flex="1"
+        minH="0"
+        direction={{ base: 'column', xl: 'row' }}
+      >
+        <Panel flex="1" display="flex" flexDirection="column" minH="480px">
+          <SectionHeader title="签发参数" subtitle="SIGN · HMAC-SHA256" />
+          <Flex
+            direction="column"
+            gap="14px"
+            px="18px"
+            py="16px"
+            flex="1"
+            overflowY="auto"
+          >
+            <Grid
+              templateColumns={{ base: '1fr', lg: 'minmax(0, 1fr) 300px' }}
+              gap="12px"
+            >
+              <Field id="plan" label="套餐名" hint="可自定义 · 右侧为快捷预设">
+                <TextInput id="plan" {...field('plan')} />
+              </Field>
+              <Flex gap="6px" align="end">
+                {presets.map((preset) => (
+                  <Box
+                    as="button"
+                    key={preset.label}
+                    flex="1"
+                    px="8px"
+                    py="8px"
+                    borderWidth="1px"
+                    borderColor={
+                      state.generation.days === String(preset.days) &&
+                      state.generation.windows === String(preset.windows)
+                        ? 'goldDim'
+                        : 'line'
+                    }
+                    bg={
+                      state.generation.days === String(preset.days) &&
+                      state.generation.windows === String(preset.windows)
+                        ? 'goldWash'
+                        : 'ink'
+                    }
+                    color={
+                      state.generation.days === String(preset.days) &&
+                      state.generation.windows === String(preset.windows)
+                        ? 'gold'
+                        : 'textSub'
+                    }
+                    fontSize="10px"
+                    whiteSpace="nowrap"
+                    _hover={{ borderColor: 'goldDim', color: 'gold' }}
+                    onClick={() =>
+                      dispatch({
+                        type: 'APPLY_PRESET',
+                        plan: preset.label,
+                        days: preset.days,
+                        windows: preset.windows,
+                      })
+                    }
+                  >
+                    {preset.label}
+                  </Box>
+                ))}
+              </Flex>
+            </Grid>
+
+            <Grid
+              templateColumns={{ base: '1fr', lg: 'repeat(3, minmax(0, 1fr))' }}
+              gap="12px"
+            >
+              <Field
+                id="start"
+                label="生效起始日（可选）"
+                hint="留空为签发即生效"
+              >
+                <TextInput id="start" type="date" {...field('start')} />
+              </Field>
+              <Field
+                id="days"
+                label="有效期（天）"
+                hint={`可空 · 到期 ${expiryHint}`}
+              >
+                <TextInput id="days" type="number" {...field('days')} />
+              </Field>
+              <Field id="windows" label="窗口额度" hint="实例数">
+                <TextInput
+                  id="windows"
+                  type="number"
+                  min={1}
+                  {...field('windows')}
+                />
+              </Field>
+            </Grid>
+
+            <Field
+              id="machine"
+              label="绑定机器码（必填）"
+              hint="必填 · 一码一机"
+            >
+              <TextInput
+                id="machine"
+                placeholder="例如 4F2A-91C7-BD30-8E55"
+                fontFamily="mono"
+                {...field('machine')}
+              />
+            </Field>
+
+            <Box position="relative">
+              <Field
+                id="customer"
+                label="客户（必填）"
+                hint="必填 · 生成即售出并锁定"
+              >
+                <Box
+                  as="button"
+                  id="customer"
+                  width="full"
+                  height="34px"
+                  display="flex"
+                  alignItems="center"
+                  gap="8px"
+                  px="11px"
+                  bg="ink"
+                  borderWidth="1px"
+                  borderColor={customerOpen ? 'gold' : 'line'}
+                  textAlign="left"
+                  _hover={{ borderColor: 'goldDim' }}
+                  onClick={() => setCustomerOpen((value) => !value)}
+                >
+                  <Text
+                    flex="1"
+                    fontSize="11px"
+                    color={customer ? 'textMain' : 'textFaint'}
+                    truncate
+                  >
+                    {customer
+                      ? `${customer.name} · ${customer.contactType} ${customer.contact}`
+                      : '选择客户'}
+                  </Text>
+                  <icons.chevronDown
+                    size={12}
+                    color="var(--chakra-colors-textFaint)"
+                  />
+                </Box>
+              </Field>
+
+              {customerOpen ? (
+                <>
+                  <Box
+                    position="fixed"
+                    inset="0"
+                    zIndex="8"
+                    onClick={() => setCustomerOpen(false)}
+                  />
+                  <Box
+                    position="absolute"
+                    top="calc(100% + 4px)"
+                    left="0"
+                    right="0"
+                    zIndex="9"
+                    bg="ink"
+                    borderWidth="1px"
+                    borderColor="line"
+                    boxShadow="0 18px 40px rgba(0,0,0,0.5)"
+                    maxH="260px"
+                    overflowY="auto"
+                  >
+                    {state.customers.map((item) => (
+                      <Flex
+                        as="button"
+                        key={item.id}
+                        width="full"
+                        px="12px"
+                        py="9px"
+                        gap="8px"
+                        align="center"
+                        borderBottomWidth="1px"
+                        borderColor="lineSoft"
+                        _hover={{ bg: 'panelHi' }}
+                        onClick={() => {
+                          dispatch({
+                            type: 'SET_GENERATION_FIELD',
+                            field: 'customerId',
+                            value: item.id,
+                          });
+                          setCustomerOpen(false);
+                        }}
+                      >
+                        <Text fontSize="10px" color="textMain">
+                          {item.name}
+                        </Text>
+                        <Box flex="1" />
+                        <Text
+                          fontFamily="mono"
+                          fontSize="8.5px"
+                          color="textFaint"
+                        >
+                          {item.contactType} {item.contact}
+                        </Text>
+                      </Flex>
+                    ))}
+                    <Flex
+                      as="button"
+                      width="full"
+                      px="12px"
+                      py="10px"
+                      gap="7px"
+                      align="center"
+                      color="gold"
+                      fontSize="10px"
+                      onClick={() => {
+                        setCustomerOpen(false);
+                        dispatch({ type: 'START_NEW_CUSTOMER' });
+                      }}
+                    >
+                      <icons.userPlus size={12} />
+                      新建客户
+                    </Flex>
+                  </Box>
+                </>
+              ) : null}
+            </Box>
+
+            <Field id="note" label="备注" hint="仅本地可见">
+              <TextInput
+                id="note"
+                placeholder="例如 2026-03 客诉补发"
+                {...field('note')}
+              />
+            </Field>
+
+            <Flex
+              align="center"
+              gap="12px"
+              px="14px"
+              py="12px"
+              bg="ink"
+              borderWidth="1px"
+              borderColor="lineSoft"
+              flexWrap="wrap"
+            >
+              <Box minW="0">
+                <Text fontFamily="mono" fontSize="8.5px" color="textFaint">
+                  签名预览 · SAMPLE
+                </Text>
+                <Text
+                  fontFamily="mono"
+                  fontSize="15px"
+                  color="gold"
+                  letterSpacing="0.06em"
+                  mt="4px"
+                >
+                  LA4F-9C2D-7E1B-30AA
+                </Text>
+              </Box>
+              <Box flex="1" />
+              <Box textAlign="right">
+                <Text fontFamily="mono" fontSize="8.5px" color="textFaint">
+                  签发后状态
+                </Text>
+                <Text fontFamily="mono" fontSize="9px" color="gold" mt="3px">
+                  已售出 · {customer?.name ?? '—'} · 参数锁定
+                </Text>
+              </Box>
+            </Flex>
+          </Flex>
+
+          <Flex
+            align="center"
+            justify="space-between"
+            gap="14px"
+            px="18px"
+            py="12px"
+            borderTopWidth="1px"
+            borderColor="lineSoft"
+            flexWrap="wrap"
+          >
+            <Text fontFamily="mono" fontSize="9px" color="textFaint">
+              客户与机器码必填，生成即售出并锁定套餐、区间与机器码
+            </Text>
+            <KButton
+              variant="primary"
+              onClick={() => void handleGenerate(false)}
+            >
+              <icons.key size={12} />
+              生成密钥
+            </KButton>
+          </Flex>
+        </Panel>
+
+        <Flex
+          direction="column"
+          gap="16px"
+          width={{ base: 'full', xl: '400px' }}
+          flexShrink={0}
+        >
+          <Panel>
+            <SectionHeader
+              title="本次生成"
+              subtitle="GENERATED"
+              py="11px"
+              px="18px"
+            >
+              {generated ? (
+                <Text fontFamily="mono" fontSize="8.5px" color="jade">
+                  1 枚 · 已售给{generated.name}
+                </Text>
+              ) : null}
+            </SectionHeader>
+            <Flex direction="column" gap="10px" px="18px" py="14px">
+              <Flex align="center" gap="8px">
+                <Box flex="1" minW="0">
+                  <Text
+                    fontFamily="mono"
+                    fontSize="9.5px"
+                    color="textMain"
+                    truncate
+                  >
+                    {state.lastGenerated?.serial ?? '—'}
+                  </Text>
+                </Box>
+                <KButton
+                  variant="secondary"
+                  size="sm"
+                  borderWidth="0"
+                  px="4px"
+                  color="gold"
+                  onClick={() =>
+                    state.lastGenerated
+                      ? handleCopy(state.lastGenerated.serial)
+                      : undefined
+                  }
+                >
+                  复制
+                </KButton>
+              </Flex>
+              <Text fontFamily="mono" fontSize="8.5px" color="textFaint">
+                {generated
+                  ? `已写入本地密钥库并售给${generated.name}，参数已锁定`
+                  : '生成后自动写入本地密钥库，并绑定所选客户'}
+              </Text>
+            </Flex>
+          </Panel>
+
+          <Panel flex="1" display="flex" flexDirection="column">
+            <SectionHeader title="签发规则" subtitle="SIGN RULES" />
+            <Flex direction="column" gap="10px" px="18px" py="14px">
+              {[
+                ['签名方式', 'HMAC-SHA256 · 本机私钥'],
+                ['格式', '4 组 4 位 · 共 16 字符'],
+                ['绑定', '必填绑定机器码，一码一机'],
+                ['套餐', '自定义名称 · 天数 · 窗口'],
+                ['售出', '生成即售出 · 参数锁定不可修改'],
+              ].map(([name, value]) => (
+                <Flex key={name} justify="space-between" gap="12px" minW="0">
+                  <Text fontSize="9.5px" color="textFaint" flexShrink={0}>
+                    {name}
+                  </Text>
+                  <Text
+                    fontFamily="mono"
+                    fontSize="9px"
+                    color="textSub"
+                    textAlign="right"
+                  >
+                    {value}
+                  </Text>
+                </Flex>
+              ))}
+            </Flex>
+            <Box flex="1" />
+            <Flex
+              gap="10px"
+              align="flex-start"
+              px="18px"
+              py="12px"
+              borderTopWidth="1px"
+              borderColor="lineSoft"
+              color="textFaint"
+            >
+              <Box color="gold" flexShrink={0} mt="1px">
+                <icons.info size={13} />
+              </Box>
+              <Text fontSize="9px" lineHeight="1.6">
+                私钥仅存于本机，丢失后无法再次签发出可验签的序列号，请定期备份密钥库。
+              </Text>
+            </Flex>
+          </Panel>
+        </Flex>
+      </Flex>
+    </Flex>
+  );
+}

@@ -1,0 +1,33 @@
+{
+  "name": "shotspace",
+  "private": true,
+  "repository": {
+    "url": "https://gitee.com/hushink/shotspace.git"
+  },
+  "author": {
+    "name": "hushink",
+    "email": "weilanzhuan@gmail.com",
+    "url": "https://github.com/hushink"
+  },
+  "scripts": {
+    "check": "biome check --write",
+    "format": "biome format --write",
+    "keygen:build": "pnpm --dir apps/keygen/host exec tauri build --config tauri.conf.json",
+    "keygen:dev": "pnpm --dir apps/keygen/host exec tauri dev --config tauri.conf.json",
+    "lint": "biome check .",
+    "prepare": "simple-git-hooks",
+    "tauri:build": "pnpm --dir apps/shotspace/host exec tauri build --config tauri.conf.json",
+    "tauri:dev": "pnpm --dir apps/shotspace/host exec tauri dev --config tauri.conf.json",
+    "typecheck": "pnpm -r typecheck"
+  },
+  "simple-git-hooks": {
+    "pre-commit": "pnpm check",
+    "pre-push": "pnpm format"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "catalog:dev",
+    "@tauri-apps/cli": "catalog:tauridev",
+    "simple-git-hooks": "catalog:dev"
+  },
+  "packageManager": "pnpm@12.27.0+sha512.49a274cf0cd4b3674b4f03c089f686cd7437083d35f4393146f9262c1b3bb7cede18743b849b4d28c48b693952597e8f59da02115c53142b691e38e852088d05"
+}

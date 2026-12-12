@@ -1,0 +1,76 @@
+packages:
+  - "apps/shotspace/frontend"
+  - "apps/keygen/frontend"
+  - "packages/*"
+allowBuilds:
+  esbuild: true
+cacheDir: node_modules/.cache
+catalogs:
+  tauridev:
+    "@tauri-apps/cli": "^2.13.0"
+  #  tauri:
+  dev:
+    "@biomejs/biome": "^2.6.10"
+    "@rslib/core": "^1.1.2"
+    "@rstest/adapter-rslib": "^0.12.6"
+    "@rstest/core": "^0.12.6"
+    "@types/node": "^26.6.12"
+    "typescript": "^7.0.2"
+    "@rsbuild/core": "^2.3.10"
+    "@rsbuild/plugin-react": "^2.1.1"
+    "@rstest/adapter-rsbuild": "^0.12.6"
+    "@testing-library/dom": "^10.4.2"
+    "@testing-library/jest-dom": "^8.0.0"
+    "@testing-library/react": "^16.3.3"
+    "@types/react": "^19.3.3"
+    "@types/react-dom": "^19.3.0"
+    "happy-dom": "^21.0.4"
+    "@chakra-ui/cli": "^3.38.0"
+    "@hey-api/openapi-ts": "^0.99.0"
+    "@hey-api/vite-plugin": "^0.3.2"
+    "simple-git-hooks": "^2.14.0"
+  react:
+    "react": "^19.3.1"
+    "react-dom": "^19.3.1"
+
+  app:
+    "@chakra-ui/react": "^3.38.0"
+    "@emotion/react": "^11.14.0"
+    "@tanstack/react-query": "^5.108.7"
+    "@tanstack/react-router": "^1.171.0"
+    "@tanstack/react-store": "^0.11.4"
+    "@tanstack/react-hotkeys": "^0.35.0"
+    "@tanstack/highlight": "^1.2.12"
+    "@tanstack/ai": "^1.13.1"
+    "@xyflow/react": "^13.1.0"
+    "lucide-react": "^1.89.0"
+    "zod": "^4.6.7"
+    "ofetch": "^1.5.1"
+    "@tauri-apps/api": "^2.13.0"
+    "@tauri-apps/plugin-clipboard-manager": "^2.5.0"
+    "@tauri-apps/plugin-dialog": "^2.9.0"
+    "@tauri-apps/plugin-log": "^2.10.2"
+minimumReleaseAgeExclude:
+  - "lucide-react@1.66.0"
+  - "@biomejs/biome@2.6.10"
+  - "@biomejs/cli-android-arm64@2.6.10"
+  - "@biomejs/cli-android-x64@2.6.10"
+  - "@biomejs/cli-darwin-arm64@2.6.10"
+  - "@biomejs/cli-darwin-x64@2.6.10"
+  - "@biomejs/cli-linux-arm64-musl@2.6.10"
+  - "@biomejs/cli-linux-arm64@2.6.10"
+  - "@biomejs/cli-linux-x64-musl@2.6.10"
+  - "@biomejs/cli-linux-x64@2.6.10"
+  - "@biomejs/cli-win32-arm64@2.6.10"
+  - "@biomejs/cli-win32-x64@2.6.10"
+  - "@tanstack/query-core@5.108.6"
+  - "@tanstack/react-query@5.108.6"
+  - "@tanstack/react-router@1.171.0"
+  - "@tanstack/router-core@1.172.0"
+permissions:
+  "@tanstack/ai":
+    skills: false
+  "@tanstack/react-router":
+    skills: false
+  simple-git-hooks:
+    build: true

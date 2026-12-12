@@ -1,0 +1,48 @@
+{
+  "name": "shotspace",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "build": "rsbuild build",
+    "check": "biome check --write",
+    "dev": "rsbuild",
+    "format": "biome format --write",
+    "gen:theme-types": "chakra typegen ./src/theme/theme.ts",
+    "preview": "rsbuild preview",
+    "test": "rstest",
+    "test:watch": "rstest --watch"
+  },
+  "dependencies": {
+    "@chakra-ui/react": "catalog:app",
+    "@emotion/react": "catalog:app",
+    "@tanstack/ai": "catalog:app",
+    "@tanstack/react-query": "catalog:app",
+    "@tanstack/react-router": "catalog:app",
+    "@tanstack/react-store": "catalog:app",
+    "@tauri-apps/api": "catalog:app",
+    "@tauri-apps/plugin-clipboard-manager": "catalog:app",
+    "@tauri-apps/plugin-dialog": "catalog:app",
+    "@tauri-apps/plugin-log": "catalog:app",
+    "@xyflow/react": "catalog:app",
+    "lucide-react": "catalog:app",
+    "react": "catalog:react",
+    "react-dom": "catalog:react",
+    "zod": "catalog:app"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "catalog:dev",
+    "@chakra-ui/cli": "catalog:dev",
+    "@rsbuild/core": "catalog:dev",
+    "@rsbuild/plugin-react": "catalog:dev",
+    "@rstest/adapter-rsbuild": "catalog:dev",
+    "@rstest/core": "catalog:dev",
+    "@testing-library/dom": "catalog:dev",
+    "@testing-library/jest-dom": "catalog:dev",
+    "@testing-library/react": "catalog:dev",
+    "@types/node": "catalog:dev",
+    "@types/react": "catalog:dev",
+    "@types/react-dom": "catalog:dev",
+    "happy-dom": "catalog:dev",
+    "typescript": "catalog:dev"
+  }
+}
