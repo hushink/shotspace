@@ -2,7 +2,7 @@
 //!
 //! 本模块只定义数据与状态迁移规则；窗口扫描、前台租约、识别与执行由后续运行时模块实现。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
@@ -626,6 +626,190 @@ impl Snapshot {
     }
 }
 
+/// 事件级别。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EventLevel {
+    /// 信息。
+    Info,
+    /// 警告。
+    Warn,
+    /// 错误。
+    Error,
+}
+
+/// 运行时事件。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeEvent {
+    /// 事件时间（Unix 毫秒）。
+    pub at_ms: i64,
+    /// 关联实例；服务级事件为空。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<InstanceId>,
+    /// 事件内容。
+    pub kind: RuntimeEventKind,
+}
+
+impl RuntimeEvent {
+    /// 构造事件。
+    pub fn new(at_ms: i64, instance_id: Option<InstanceId>, kind: RuntimeEventKind) -> Self {
+        Self {
+            at_ms,
+            instance_id,
+            kind,
+        }
+    }
+}
+
+/// 事件类型。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum RuntimeEventKind {
+    /// 服务生命周期变化。
+    ServiceStateChanged {
+        /// 原状态。
+        from: RuntimeState,
+        /// 目标状态。
+        to: RuntimeState,
+    },
+    /// 实例状态变化。
+    InstanceStateChanged {
+        /// 原状态。
+        from: InstanceState,
+        /// 目标状态。
+        to: InstanceState,
+    },
+    /// 实例接管窗口。
+    InstanceBound {
+        /// 窗口指纹。
+        fingerprint: String,
+        /// 绑定的方案。
+        plan_id: PlanId,
+    },
+    /// 实例丢失窗口。
+    InstanceLost {
+        /// 窗口指纹。
+        fingerprint: String,
+        /// 原因。
+        reason: String,
+    },
+    /// 一轮开始。
+    RoundStarted {
+        /// 路线 ID。
+        route_id: RouteId,
+        /// 轮次。
+        round: u32,
+    },
+    /// 一轮结算。
+    RoundSettled {
+        /// 路线 ID。
+        route_id: RouteId,
+        /// 轮次。
+        round: u32,
+        /// 完成步骤数。
+        steps_completed: u32,
+        /// 用时（毫秒）。
+        duration_ms: i64,
+    },
+    /// 步骤成功。
+    StepSucceeded {
+        /// 环节 ID。
+        stage_id: StageId,
+        /// 步骤下标。
+        step_index: u32,
+    },
+    /// 步骤失败。
+    StepFailed {
+        /// 环节 ID。
+        stage_id: StageId,
+        /// 步骤下标。
+        step_index: u32,
+        /// 当前尝试次数。
+        attempt: u32,
+        /// 最大尝试次数。
+        max_attempts: u32,
+        /// 原因。
+        reason: String,
+    },
+    /// 通知。
+    Notification {
+        /// 级别。
+        level: EventLevel,
+        /// 内容。
+        message: String,
+    },
+    /// 日志。
+    Log {
+        /// 级别。
+        level: EventLevel,
+        /// 内容。
+        message: String,
+    },
+}
+
+/// 最近事件的有界缓冲。
+#[derive(Debug, Clone, PartialEq)]
+pub struct EventBuffer {
+    capacity: usize,
+    events: VecDeque<RuntimeEvent>,
+}
+
+impl EventBuffer {
+    /// 默认容量（设计稿事件流 50 条）。
+    pub const DEFAULT_CAPACITY: usize = 50;
+
+    /// 构造缓冲区；容量为 0 时按 1 处理。
+    pub fn new(capacity: usize) -> Self {
+        let capacity = capacity.max(1);
+        Self {
+            capacity,
+            events: VecDeque::with_capacity(capacity),
+        }
+    }
+
+    /// 容量。
+    pub fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// 当前事件数。
+    pub fn len(&self) -> usize {
+        self.events.len()
+    }
+
+    /// 是否为空。
+    pub fn is_empty(&self) -> bool {
+        self.events.is_empty()
+    }
+
+    /// 追加事件；超出容量时丢弃最旧的一条并返回它。
+    pub fn push(&mut self, event: RuntimeEvent) -> Option<RuntimeEvent> {
+        let dropped = if self.events.len() == self.capacity {
+            self.events.pop_front()
+        } else {
+            None
+        };
+        self.events.push_back(event);
+        dropped
+    }
+
+    /// 按时间顺序读取全部事件。
+    pub fn recent(&self) -> impl Iterator<Item = &RuntimeEvent> {
+        self.events.iter()
+    }
+}
+
+impl Default for EventBuffer {
+    fn default() -> Self {
+        Self::new(Self::DEFAULT_CAPACITY)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1024,5 +1208,103 @@ mod tests {
 
         let unknown = serde_json::to_value(RecognitionResult::Unknown).expect("未知");
         assert_eq!(unknown["kind"], "unknown");
+    }
+
+    #[test]
+    fn runtime_event_serializes_with_optional_instance() {
+        let event = RuntimeEvent::new(
+            1_000,
+            Some(InstanceId::from("i-1")),
+            RuntimeEventKind::StepSucceeded {
+                stage_id: "s1".into(),
+                step_index: 2,
+            },
+        );
+        let json = serde_json::to_value(&event).expect("序列化");
+        assert_eq!(json["atMs"], 1_000);
+        assert_eq!(json["instanceId"], "i-1");
+        assert_eq!(json["kind"]["type"], "stepSucceeded");
+        assert_eq!(json["kind"]["stepIndex"], 2);
+
+        let decoded: RuntimeEvent = serde_json::from_value(json).expect("反序列化");
+        assert_eq!(decoded, event);
+    }
+
+    #[test]
+    fn service_event_omits_instance_id() {
+        let event = RuntimeEvent::new(
+            0,
+            None,
+            RuntimeEventKind::ServiceStateChanged {
+                from: RuntimeState::Stopped,
+                to: RuntimeState::Starting,
+            },
+        );
+        let json = serde_json::to_value(&event).expect("序列化");
+        assert!(json.get("instanceId").is_none());
+        assert_eq!(json["kind"]["type"], "serviceStateChanged");
+        assert_eq!(json["kind"]["from"], "stopped");
+        assert_eq!(json["kind"]["to"], "starting");
+    }
+
+    #[test]
+    fn event_buffer_keeps_only_latest_events() {
+        let mut buffer = EventBuffer::new(2);
+        assert!(
+            buffer
+                .push(RuntimeEvent::new(
+                    1,
+                    None,
+                    RuntimeEventKind::Notification {
+                        level: EventLevel::Info,
+                        message: "a".into(),
+                    },
+                ))
+                .is_none()
+        );
+        assert!(
+            buffer
+                .push(RuntimeEvent::new(
+                    2,
+                    None,
+                    RuntimeEventKind::Notification {
+                        level: EventLevel::Info,
+                        message: "b".into(),
+                    },
+                ))
+                .is_none()
+        );
+        assert_eq!(buffer.len(), 2);
+
+        let dropped = buffer.push(RuntimeEvent::new(
+            3,
+            None,
+            RuntimeEventKind::Notification {
+                level: EventLevel::Info,
+                message: "c".into(),
+            },
+        ));
+        assert!(dropped.is_some());
+        assert_eq!(buffer.len(), 2);
+
+        let messages: Vec<&str> = buffer
+            .recent()
+            .map(|event| match &event.kind {
+                RuntimeEventKind::Notification { message, .. } => message.as_str(),
+                _ => "",
+            })
+            .collect();
+        assert_eq!(messages, vec!["b", "c"]);
+    }
+
+    #[test]
+    fn event_buffer_default_capacity_is_fifty() {
+        assert_eq!(EventBuffer::default().capacity(), 50);
+        assert!(EventBuffer::default().is_empty());
+    }
+
+    #[test]
+    fn zero_capacity_is_clamped_to_one() {
+        assert_eq!(EventBuffer::new(0).capacity(), 1);
     }
 }
