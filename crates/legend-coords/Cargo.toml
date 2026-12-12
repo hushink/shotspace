@@ -1,0 +1,19 @@
+[package]
+name = "legend-coords"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "传奇助手四套坐标转换：地图格 / 内部逻辑像素 / 客户区 / 屏幕"
+
+[dependencies]
+serde = { workspace = true, optional = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[features]
+default = []
+serde = ["dep:serde"]

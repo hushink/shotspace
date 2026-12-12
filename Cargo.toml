@@ -4,6 +4,7 @@ members = [
     "apps/shotspace/host",
     "apps/keygen/host",
     "crates/license-core",
+    "crates/legend-coords",
 ]
 
 [workspace.dependencies]
@@ -41,6 +42,7 @@ tauri-plugin-autostart = { version = "2"}
 
 # Internal Crates
 license-core = { path = "crates/license-core" }
+legend-coords = { path = "crates/legend-coords" }
 
 [workspace.package]
 version = "0.1.0"

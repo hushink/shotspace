@@ -1,0 +1,415 @@
+# 传奇助手 · 原理与架构地图
+
+> **版本**：V2「墨金」· 定稿
+> **日期**：2026-12-12
+> **范围**：传奇助手主程序（`apps/shotspace`）+ 密钥中心（`apps/keygen`，仅到授权接口边界）
+> **设计基准**：`E:\设计图\传奇游戏辅助\V2\legend-assist-ink.pen` 主页面「墨金 · 重设计」；`keygen-ink.pen` 为独立签发工具设计
+> **代码基准**：`feature/plan-domain-model`（当前唯一业务代码 `apps/shotspace/host/src/plan.rs`）
+> **状态**：共享理解定稿；运行时、UI、客户端授权尚未实现
+> **图例**：✅ 代码已实现 · 🎯 设计稿明确 · 🧭 已确认决策 · 🚧 待建/待验证
+
+---
+
+## 0. 阅读说明
+
+- 本文件描述的是 **「原软件原理 + V2 目标架构」**，不是当前代码现状。
+- 现状只有方案域模型；运行时部分来自设计稿与 38 项确认。
+- 设计稿「备选版本 · 墨金」页已作废，以主页面为准。
+- 设计稿中的坐标、序列号、窗口尺寸等数值均为占位示例，不是真实参数。
+
+---
+
+## 1. 一句话原理
+
+传奇助手是 **Windows 本地多开挂机工具**：用窗口匹配规则自动接管最多 5 个传奇客户端，在 **前台时分复用**下按「方案 → 路线 → 环节 → 步骤」执行录制的键鼠/地图格坐标动作，用 **地图模板 + OCR/模板匹配** 读取 HP、地图、人物坐标等状态，支持顺序/随机轮转、补货、回城、日志与托盘；授权走 **机器码绑定 + 离线 Ed25519 验签**。keygen 是本地签发/核销工具。
+
+---
+
+## 2. 产品原则（不可违背）
+
+1. 全本地、离线验签、不采集账号数据。
+2. 无安装向导 / 欢迎页 / 环境检测；运行库与识别模型随包；首次打开直接进入未激活页。
+3. 一个实例只绑定一个方案；方案参数共享；窗口命中规则即自动接管。
+4. 改动即时生效、自动保存；成功可撤销、失败给原因、危险操作二次确认。
+5. 识别项数据类型固定且优先于识别方式；ROI 只能圈选，不手填。
+6. 必录 4 项（当前地图、人物坐标、自动挂机、自动捡物）缺一不可启动。
+7. 离线授权无法实时吊销；「吊销」只在 keygen 本地库作废，客户端靠到期 / 换号感知。
+8. AI 自动择优暂缓；轮转只保留顺序 / 随机。
+9. **实例隔离**：除前台键鼠输入必须串行外，实例之间不共享可变运行态，故障不扩散，资源不互相饿死。
+
+---
+
+## 3. 现状快照
+
+### 3.1 工程结构
+
+| 部分 | 现状 |
+|---|---|
+| Cargo workspace | `apps/shotspace/host`（Tauri 2 主程序壳）、`apps/keygen/host`（授权签发）、`crates/license-core`（离线序列号） |
+| 前端 | React 19 + Rsbuild 2 + Chakra 3 + TanStack + React Flow；pnpm workspace |
+| shotspace 前端 | ✅ 仍是 Rsbuild 模板占位；`theme.ts` 为空；无业务 UI |
+| keygen 前端 | ✅ overview / generate / keys / customers 四个功能区完整 |
+| shotspace host | ✅ 仅 `greet` 命令；`plan.rs` 为唯一业务模块；未依赖 `license-core` |
+| keygen host | ✅ SQLite + 8 个命令 + 签发/导入导出/验签 |
+| license-core | ✅ HMAC-SHA256 + 机器码 + 套餐（待换 Ed25519） |
+| 测试 | 40 个 Rust（plan 22、license-core 10、keygen db 8）；前端 21 keygen + 1 shotspace 占位 |
+
+### 3.2 已声明但未落地
+
+根 `Cargo.toml` 已声明但源码零引用 / 未进 `Cargo.lock` 的能力：`xcap`（WGC 截图）、`rustautogui` / `enigo` / `playact`（输入与行为树）、`image`（模板匹配）、`rusto-rs`（OCR）、`winit`（叠加层）、`rusqlite`（SQLite），以及 `tauri-plugin-store` / `tauri-plugin-updater` / `tauri-plugin-dialog` / `tauri-plugin-log` / `tauri-plugin-autostart` 等。
+
+OCR 模型资源已就位：`apps/shotspace/host/resources/ocr/ppocrv6_*.rten`。
+
+### 3.3 系统上下文
+
+```
+┌──────────────────────────────┐
+│ React 19 + Chakra 3 前端      │
+│ 工作台 / 方案 / 授权 / 设置    │
+└──────────────┬───────────────┘
+               │ Tauri 2 IPC（command / event）
+┌──────────────▼─────────────────────────────────────────┐
+│ Rust Host（单进程）                                     │
+│  plan 域模型 │ 窗口扫描/匹配 │ 前台租约调度              │
+│  截图(xcap WGC) │ 识别管线 │ 行为树执行(playact)        │
+│  存储(JSON+SQLite+logs) │ 授权客户端 │ 更新器 │ 托盘     │
+└──────┬────────────────┬────────────────┬───────────────┘
+       │ Win32 API       │ 本地文件/SQLite │ HTTPS
+  游戏客户端窗口      本地数据         更新清单/增量包
+┌──────────────────────────────┐
+│ Keygen（Tauri + SQLite）      │
+│ 客户 / 密钥 / 签发 / 核销      │
+└──────────────────────────────┘
+```
+
+---
+
+## 4. 运行时架构
+
+### 4.1 启动与授权
+
+- **状态机**：未激活（锁定）→ 激活 → 有效；到期 → 宽限只读 7 天 → 锁定。工作台、方案、窗口控制随状态解锁 / 降级。
+- **激活**：机器码（硬件指纹哈希）→ 多行粘贴序列号或导入 `.lic` → 本地 Ed25519 验签（约 1 秒）→ 进入工作台。
+- **套餐**：体验 7 天（限一次）/ PRO 365 天；窗口额度 5 个；换号不换机，本地数据保留。
+- **验签**：keygen 持私钥签发 `license.lic`，客户端内置公钥；现有 HMAC-SHA256 仅作开发期占位。🚧
+- **存储**：签名 `license.lic` + DPAPI 加密缓存；序列号不写日志。
+- **keygen**：本地 Tauri + SQLite；签发绑定「机器码 + 套餐 + 窗口数 + 有效期」的序列号 / 许可证；吊销只在本地库作废，客户端离线无法实时感知。
+
+### 4.2 窗口扫描与实例分配
+
+- 每 60 秒扫描；匹配字段：进程名 / 窗口标题 / 进程路径 / 应用名 / 窗口类名 / 窗口句柄 / 窗口尺寸；运算符：前缀 / 包含 / 正则（60 ms 超时）。
+- 规则组间 OR、组内 AND；命中后二次确认：≥1024×768、窗口可见、未最小化、进程未挂起、标题不含「更新」。
+- **冲突** 🧭：按方案库顺序首个命中者接管；保存时提示规则重叠；手动分配可覆盖自动结果，按窗口指纹记忆。
+- **指纹**：`hash(进程路径 + 窗口类名 + 标题中的区服 / 账号)`，不用 PID / 句柄，保证重启、改名后仍可识别。
+- 排除名单：加入后立即停止控制；额度按已绑定窗口计算。
+- **实例状态**：`Idle`（待运行）/ `Starting` / `Running`（运行中）/ `Frozen`（冻结）/ `Stopping` / `Abnormal`（异常）；UI 的「只读 / 已锁定」由授权覆盖在 `InstanceStatus` 上，不进入实例状态机。
+
+### 4.3 前台租约调度（核心）
+
+- **5 个实例 = 逻辑并发 + 前台时分复用**：同一时刻只有一个窗口接收真实键鼠输入；截图、识别、等待都在后台。
+- **步骤级租约** 🧭：实例只在需要输入时申请前台；一次租约执行一个完整步骤（若客户端失焦会关闭弹窗，则覆盖整个不可分割的交互组）；等待 / 识别 / 加载期间释放。
+- **租约上限 + 看门狗**：防止卡死；异常（死亡、回城、验证码）可插队；用户操作优先。
+- **前台切换**：`SetForegroundWindow` + `AttachThreadInput` / 模拟按键；切换后校验活动窗口；失败重试 → 实例异常。🚧 需原型验证（部分客户端用 DirectInput / raw input，可能拒绝合成输入）。
+- **执行单元**：方案模型编译成的 playact 行为树；步骤 = 动作节点 + 可选条件节点；重试 / 失败在环节级。
+
+**两层开关** 🧭：
+
+| 层级 | 字段 | 语义 |
+|---|---|---|
+| 总开关 | `AppRuntime.master_switch`（持久化） | 关 = 停止扫描 + 停止全部实例（会话内保留实例列表为「待运行」，重启后重建）；开 = 重新扫描，实例默认解冻并参与运行 |
+| 实例开关 | `Instance.frozen`（仅运行时，不持久化） | 临时冻结：停止输入 / 执行，但不关闭窗口、不移出队列、不销毁实例；解冻后原位置继续 |
+
+**有效运行条件**：
+`license.can_run() && master_switch && plan.enabled && !instance.frozen && route eligible && quota available`
+
+**三层动作**：
+
+| 动作 | 效果 |
+|---|---|
+| 冻结（实例开关关） | 停止输入，保留实例与队列位置，可随时解冻 |
+| 停止 | 终止实例任务、退出当前轮转队列，窗口回「待运行」 |
+| 加入排除名单 | 从候选列表移除，并按指纹阻止再次接管 |
+
+### 4.4 截图与识别
+
+**管线** 🧭：抓窗口图 → 预处理（OCR 走灰度通道，模板匹配 / 颜色兜底走彩色通道）→ ROI 转客户坐标并裁剪 → 并行识别全部 ROI → 合并成 `Snapshot`。
+
+- **节奏** 🧭：决策点批量（步骤开始 / 结束、路线切换、异常判定）+ 运行中 1–2 Hz 低频 HUD 刷新。
+- **四套坐标，全部双向可逆**（独立 crate `legend-coords`，参考外部 `game-layout` 重写而非复制）：
+  - **Map（地图格）**：`MapPoint {x, y}`；步骤存地图格，地图由环节 `map_name` 决定；同一环节不混录不同地图。
+  - **Internal（内部逻辑像素）**：1024×768 基准；ROI 存这一层（`BaseRect {x, y, w, h: f32}`），不随人物 / 镜头移动。
+  - **Client（客户区像素）**：运行时实时 `GetClientRect`；`ViewContext` 带客户区宽高。
+  - **Screen（桌面像素）**：`ViewContext.origin` 为客户区左上角屏幕坐标，可为负（多屏）。
+  - **换算对**：Map ↔ Internal（人物坐标 + 瓦片）、Internal ↔ Client（客户区宽高）、Client ↔ Screen（origin）、Map ↔ Client、Map ↔ Screen、Screen ↔ Map；Internal ↔ Screen 也要显式提供（组合 client）。
+  - **录制**：屏幕点击 → `screen_to_map`；**执行**：`map_to_screen`，目标不在可视区 → 小地图 / 分段。
+  - **ROI**：`CaptureGeometry::roi_to_region` 把 1024×768 基准矩形映射到截图像素；`CaptureGeometry::detect` 每实例自动检测 internal + DPI + canvas_top（Q37 B，不做模板配置）。
+  - **转换矩阵**：
+
+    | From \ To | Map | Internal | Client | Screen |
+    |---|---|---|---|---|
+    | Map | — | `map_to_internal(player, target)` | `map_to_client(player, target, client_w/h)` | `map_to_screen(ctx, target)` |
+    | Internal | `internal_to_map(player, internal)` | — | `internal_to_client(internal, client_w/h)` | `internal_to_screen(internal, ctx)`（新增） |
+    | Client | `client_to_map(player, client, client_w/h)` | `client_to_internal(client, client_w/h)` | — | `client_to_screen(client, origin)` |
+    | Screen | `screen_to_map(ctx, screen)` | `screen_to_internal(screen, ctx)`（新增） | `screen_to_client(screen, origin)` | — |
+
+    不可见：`map_to_client` / `map_to_screen` 返回错误；`map_to_screen_visible` 返回 `Option`。反向换算统一四舍五入到格。
+- **识别项** 🎯：16 项固定，必录 4 项；数据类型固定（数值 / 文本 / 布尔）；数值 / 文本仅 OCR，布尔可 OCR 或模板匹配 + 颜色兜底。
+- **解析** 🎯：数值 4 种（分段 / 正则 / 第几个数字 / 整段）、文本 4 种（整段 / 正则 / 分段 / 关键词）、布尔 4 种（包含 / 等于 / 正则 / 非空）。
+- **三态** 🧭：布尔结果 真 / 假 / 无法判定；无法判定按失败重试，绝不当作假。
+- **越界兜底** 🧭：解析失败 / 越界 → 重试 N 次 → 按项配置「沿用上次有效值 / 置 `Unknown`」；默认 `Unknown`，沿用上次需显式勾选；`Unknown` 触发步骤失败。
+- **模板继承** 🧭：默认模板作基准；其余模板每项可为 继承 / 覆盖 / 显式禁用；必录项未就绪不可启动。
+- **模板绑定** 🧭：环节显式绑定模板 ID，运行期不自动切换；编辑器在读取到地图名时给建议。
+- **默认模板** 🧭：一项一块 1024×768 基准 ROI；内置默认模板可用 `UiRoi` 预填必录 4 项（MapName / Coordinate / AutoFarm / AutoPick）与 Revive / HpMp / AttributeText / Panel，其余由用户圈选。
+
+### 4.5 路线轮转与行为树
+
+- **层级**：方案 Plan → 路线 Route → 环节 Stage → 步骤 Step；环节从属路线，线内顺序固定；环节按地图划分。
+- **轮转** 🎯：顺序 / 随机；路线可设生效时段；无限循环；失败重试 2 次；`Slot 覆盖` = 允许路线覆盖窗口槽位分配 🧭；AI 择优暂缓（枚举保留占位，UI 不暴露）。
+- **playact** 🧭：加载方案时把模型编译成行为树——路线轮转 = 选择器 / 序列，环节 = 序列，步骤 = 动作节点 + 条件节点；playact 只执行与推进状态，不做持久化；UI 是唯一编辑入口。
+- **轮次**：一轮 = 一条路线的一次执行；轮转概览显示各路线环节进度；一轮结束写事件、进入下一路线。
+- **补货** 🎯：清单 ≤5 项，触发阈值 < 目标值；系统联动 / 手动；金币不足跳过并记录。
+- **其他设置** 🎯：连续无怪 60 秒 / 停留 10 分钟 / 环节失败自动回城；红名清洗；连续运行 90 分钟 + 休息 10 分钟；NPC 接近 6–8 格、回城等待 30–60 秒、中转 3–8 秒；日志保留 7 天、单文件 20 MB。
+
+### 4.6 持久化、日志与检查点
+
+- **配置** 🧭：方案 / 设置存版本化 JSON（`tauri-plugin-store` 或独立 profile 文件），camelCase，可导出 / 导入；方案上限 20。
+- **运行数据** 🧭：事件、轮次、统计进 SQLite（`rusqlite`），支撑战报与保留策略；人类日志按实例滚动写 `logs/desk_XX.log`（20 MB × 7 天）。
+- **检查点** 🧭：按 **`(窗口指纹, 方案 ID)`** 持久化「方案 / 路线 / 环节 / 步骤 / 轮次」；重启后重新发现同一指纹 → 从当前环节开头续跑；找不到 → 从路线起点开始；「重新开始」动作可显式清除该指纹的检查点。
+- **开关持久化**：总开关持久化；实例冻结状态不持久化。
+- **授权**：签名文件 + DPAPI 缓存；keygen 用 SQLite。
+
+### 4.7 更新
+
+- **自研管线** 🧭：检查签名清单（stable 通道）→ 弹窗列更新内容 → 后台增量包下载（断点续传 / 暂停）→ 验签 → 当前轮次结束后静默安装 → 安装前备份配置 / 环节 / 授权缓存 → 失败回滚。
+- `tauri-plugin-updater` 只负责安装器与签名能力，增量与断点由自研下载器实现。🚧
+
+### 4.8 托盘与通知
+
+- 托盘图标主体恒为墨玉色「传」，右上角状态点变色；状态优先级：异常 > 待运行 > 运行中 > 已暂停 > 未接管。
+- 右键菜单：打开工作台 / 全部开始 / 全部暂停 / 停止全部 / 设置 / 授权管理 / 关于 / 退出；未激活时除授权、关于、退出外全部置灰。
+- 单击显示 / 隐藏主窗，双击打开工作台，关闭最小化到托盘；系统通知可直达对应窗口并带操作按钮。🚧
+
+### 4.9 实例隔离与故障边界
+
+| 维度 | 隔离方式 |
+|---|---|
+| 运行态 | 每实例独立 `InstanceState`、`Snapshot`、`RuntimeCheckpoint`、`CancellationToken`；不共享当前步骤 / 轮转位置 |
+| 执行 | 每实例一个独立任务；行为树实例、识别请求、日志上下文都按 `InstanceId` 隔离 |
+| 故障 | 监督者捕获 panic / 错误 / 超时 → 该实例置 `Abnormal` + 退避重试；其他实例继续 |
+| 截图 | 每实例独立 WGC 会话；窗口丢失只影响该实例 |
+| 识别 | 共享识别池 + 每实例有界队列；公平轮转、每实例并发上限、超时；慢实例不饿死其他 |
+| 输入 | **唯一竞争点**：前台租约串行化；无租约不得发键鼠；租约看门狗超时强制释放 |
+| 配置 | 方案配置为共享只读快照；改动按版本原子切换；实例在步骤边界取新快照 |
+| 日志 / 统计 | 日志带 `instanceId + fingerprint`，按实例分文件；SQLite 由单写者通道串行写入，不阻塞实例 |
+| 更新 | 等待所有实例到达轮次边界再安装；不单独重启某个实例 |
+
+**故障边界**：
+
+- 单实例 panic / 超时 → 监督者捕获，状态 `Abnormal`，按 3 秒退避重试 N 次；超过次数只冻结该实例，不影响其他。
+- 单实例 OCR 超时 / 窗口丢失 → 该实例步骤失败；其他实例继续。
+- 全局依赖（识别池 / DB / 事件总线）不可用 → 运行时降级（实例置 `Abnormal` 或暂停），不静默继续。
+
+**隔离级别** 🧭：单进程 + 每实例独立异步任务 + 监督者；崩溃靠 `catch_unwind` / 看门狗兜底。
+
+### 4.10 服务池化
+
+| 池 | 作用 | 默认规模 | 队列策略 |
+|---|---|---|---|
+| Capture / Preprocess Pool | 抓帧、灰度、缩放、ROI 裁剪 | `min(4, cores/2)` | 每实例深度 1，合并最新帧；决策点请求不丢 |
+| OCR Pool | 数值 / 文本 / 布尔 OCR | `min(4, max(1, cores/2))`，每 worker 独立模型会话 | 决策点高优先级；HUD 低优先级可合并；每实例在途上限 |
+| Template Pool | 模板匹配 + 颜色兜底 | `min(8, cores)` | 同上；颜色兜底可内联 |
+| IO | 日志 / SQLite | 单写者任务 + 每实例文件 appender | 有界通道；慢磁盘不阻塞实例 |
+
+**调度**：
+
+- 决策点请求（步骤开始 / 结束、异常判定）高优先级，不丢弃，带超时；
+- HUD 请求低优先级，只保留最新帧，池饱和时直接丢弃；
+- 实例间公平轮转（round-robin），每实例在途请求上限，防止一个实例刷满池；
+- 超时 → 识别结果 `Unknown`，按 Q24 兜底策略处理。
+
+**故障隔离**：
+
+- worker panic → 监督者重启该 worker，请求重试或 `Unknown`；池继续服务其他实例；
+- 模型初始化失败 → Runtime 进入 `Error` / 降级，不静默返回假结果；
+- 队列溢出 → 只影响低优先级 HUD，决策点请求等待或超时。
+
+---
+
+## 5. 数据模型对照（设计稿 ↔ `plan.rs`）
+
+| 设计稿概念 | `plan.rs` 现状 | 差距 / 决策 |
+|---|---|---|
+| 方案库（≤20） | `PlanLibrary` 1572；add / rename / duplicate / remove | ✅ |
+| 方案 | `Plan` 1190：id / name / enabled / created_at / updated_at / window_binding / map_templates / route_plan / purchase_items / other_settings | ✅ |
+| 窗口绑定 | `WindowBinding` 770：match_rules / excluded_window_fingerprints / scan_interval_seconds / game_root | ✅；扫描 / 分配运行时 🚧 |
+| 匹配规则 | `MatchRules` 795、`RuleGroup` 683、`MatchCondition` 695、`MatchField` 707、`MatchOperator` 727、`SecondaryCheck` 739 | ✅；冲突优先级 🧭 方案顺序优先 |
+| 地图模板 | `MapTemplate` 628：id / name / is_default / recognition_items（仅覆盖） | ✅；三态（继承 / 覆盖 / 禁用）🚧 |
+| 识别项 | `RecognitionItemId` 230：16 项，必录 4（341） | ✅ |
+| 识别配置 | `RecognitionConfig` 362：Number / Text / Boolean；`NumberRecognition` 374 / `TextRecognition` 386 / `BooleanRecognition` 396 | ✅ |
+| ROI | `Rect` 204：窗口像素 x / y / w / h | 🚧 改为 1024×768 基准矩形（`BaseRect`，f32），运行时用 `CaptureGeometry::roi_to_region` 转截图像素 |
+| 解析规则 | `NumberParseRule` 458、`TextParseRule` 500、`BooleanParseRule` 542 | ✅；越界兜底策略 🚧 |
+| 模板匹配 | `TemplateMatch` 565 + `ColorFallback` 576 | ✅；布尔三态结果 🚧 |
+| 路线 | `Route` 842：id / name / enabled / time_window / stages | ✅ |
+| 轮转 | `RoutePlan` 858 + `RotationStrategy` 817：mode / loop_forever / retries / allow_slot_override | ✅；AI 枚举保留占位，顺序 / 随机 🧭 |
+| 环节 | `Stage` 886：id / name / kind / map_name / template_id / steps | ✅；环节按地图划分 🧭 |
+| 步骤 | `Step` 904：id / name / coordinate / input | ✅；坐标语义改世界地图格 + 可选校验条件 🚧 |
+| 坐标 | `Point` 925：窗口像素 | 🚧 改为 `MapPoint {x, y}`；`CoordinateMapper` 四套坐标双向转换；地图由环节 `map_name` 决定 |
+| 补货 | `PurchaseItems` 1000：≤5 项、阈值 < 目标 | ✅ |
+| 其他设置 | `OtherSettings` 1164：回城 / 红名 / 周期 / 距离等待 / 日志告警 | ✅ |
+| 运行态 | 无 | 🚧 `AppRuntime` / `RuntimeState` / `RuntimeStatus` / `Instance` / `InstanceState` / `RuntimeCheckpoint` / `Snapshot` / `RecognitionResult` / `ForegroundLease` / `Event` |
+
+### 运行态类型（目标）
+
+```rust
+struct AppRuntime {
+    master_switch: bool,          // 总开关：服务级，持久化
+    state: RuntimeState,          // Stopped/Starting/Running/Pausing/Paused/Stopping/Error
+    instances: InstanceRegistry,  // 运行时集合，每次启动重新扫描
+    scheduler: ForegroundScheduler,
+    scanner: WindowScanner,
+    capture: CaptureService,      // 每窗口 WGC 会话 + 预处理池
+    ocr: OcrPool,                 // N 个 worker，各持模型会话
+    template: TemplatePool,       // M 个 worker
+    plans: Arc<RwLock<PlanLibrary>>,
+    checkpoint: CheckpointStore,
+    license: LicenseGate,
+    update: UpdateCoordinator,
+    events: broadcast::Sender<RuntimeEvent>,
+}
+
+struct Instance {
+    id: InstanceId,               // 运行时 ID，不跨启动
+    fingerprint: String,          // 进程路径 + 窗口类名 + 区服/账号
+    plan_id: PlanId,
+    frozen: bool,                 // 实例开关：临时冻结，不持久化
+    state: InstanceState,         // Idle/Starting/Running/Frozen/Stopping/Abnormal
+    progress: RuntimeCheckpoint,  // (fingerprint, planId) 会话内进度
+    cancel: CancellationToken,
+}
+
+struct RuntimeCheckpoint {
+    plan_id: PlanId,
+    route_id: RouteId,
+    stage_id: StageId,
+    step_index: u32,
+    round: u32,
+    saved_at: i64,
+}
+
+struct RuntimeStatus {            // 给 UI 的可序列化快照
+    master_switch: bool,
+    state: RuntimeState,
+    instances: Vec<InstanceStatus>, // 运行态 + 授权覆盖（只读/锁定）
+    license: LicenseStatus,
+    update: UpdateStatus,
+}
+```
+
+---
+
+## 6. 模块清单（现状 → 待建）
+
+| 模块 | 现状 | 目标 |
+|---|---|---|
+| `shotspace/frontend` | ✅ 占位模板 | 23 个界面：工作台 / 方案 / 地图模板 / 授权 / 设置 / 弹窗 / 托盘 |
+| `shotspace/host` 命令层 | ✅ 仅 `greet` | plan CRUD、窗口扫描、运行控制、授权、更新 |
+| `plan.rs` | ✅ 域模型 + 22 测试 | 补坐标语义、三态、兜底、步骤条件 |
+| 坐标层 `crates/legend-coords` | ✅ 已建（参考 `host_src/game-layout` 重写；35 tests） | 四套坐标双向转换 + `CaptureGeometry` + `UiRoi` |
+| 窗口扫描 / 匹配 | 🚧 | Win32 枚举 + 规则引擎 + 指纹 |
+| 截图 | 🚧 `xcap` 依赖已声明 | 每窗口 WGC 抓帧 |
+| 识别 | 🚧 `resources/ocr/ppocrv6_*.rten` 已就位 | `rusto-rs` OCR + 模板匹配 + 颜色兜底 + 并行 ROI |
+| 调度 | 🚧 | 前台租约 + 队列 + 看门狗 |
+| 执行 | 🚧 `playact` 依赖已声明 | 行为树编译 / 执行 + 键鼠注入 |
+| 叠加层 | 🚧 `winit` 依赖已声明 | 透明置顶圈选 / 十字标 |
+| 存储 | 🚧 | JSON profile + SQLite + 滚动日志 |
+| 授权客户端 | 🚧 | `license-core` Ed25519 验签 |
+| keygen | ✅ SQLite + 命令 + 前端 | 签发 / 验签换 Ed25519 |
+| 更新 | 🚧 | 自研增量 + 断点 + 轮末安装 |
+| 托盘 | 🚧 | Tauri tray + 通知 |
+
+---
+
+## 7. 关键数据流
+
+1. **启动**：加载 profile / 授权 → 验签 → 未激活页或工作台 → 启动托盘；总开关按上次持久化状态恢复。
+2. **扫描**：枚举窗口 → 规则匹配 + 二次确认 → 按方案顺序分配 → 生成 / 更新实例。
+3. **单步执行**：申请前台租约 → 抓帧 / 识别快照 → 行为树节点判定 → 执行坐标 / 键鼠 → 校验条件 → 释放租约 → 写事件。
+4. **轮转**：路线完成 → 结算 → 按顺序 / 随机选下一路线 → 写检查点。
+5. **识别**：`Snapshot` 合并 → 数值 / 文本 / 布尔结果 → 模板继承解析 → 条件判定 / 失败兜底。
+6. **更新**：清单 → 弹窗 → 后台下载 → 验签 → 轮末安装 → 备份 / 回滚。
+
+---
+
+## 8. 风险与待验证
+
+- **前台切换可靠性**：`SetForegroundWindow` 限制、DirectInput / raw input、客户端反自动化；需要最小原型验证。
+- **地图格坐标投影**：classic 锚点 (485,270)、瓦片 48×32；`map_to_internal` 映射的是「锚点 + 瓦片」（≈格子右下角），点击目标语义需实测；跨屏 / 不可见时走小地图或分段。
+- **ROI 基准与自动检测**：ROI 存 1024×768 基准；每实例用 `CaptureGeometry::detect` 自动推断 internal / DPI / canvas_top（Q37 B，不做模板配置）。1366×768 会回退到 1280×720（scale≈1.067），需用真截图验证；客户区非等比拉伸时 ROI 与点击的缩放规则可能不一致。
+- **OCR 性能与内存**：5 实例 × 16 项并行识别的延迟与准确率；模型会话副本的内存开销；池规模需要实测。
+- **增量更新**：差分包生成、断点续传、回滚原子性、签名密钥管理。
+- **授权迁移**：HMAC → Ed25519 的序列号 / 许可证格式与存量兼容。
+- **playact 边界**：模型编译到行为树的映射稳定性、宏 / schema 版本。
+- **离线吊销**：无法实时生效，需在产品文案中明确。
+- **测试约束**：`plan.rs` 现有 22 个测试是当前规格；坐标语义、三态、兜底等改动会触及既有测试，必须按 TDD 先加新测试，改旧测试需用户明确批准。
+- **阻塞点**：OCR / 截图 / 输入等待必须全部异步化并池化，不能在实例任务里同步阻塞。
+
+---
+
+## 9. 决策记录（Q1–Q38）
+
+| 编号 | 决策 |
+|---|---|
+| Q1 | 代码 = 现状、V2 设计 = 目标；本轮只做架构理解，不改代码 |
+| Q2 | 范围 = 传奇助手 + keygen；keygen 只到授权接口边界 |
+| Q3 | 以 V2 主页面为准；无安装 / 欢迎 / 环境检测；备选页作废 |
+| Q4 | 产出产品 + 模块级架构地图，本轮不改代码 |
+| Q5 | 前台切换：逻辑并发 + 前台时分复用 |
+| Q6 | 抓窗口图 → 预处理 → 并行 ROI 识别 → 合并快照 |
+| Q7 | 步骤 = 录制动作 + 可选校验条件；后续接 playact |
+| Q8 | Ed25519 非对称授权；HMAC 仅开发占位 |
+| Q9 | AI 自动择优暂缓；枚举保留、UI 不暴露 |
+| Q10 | 步骤级前台租约 + 上限 / 看门狗 + 异常插队 |
+| Q11 | 方案模型编译为 playact 行为树；UI 唯一编辑入口 |
+| Q12 | 决策点批量识别 + 1–2 Hz HUD |
+| Q13 | 配置 JSON + 运行数据 SQLite + 滚动日志 + 签名授权文件 |
+| Q14 | 实例↔方案冲突：方案顺序优先 + 手动覆盖 + 指纹记忆 |
+| Q15 | 模板三态（继承 / 覆盖 / 禁用）+ 布尔三态 |
+| Q16 | 环节显式绑定模板；运行期不自动切换 |
+| Q17 | Slot 覆盖 = 路线可覆盖窗口槽位分配 |
+| Q18 | 轻量检查点续跑（后由 Q33 细化为按指纹 + 方案） |
+| Q19 | 自研更新管线：增量 + 断点 + 轮末安装 + 回滚 |
+| Q20 | keygen 本地 SQLite 工具，无服务端 |
+| Q21 | 设计稿坐标数值仅占位；录制使用地图格坐标（后由 Q25–Q28 细化） |
+| Q22 | 单主窗口 + 独立录制叠加层 |
+| Q23 | 固定双通道预处理（OCR 灰度 / 模板与颜色彩色） |
+| Q24 | 越界 / 解析失败：重试 → 按项「沿用上次 / Unknown」，默认 Unknown |
+| Q25 | ROI 不用世界地图格；最终采用参考渲染坐标（Q28） |
+| Q26 | 步骤地图格坐标：人物坐标 + 瓦片偏移录制；执行时按人物坐标 + 镜头 / 瓦片投影换算 |
+| Q27 | 步骤 `{x, y}`，地图由环节决定；同一环节不混录不同地图 |
+| Q28 | ROI = 参考渲染坐标（含 UI，不随人物移动），转客户像素后裁剪 |
+| Q29 | 总开关 = 服务级：关 = 停止扫描 + 停止全部实例；托盘暂停 / 停止只作用于实例 |
+| Q30 | 七态生命周期；首次启动默认关，记住上次状态；授权有效且有启用方案才自动恢复 |
+| Q31 | 暂停 = 安全点冻结；停止 = 终止任务、回「待运行」；绑定与配置保留 |
+| Q32 | 总开关持久化；实例开关临时冻结、不持久化、不关闭、不移出队列 |
+| Q33 | 检查点按 `(窗口指纹, 方案 ID)`；找不到就从头开始；可显式「重新开始」 |
+| Q34 | 单进程 + 每实例异步任务 + 监督者；实例隔离，输入租约是唯一竞争点 |
+| Q35 | 分池（截图 / 预处理、OCR、模板匹配）+ 有界队列 + 公平轮转 |
+| Q36 | 坐标层重写为独立 crate `legend-coords`（参考外部 `game-layout`，不直接复制）；四套坐标必须全部双向可逆 |
+| Q37 | 登录器分辨率 / 几何每实例自动检测（`CaptureGeometry::detect`），不做模板配置 |
+| Q38 | ROI 一项一块（1024×768 基准）；默认模板可用 `UiRoi` 预填必录 4 项与 Revive / HpMp / AttributeText / Panel，其余用户录 |
+
+---
+
+## 10. 下一步
+
+按 TDD 顺序：
+
+1. ✅ **坐标 crate**：`crates/legend-coords`（参考外部 `game-layout` 重写）；`MapPoint` / `InternalPoint` / `ClientPoint` / `ScreenPoint` 四套类型 + 全双向 `CoordinateMapper`；`CaptureGeometry` 自动检测；`BaseRect` 1024×768 基准 + `roi_to_region`；已有 35 个测试（roundtrip / DPI / 多屏 origin / serde）。
+2. **模板三态 + 布尔三态 + 兜底策略**：先写继承 / 禁用 / Unknown 的测试。
+3. **步骤条件**：动作 + 前置 / 后置条件（用识别项表达）；写条件判定测试。
+4. **运行态类型**：`AppRuntime` / `Instance` / `Snapshot` / `ForegroundLease` / `RuntimeCheckpoint`；写状态机测试。
+5. **Tauri 命令 + 持久化**：JSON profile / SQLite / 日志；写往返与恢复测试。
+6. **调度 / 截图 / 识别接口**：先定义可 mock 的 trait，再写租约与管线的单元测试。
+7. **playact 编译器**：模型 → 行为树的映射测试。
+
+在此之前不改任何代码。`plan.rs` 现有测试是当前规格；改旧测试需用户明确批准。
