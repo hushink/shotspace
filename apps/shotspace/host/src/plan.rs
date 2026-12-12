@@ -105,6 +105,14 @@ pub enum PlanError {
     NameTooLong { field: &'static str, max: usize },
     #[error("地图模板名称「{0}」重复")]
     DuplicateTemplateName(String),
+    #[error("必录项 {0:?} 不可禁用")]
+    CannotDisableRequiredItem(RecognitionItemId),
+    #[error("识别项 {0:?} 同时被覆盖和禁用")]
+    ItemBothOverriddenAndDisabled(RecognitionItemId),
+    #[error("识别项 {0:?} 重复禁用")]
+    DuplicateDisabledItem(RecognitionItemId),
+    #[error("默认模板不能禁用识别项")]
+    DefaultTemplateCannotDisable,
     #[error("默认地图模板不存在")]
     DefaultTemplateMissing,
     #[error("只能有一个默认地图模板")]
@@ -622,6 +630,18 @@ fn is_hex_color(value: &str) -> bool {
     bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(|byte| byte.is_ascii_hexdigit())
 }
 
+/// 模板对某个识别项的状态。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TemplateItemState {
+    /// 继承默认模板。
+    Inherited,
+    /// 本模板覆盖。
+    Overridden,
+    /// 本模板显式禁用（该项在此模板下不可用）。
+    Disabled,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 /// 地图模板；非默认模板只保存覆盖项，其余继承默认模板。
@@ -634,6 +654,9 @@ pub struct MapTemplate {
     pub is_default: bool,
     /// 本模板覆盖的识别项。
     pub recognition_items: Vec<RecognitionItemConfig>,
+    /// 本模板显式禁用的识别项；仅非默认模板可设置。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_items: Vec<RecognitionItemId>,
 }
 
 impl MapTemplate {
@@ -642,6 +665,52 @@ impl MapTemplate {
         self.recognition_items
             .iter()
             .find(|config| config.item == item)
+    }
+
+    /// 本模板对指定识别项的状态。
+    pub fn item_state(&self, item: RecognitionItemId) -> TemplateItemState {
+        if self.is_disabled(item) {
+            TemplateItemState::Disabled
+        } else if self.config(item).is_some() {
+            TemplateItemState::Overridden
+        } else {
+            TemplateItemState::Inherited
+        }
+    }
+
+    /// 是否显式禁用该项。
+    pub fn is_disabled(&self, item: RecognitionItemId) -> bool {
+        self.disabled_items.contains(&item)
+    }
+
+    /// 显式禁用项数量。
+    pub fn disabled_count(&self) -> usize {
+        self.disabled_items.len()
+    }
+
+    /// 显式禁用某个可选项。
+    pub fn disable(&mut self, item: RecognitionItemId) -> Result<(), PlanError> {
+        if item.required() {
+            return Err(PlanError::CannotDisableRequiredItem(item));
+        }
+        if self.is_default {
+            return Err(PlanError::DefaultTemplateCannotDisable);
+        }
+        if self.config(item).is_some() {
+            return Err(PlanError::ItemBothOverriddenAndDisabled(item));
+        }
+        if self.is_disabled(item) {
+            return Err(PlanError::DuplicateDisabledItem(item));
+        }
+        self.disabled_items.push(item);
+        Ok(())
+    }
+
+    /// 解除禁用；返回是否真的移除了。
+    pub fn enable(&mut self, item: RecognitionItemId) -> bool {
+        let before = self.disabled_items.len();
+        self.disabled_items.retain(|disabled| *disabled != item);
+        self.disabled_items.len() != before
     }
 }
 
@@ -1225,6 +1294,7 @@ impl Plan {
                 name: "默认模板".into(),
                 is_default: true,
                 recognition_items: Vec::new(),
+                disabled_items: Vec::new(),
             }],
             route_plan: RoutePlan {
                 rotation: RotationStrategy::default(),
@@ -1276,6 +1346,22 @@ impl Plan {
                     return Err(PlanError::DuplicateRecognitionItem { item: config.item });
                 }
                 config.validate()?;
+            }
+
+            let mut disabled_items = HashSet::new();
+            for item in &template.disabled_items {
+                if !disabled_items.insert(*item) {
+                    return Err(PlanError::DuplicateDisabledItem(*item));
+                }
+                if item.required() {
+                    return Err(PlanError::CannotDisableRequiredItem(*item));
+                }
+                if template.is_default {
+                    return Err(PlanError::DefaultTemplateCannotDisable);
+                }
+                if template.config(*item).is_some() {
+                    return Err(PlanError::ItemBothOverriddenAndDisabled(*item));
+                }
             }
         }
 
@@ -1424,6 +1510,10 @@ impl Plan {
     ) -> Option<EffectiveConfig<'_>> {
         let template = self.template(template_id)?;
 
+        if template.is_disabled(item) {
+            return None;
+        }
+
         if let Some(config) = template.config(item) {
             return Some(EffectiveConfig {
                 config,
@@ -1456,6 +1546,7 @@ impl Plan {
                 RECOGNITION_ITEMS
                     .len()
                     .saturating_sub(template.recognition_items.len())
+                    .saturating_sub(template.disabled_items.len())
             }
             _ => 0,
         }
@@ -1546,6 +1637,7 @@ impl Plan {
             name,
             is_default: false,
             recognition_items: source.recognition_items,
+            disabled_items: source.disabled_items,
         });
 
         Ok(new_id)
@@ -1823,12 +1915,14 @@ mod tests {
                         template_match_config(RecognitionItemId::AutoLoot),
                         number_config(RecognitionItemId::Hp),
                     ],
+                    disabled_items: Vec::new(),
                 },
                 MapTemplate {
                     id: gom_id,
                     name: "比奇省 · GOM".into(),
                     is_default: false,
                     recognition_items: vec![text_config(RecognitionItemId::CurrentMap)],
+                    disabled_items: Vec::new(),
                 },
             ],
         }
@@ -2371,5 +2465,174 @@ mod tests {
             ValueRange { min: 3, max: 8 }
         );
         assert_eq!(settings.logging_and_alerts.retention_days, 7);
+    }
+
+    #[test]
+    fn template_item_state_reports_inherited_overridden_and_disabled() {
+        let mut plan = sample_plan();
+        let gom = TemplateId::from("tpl-gom");
+        let template = plan
+            .map_templates
+            .iter_mut()
+            .find(|template| template.id == gom)
+            .expect("GOM 模板");
+
+        assert_eq!(
+            template.item_state(RecognitionItemId::CurrentMap),
+            TemplateItemState::Overridden
+        );
+        assert_eq!(
+            template.item_state(RecognitionItemId::Hp),
+            TemplateItemState::Inherited
+        );
+
+        template
+            .disable(RecognitionItemId::Hp)
+            .expect("可选项目可禁用");
+        assert_eq!(
+            template.item_state(RecognitionItemId::Hp),
+            TemplateItemState::Disabled
+        );
+        assert!(plan.effective_config(&gom, RecognitionItemId::Hp).is_none());
+    }
+
+    #[test]
+    fn disabling_a_required_item_is_rejected() {
+        let mut plan = sample_plan();
+        let gom = TemplateId::from("tpl-gom");
+        let template = plan
+            .map_templates
+            .iter_mut()
+            .find(|template| template.id == gom)
+            .expect("GOM 模板");
+
+        assert!(matches!(
+            template.disable(RecognitionItemId::AutoGrind),
+            Err(PlanError::CannotDisableRequiredItem(
+                RecognitionItemId::AutoGrind
+            ))
+        ));
+        template
+            .recognition_items
+            .push(number_config(RecognitionItemId::Hp));
+        assert!(matches!(
+            template.disable(RecognitionItemId::Hp),
+            Err(PlanError::ItemBothOverriddenAndDisabled(
+                RecognitionItemId::Hp
+            ))
+        ));
+    }
+
+    #[test]
+    fn default_template_cannot_disable_items() {
+        let mut plan = sample_plan();
+        let template = plan
+            .map_templates
+            .iter_mut()
+            .find(|template| template.is_default)
+            .expect("默认模板");
+
+        assert!(matches!(
+            template.disable(RecognitionItemId::Hp),
+            Err(PlanError::DefaultTemplateCannotDisable)
+        ));
+    }
+
+    #[test]
+    fn disabling_is_idempotently_rejected_and_enable_restores_inheritance() {
+        let mut plan = sample_plan();
+        let gom = TemplateId::from("tpl-gom");
+        let template = plan
+            .map_templates
+            .iter_mut()
+            .find(|template| template.id == gom)
+            .expect("GOM 模板");
+
+        template.disable(RecognitionItemId::Hp).expect("首次禁用");
+        assert!(matches!(
+            template.disable(RecognitionItemId::Hp),
+            Err(PlanError::DuplicateDisabledItem(RecognitionItemId::Hp))
+        ));
+
+        assert!(template.enable(RecognitionItemId::Hp));
+        assert_eq!(
+            template.item_state(RecognitionItemId::Hp),
+            TemplateItemState::Inherited
+        );
+        assert!(!template.enable(RecognitionItemId::Hp));
+    }
+
+    #[test]
+    fn disabled_items_are_validated() {
+        let mut plan = sample_plan();
+        let gom = TemplateId::from("tpl-gom");
+        let index = plan
+            .map_templates
+            .iter()
+            .position(|template| template.id == gom)
+            .expect("GOM 模板");
+
+        plan.map_templates[index].disabled_items =
+            vec![RecognitionItemId::Hp, RecognitionItemId::Hp];
+        assert!(matches!(
+            plan.validate(),
+            Err(PlanError::DuplicateDisabledItem(RecognitionItemId::Hp))
+        ));
+
+        plan.map_templates[index].disabled_items = vec![RecognitionItemId::AutoGrind];
+        assert!(matches!(
+            plan.validate(),
+            Err(PlanError::CannotDisableRequiredItem(
+                RecognitionItemId::AutoGrind
+            ))
+        ));
+
+        plan.map_templates[index]
+            .recognition_items
+            .push(number_config(RecognitionItemId::Hp));
+        plan.map_templates[index].disabled_items = vec![RecognitionItemId::Hp];
+        assert!(matches!(
+            plan.validate(),
+            Err(PlanError::ItemBothOverriddenAndDisabled(
+                RecognitionItemId::Hp
+            ))
+        ));
+    }
+
+    #[test]
+    fn inherited_count_excludes_disabled_items() {
+        let mut plan = sample_plan();
+        let gom = TemplateId::from("tpl-gom");
+        let disabled_count = {
+            let template = plan
+                .map_templates
+                .iter_mut()
+                .find(|template| template.id == gom)
+                .expect("GOM 模板");
+            template.disable(RecognitionItemId::Hp).expect("禁用 HP");
+            template.disabled_count()
+        };
+
+        assert_eq!(plan.override_count(&gom), 1);
+        assert_eq!(plan.inherited_count(&gom), 14);
+        assert_eq!(disabled_count, 1);
+    }
+
+    #[test]
+    fn disabled_items_round_trip_through_json() {
+        let mut plan = sample_plan();
+        let gom = TemplateId::from("tpl-gom");
+        let template = plan
+            .map_templates
+            .iter_mut()
+            .find(|template| template.id == gom)
+            .expect("GOM 模板");
+        template.disable(RecognitionItemId::Hp).expect("禁用 HP");
+
+        let json = serde_json::to_value(&plan).expect("序列化");
+        assert_eq!(json["mapTemplates"][1]["disabledItems"][0], "hp");
+
+        let decoded: Plan = serde_json::from_value(json).expect("反序列化");
+        assert_eq!(decoded, plan);
     }
 }

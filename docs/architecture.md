@@ -16,6 +16,7 @@
 - 现状只有方案域模型；运行时部分来自设计稿与 38 项确认。
 - 设计稿「备选版本 · 墨金」页已作废，以主页面为准。
 - 设计稿中的坐标、序列号、窗口尺寸等数值均为占位示例，不是真实参数。
+- §5 的行号仅供快速定位，代码改动后会漂移。
 
 ---
 
@@ -130,6 +131,11 @@ OCR 模型资源已就位：`apps/shotspace/host/resources/ocr/ppocrv6_*.rten`�
 | 停止               | 终止实例任务、退出当前轮转队列，窗口回「待运行」 |
 | 加入排除名单       | 从候选列表移除，并按指纹阻止再次接管             |
 
+**状态迁移** 🧭：
+
+- 运行时：`Stopped → Starting → Running → Pausing → Paused → Running → Stopping → Stopped`；运行态可转 `Error`，`Error` 可回 `Stopped / Starting`。
+- 实例：`Idle → Starting → Running ⇄ Frozen`；`Running → Stopping → Idle`；`Running → Abnormal → Idle / Starting`。
+
 ### 4.4 截图与识别
 
 **管线** 🧭：抓窗口图 → 预处理（OCR 走灰度通道，模板匹配 / 颜色兜底走彩色通道）→ ROI 转客户坐标并裁剪 → 并行识别全部 ROI → 合并成 `Snapshot`。
@@ -237,26 +243,26 @@ OCR 模型资源已就位：`apps/shotspace/host/resources/ocr/ppocrv6_*.rten`�
 
 ## 5. 数据模型对照（设计稿 ↔ `plan.rs`）
 
-| 设计稿概念    | `plan.rs` 现状                                                                                                                             | 差距 / 决策                                                                                                                                                              |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 方案库（≤20） | `PlanLibrary` 1572；add / rename / duplicate / remove                                                                                      | ✅                                                                                                                                                                       |
-| 方案          | `Plan` 1190：id / name / enabled / created_at / updated_at / window_binding / map_templates / route_plan / purchase_items / other_settings | ✅                                                                                                                                                                       |
-| 窗口绑定      | `WindowBinding` 770：match_rules / excluded_window_fingerprints / scan_interval_seconds / game_root                                        | ✅；扫描 / 分配运行时 🚧                                                                                                                                                 |
-| 匹配规则      | `MatchRules` 795、`RuleGroup` 683、`MatchCondition` 695、`MatchField` 707、`MatchOperator` 727、`SecondaryCheck` 739                       | ✅；冲突优先级 🧭 方案顺序优先                                                                                                                                           |
-| 地图模板      | `MapTemplate` 628：id / name / is_default / recognition_items（仅覆盖）                                                                    | ✅；三态（继承 / 覆盖 / 禁用）🚧                                                                                                                                         |
-| 识别项        | `RecognitionItemId` 230：16 项，必录 4（341）                                                                                              | ✅                                                                                                                                                                       |
-| 识别配置      | `RecognitionConfig` 362：Number / Text / Boolean；`NumberRecognition` 374 / `TextRecognition` 386 / `BooleanRecognition` 396               | ✅                                                                                                                                                                       |
-| ROI           | `Rect` 204：窗口像素 x / y / w / h                                                                                                         | 🚧 改为 1024×768 基准矩形（`BaseRect`，f32），运行时用 `CaptureGeometry::roi_to_region` 转截图像素                                                                       |
-| 解析规则      | `NumberParseRule` 458、`TextParseRule` 500、`BooleanParseRule` 542                                                                         | ✅；越界兜底策略 🚧                                                                                                                                                      |
-| 模板匹配      | `TemplateMatch` 565 + `ColorFallback` 576                                                                                                  | ✅；布尔三态结果 🚧                                                                                                                                                      |
-| 路线          | `Route` 842：id / name / enabled / time_window / stages                                                                                    | ✅                                                                                                                                                                       |
-| 轮转          | `RoutePlan` 858 + `RotationStrategy` 817：mode / loop_forever / retries / allow_slot_override                                              | ✅；AI 枚举保留占位，顺序 / 随机 🧭                                                                                                                                      |
-| 环节          | `Stage` 886：id / name / kind / map_name / template_id / steps                                                                             | ✅；环节按地图划分 🧭                                                                                                                                                    |
-| 步骤          | `Step` 904：id / name / coordinate / input                                                                                                 | ✅；坐标语义改世界地图格 + 可选校验条件 🚧                                                                                                                               |
-| 坐标          | `Point` 925：窗口像素                                                                                                                      | 🚧 改为 `MapPoint {x, y}`；`CoordinateMapper` 四套坐标双向转换；地图由环节 `map_name` 决定                                                                               |
-| 补货          | `PurchaseItems` 1000：≤5 项、阈值 < 目标                                                                                                   | ✅                                                                                                                                                                       |
-| 其他设置      | `OtherSettings` 1164：回城 / 红名 / 周期 / 距离等待 / 日志告警                                                                             | ✅                                                                                                                                                                       |
-| 运行态        | 无                                                                                                                                         | 🚧 `AppRuntime` / `RuntimeState` / `RuntimeStatus` / `Instance` / `InstanceState` / `RuntimeCheckpoint` / `Snapshot` / `RecognitionResult` / `ForegroundLease` / `Event` |
+| 设计稿概念    | `plan.rs` 现状                                                                                                                              | 差距 / 决策                                                                                        |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| 方案库（≤20） | `PlanLibrary` 1572；add / rename / duplicate / remove                                                                                       | ✅                                                                                                 |
+| 方案          | `Plan` 1190：id / name / enabled / created_at / updated_at / window_binding / map_templates / route_plan / purchase_items / other_settings  | ✅                                                                                                 |
+| 窗口绑定      | `WindowBinding` 770：match_rules / excluded_window_fingerprints / scan_interval_seconds / game_root                                         | ✅；扫描 / 分配运行时 🚧                                                                           |
+| 匹配规则      | `MatchRules` 795、`RuleGroup` 683、`MatchCondition` 695、`MatchField` 707、`MatchOperator` 727、`SecondaryCheck` 739                        | ✅；冲突优先级 🧭 方案顺序优先                                                                     |
+| 地图模板      | `MapTemplate`：id / name / is_default / recognition_items / disabled_items                                                                  | ✅ 三态（继承 / 覆盖 / 禁用）已建                                                                  |
+| 识别项        | `RecognitionItemId` 230：16 项，必录 4（341）                                                                                               | ✅                                                                                                 |
+| 识别配置      | `RecognitionConfig` 362：Number / Text / Boolean；`NumberRecognition` 374 / `TextRecognition` 386 / `BooleanRecognition` 396                | ✅                                                                                                 |
+| ROI           | `Rect` 204：窗口像素 x / y / w / h                                                                                                          | 🚧 改为 1024×768 基准矩形（`BaseRect`，f32），运行时用 `CaptureGeometry::roi_to_region` 转截图像素 |
+| 解析规则      | `NumberParseRule` 458、`TextParseRule` 500、`BooleanParseRule` 542                                                                          | ✅；越界兜底策略 🚧                                                                                |
+| 模板匹配      | `TemplateMatch` 565 + `ColorFallback` 576                                                                                                   | ✅；布尔三态结果 🚧                                                                                |
+| 路线          | `Route` 842：id / name / enabled / time_window / stages                                                                                     | ✅                                                                                                 |
+| 轮转          | `RoutePlan` 858 + `RotationStrategy` 817：mode / loop_forever / retries / allow_slot_override                                               | ✅；AI 枚举保留占位，顺序 / 随机 🧭                                                                |
+| 环节          | `Stage` 886：id / name / kind / map_name / template_id / steps                                                                              | ✅；环节按地图划分 🧭                                                                              |
+| 步骤          | `Step` 904：id / name / coordinate / input                                                                                                  | ✅；坐标语义改世界地图格 + 可选校验条件 🚧                                                         |
+| 坐标          | `Point` 925：窗口像素                                                                                                                       | 🚧 改为 `MapPoint {x, y}`；`CoordinateMapper` 四套坐标双向转换；地图由环节 `map_name` 决定         |
+| 补货          | `PurchaseItems` 1000：≤5 项、阈值 < 目标                                                                                                    | ✅                                                                                                 |
+| 其他设置      | `OtherSettings` 1164：回城 / 红名 / 周期 / 距离等待 / 日志告警                                                                              | ✅                                                                                                 |
+| 运行态        | ✅ `runtime.rs`：`RuntimeState` / `InstanceState` / `Instance` / `RuntimeCheckpoint` / `CheckpointKey` / `RuntimeStatus` / `BooleanOutcome` | 🚧 `AppRuntime` / `Snapshot` / `RecognitionResult` / `ForegroundLease` / `Event`                   |
 
 ### 运行态类型（目标）
 
@@ -313,7 +319,8 @@ struct RuntimeStatus {            // 给 UI 的可序列化快照
 | ----------------------------- | ----------------------------------------------------- | --------------------------------------------------------------- |
 | `shotspace/frontend`          | ✅ 占位模板                                           | 23 个界面：工作台 / 方案 / 地图模板 / 授权 / 设置 / 弹窗 / 托盘 |
 | `shotspace/host` 命令层       | ✅ 仅 `greet`                                         | plan CRUD、窗口扫描、运行控制、授权、更新                       |
-| `plan.rs`                     | ✅ 域模型 + 22 测试                                   | 补坐标语义、三态、兜底、步骤条件                                |
+| `plan.rs`                     | ✅ 域模型 + 29 测试（含模板三态）                     | 补坐标语义、越界兜底、步骤条件                                  |
+| 运行态模型 `runtime.rs`       | ✅ 已建（状态机 / 检查点 / 实例 / 快照；10 tests）    | `AppRuntime` 管理器、前台租约、识别 / 执行待建                  |
 | 坐标层 `crates/legend-coords` | ✅ 已建（参考 `host_src/game-layout` 重写；35 tests） | 四套坐标双向转换 + `CaptureGeometry` + `UiRoi`                  |
 | 窗口扫描 / 匹配               | 🚧                                                    | Win32 枚举 + 规则引擎 + 指纹                                    |
 | 截图                          | 🚧 `xcap` 依赖已声明                                  | 每窗口 WGC 抓帧                                                 |
@@ -405,9 +412,9 @@ struct RuntimeStatus {            // 给 UI 的可序列化快照
 按 TDD 顺序：
 
 1. ✅ **坐标 crate**：`crates/legend-coords`（参考外部 `game-layout` 重写）；`MapPoint` / `InternalPoint` / `ClientPoint` / `ScreenPoint` 四套类型 + 全双向 `CoordinateMapper`；`CaptureGeometry` 自动检测；`BaseRect` 1024×768 基准 + `roi_to_region`；已有 35 个测试（roundtrip / DPI / 多屏 origin / serde）。
-2. **模板三态 + 布尔三态 + 兜底策略**：先写继承 / 禁用 / Unknown 的测试。
+2. 🟡 **模板三态 + 布尔三态**：`TemplateItemState` / `disabled_items` / `BooleanOutcome` 已建；越界兜底策略待做。
 3. **步骤条件**：动作 + 前置 / 后置条件（用识别项表达）；写条件判定测试。
-4. **运行态类型**：`AppRuntime` / `Instance` / `Snapshot` / `ForegroundLease` / `RuntimeCheckpoint`；写状态机测试。
+4. 🟡 **运行态类型**：`RuntimeState` / `InstanceState` / `Instance` / `RuntimeCheckpoint` / `CheckpointKey` / `RuntimeStatus` 已建；`AppRuntime` / `Snapshot` / `ForegroundLease` 待建。
 5. **Tauri 命令 + 持久化**：JSON profile / SQLite / 日志；写往返与恢复测试。
 6. **调度 / 截图 / 识别接口**：先定义可 mock 的 trait，再写租约与管线的单元测试。
 7. **playact 编译器**：模型 → 行为树的映射测试。
