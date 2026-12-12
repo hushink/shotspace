@@ -43,16 +43,16 @@
 
 ### 3.1 工程结构
 
-| 部分 | 现状 |
-|---|---|
+| 部分            | 现状                                                                                                           |
+| --------------- | -------------------------------------------------------------------------------------------------------------- |
 | Cargo workspace | `apps/shotspace/host`（Tauri 2 主程序壳）、`apps/keygen/host`（授权签发）、`crates/license-core`（离线序列号） |
-| 前端 | React 19 + Rsbuild 2 + Chakra 3 + TanStack + React Flow；pnpm workspace |
-| shotspace 前端 | ✅ 仍是 Rsbuild 模板占位；`theme.ts` 为空；无业务 UI |
-| keygen 前端 | ✅ overview / generate / keys / customers 四个功能区完整 |
-| shotspace host | ✅ 仅 `greet` 命令；`plan.rs` 为唯一业务模块；未依赖 `license-core` |
-| keygen host | ✅ SQLite + 8 个命令 + 签发/导入导出/验签 |
-| license-core | ✅ HMAC-SHA256 + 机器码 + 套餐（待换 Ed25519） |
-| 测试 | 40 个 Rust（plan 22、license-core 10、keygen db 8）；前端 21 keygen + 1 shotspace 占位 |
+| 前端            | React 19 + Rsbuild 2 + Chakra 3 + TanStack + React Flow；pnpm workspace                                        |
+| shotspace 前端  | ✅ 仍是 Rsbuild 模板占位；`theme.ts` 为空；无业务 UI                                                           |
+| keygen 前端     | ✅ overview / generate / keys / customers 四个功能区完整                                                       |
+| shotspace host  | ✅ 仅 `greet` 命令；`plan.rs` 为唯一业务模块；未依赖 `license-core`                                            |
+| keygen host     | ✅ SQLite + 8 个命令 + 签发/导入导出/验签                                                                      |
+| license-core    | ✅ HMAC-SHA256 + 机器码 + 套餐（待换 Ed25519）                                                                 |
+| 测试            | 40 个 Rust（plan 22、license-core 10、keygen db 8）；前端 21 keygen + 1 shotspace 占位                         |
 
 ### 3.2 已声明但未落地
 
@@ -114,21 +114,21 @@ OCR 模型资源已就位：`apps/shotspace/host/resources/ocr/ppocrv6_*.rten`�
 
 **两层开关** 🧭：
 
-| 层级 | 字段 | 语义 |
-|---|---|---|
-| 总开关 | `AppRuntime.master_switch`（持久化） | 关 = 停止扫描 + 停止全部实例（会话内保留实例列表为「待运行」，重启后重建）；开 = 重新扫描，实例默认解冻并参与运行 |
-| 实例开关 | `Instance.frozen`（仅运行时，不持久化） | 临时冻结：停止输入 / 执行，但不关闭窗口、不移出队列、不销毁实例；解冻后原位置继续 |
+| 层级     | 字段                                    | 语义                                                                                                              |
+| -------- | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| 总开关   | `AppRuntime.master_switch`（持久化）    | 关 = 停止扫描 + 停止全部实例（会话内保留实例列表为「待运行」，重启后重建）；开 = 重新扫描，实例默认解冻并参与运行 |
+| 实例开关 | `Instance.frozen`（仅运行时，不持久化） | 临时冻结：停止输入 / 执行，但不关闭窗口、不移出队列、不销毁实例；解冻后原位置继续                                 |
 
 **有效运行条件**：
 `license.can_run() && master_switch && plan.enabled && !instance.frozen && route eligible && quota available`
 
 **三层动作**：
 
-| 动作 | 效果 |
-|---|---|
-| 冻结（实例开关关） | 停止输入，保留实例与队列位置，可随时解冻 |
-| 停止 | 终止实例任务、退出当前轮转队列，窗口回「待运行」 |
-| 加入排除名单 | 从候选列表移除，并按指纹阻止再次接管 |
+| 动作               | 效果                                             |
+| ------------------ | ------------------------------------------------ |
+| 冻结（实例开关关） | 停止输入，保留实例与队列位置，可随时解冻         |
+| 停止               | 终止实例任务、退出当前轮转队列，窗口回「待运行」 |
+| 加入排除名单       | 从候选列表移除，并按指纹阻止再次接管             |
 
 ### 4.4 截图与识别
 
@@ -145,12 +145,12 @@ OCR 模型资源已就位：`apps/shotspace/host/resources/ocr/ppocrv6_*.rten`�
   - **ROI**：`CaptureGeometry::roi_to_region` 把 1024×768 基准矩形映射到截图像素；`CaptureGeometry::detect` 每实例自动检测 internal + DPI + canvas_top（Q37 B，不做模板配置）。
   - **转换矩阵**：
 
-    | From \ To | Map | Internal | Client | Screen |
-    |---|---|---|---|---|
-    | Map | — | `map_to_internal(player, target)` | `map_to_client(player, target, client_w/h)` | `map_to_screen(ctx, target)` |
-    | Internal | `internal_to_map(player, internal)` | — | `internal_to_client(internal, client_w/h)` | `internal_to_screen(internal, ctx)`（新增） |
-    | Client | `client_to_map(player, client, client_w/h)` | `client_to_internal(client, client_w/h)` | — | `client_to_screen(client, origin)` |
-    | Screen | `screen_to_map(ctx, screen)` | `screen_to_internal(screen, ctx)`（新增） | `screen_to_client(screen, origin)` | — |
+    | From \ To | Map                                         | Internal                                  | Client                                      | Screen                                      |
+    | --------- | ------------------------------------------- | ----------------------------------------- | ------------------------------------------- | ------------------------------------------- |
+    | Map       | —                                           | `map_to_internal(player, target)`         | `map_to_client(player, target, client_w/h)` | `map_to_screen(ctx, target)`                |
+    | Internal  | `internal_to_map(player, internal)`         | —                                         | `internal_to_client(internal, client_w/h)`  | `internal_to_screen(internal, ctx)`（新增） |
+    | Client    | `client_to_map(player, client, client_w/h)` | `client_to_internal(client, client_w/h)`  | —                                           | `client_to_screen(client, origin)`          |
+    | Screen    | `screen_to_map(ctx, screen)`                | `screen_to_internal(screen, ctx)`（新增） | `screen_to_client(screen, origin)`          | —                                           |
 
     不可见：`map_to_client` / `map_to_screen` 返回错误；`map_to_screen_visible` 返回 `Option`。反向换算统一四舍五入到格。
 - **识别项** 🎯：16 项固定，必录 4 项；数据类型固定（数值 / 文本 / 布尔）；数值 / 文本仅 OCR，布尔可 OCR 或模板匹配 + 颜色兜底。
@@ -191,17 +191,17 @@ OCR 模型资源已就位：`apps/shotspace/host/resources/ocr/ppocrv6_*.rten`�
 
 ### 4.9 实例隔离与故障边界
 
-| 维度 | 隔离方式 |
-|---|---|
-| 运行态 | 每实例独立 `InstanceState`、`Snapshot`、`RuntimeCheckpoint`、`CancellationToken`；不共享当前步骤 / 轮转位置 |
-| 执行 | 每实例一个独立任务；行为树实例、识别请求、日志上下文都按 `InstanceId` 隔离 |
-| 故障 | 监督者捕获 panic / 错误 / 超时 → 该实例置 `Abnormal` + 退避重试；其他实例继续 |
-| 截图 | 每实例独立 WGC 会话；窗口丢失只影响该实例 |
-| 识别 | 共享识别池 + 每实例有界队列；公平轮转、每实例并发上限、超时；慢实例不饿死其他 |
-| 输入 | **唯一竞争点**：前台租约串行化；无租约不得发键鼠；租约看门狗超时强制释放 |
-| 配置 | 方案配置为共享只读快照；改动按版本原子切换；实例在步骤边界取新快照 |
-| 日志 / 统计 | 日志带 `instanceId + fingerprint`，按实例分文件；SQLite 由单写者通道串行写入，不阻塞实例 |
-| 更新 | 等待所有实例到达轮次边界再安装；不单独重启某个实例 |
+| 维度        | 隔离方式                                                                                                    |
+| ----------- | ----------------------------------------------------------------------------------------------------------- |
+| 运行态      | 每实例独立 `InstanceState`、`Snapshot`、`RuntimeCheckpoint`、`CancellationToken`；不共享当前步骤 / 轮转位置 |
+| 执行        | 每实例一个独立任务；行为树实例、识别请求、日志上下文都按 `InstanceId` 隔离                                  |
+| 故障        | 监督者捕获 panic / 错误 / 超时 → 该实例置 `Abnormal` + 退避重试；其他实例继续                               |
+| 截图        | 每实例独立 WGC 会话；窗口丢失只影响该实例                                                                   |
+| 识别        | 共享识别池 + 每实例有界队列；公平轮转、每实例并发上限、超时；慢实例不饿死其他                               |
+| 输入        | **唯一竞争点**：前台租约串行化；无租约不得发键鼠；租约看门狗超时强制释放                                    |
+| 配置        | 方案配置为共享只读快照；改动按版本原子切换；实例在步骤边界取新快照                                          |
+| 日志 / 统计 | 日志带 `instanceId + fingerprint`，按实例分文件；SQLite 由单写者通道串行写入，不阻塞实例                    |
+| 更新        | 等待所有实例到达轮次边界再安装；不单独重启某个实例                                                          |
 
 **故障边界**：
 
@@ -213,12 +213,12 @@ OCR 模型资源已就位：`apps/shotspace/host/resources/ocr/ppocrv6_*.rten`�
 
 ### 4.10 服务池化
 
-| 池 | 作用 | 默认规模 | 队列策略 |
-|---|---|---|---|
-| Capture / Preprocess Pool | 抓帧、灰度、缩放、ROI 裁剪 | `min(4, cores/2)` | 每实例深度 1，合并最新帧；决策点请求不丢 |
-| OCR Pool | 数值 / 文本 / 布尔 OCR | `min(4, max(1, cores/2))`，每 worker 独立模型会话 | 决策点高优先级；HUD 低优先级可合并；每实例在途上限 |
-| Template Pool | 模板匹配 + 颜色兜底 | `min(8, cores)` | 同上；颜色兜底可内联 |
-| IO | 日志 / SQLite | 单写者任务 + 每实例文件 appender | 有界通道；慢磁盘不阻塞实例 |
+| 池                        | 作用                       | 默认规模                                          | 队列策略                                           |
+| ------------------------- | -------------------------- | ------------------------------------------------- | -------------------------------------------------- |
+| Capture / Preprocess Pool | 抓帧、灰度、缩放、ROI 裁剪 | `min(4, cores/2)`                                 | 每实例深度 1，合并最新帧；决策点请求不丢           |
+| OCR Pool                  | 数值 / 文本 / 布尔 OCR     | `min(4, max(1, cores/2))`，每 worker 独立模型会话 | 决策点高优先级；HUD 低优先级可合并；每实例在途上限 |
+| Template Pool             | 模板匹配 + 颜色兜底        | `min(8, cores)`                                   | 同上；颜色兜底可内联                               |
+| IO                        | 日志 / SQLite              | 单写者任务 + 每实例文件 appender                  | 有界通道；慢磁盘不阻塞实例                         |
 
 **调度**：
 
@@ -237,26 +237,26 @@ OCR 模型资源已就位：`apps/shotspace/host/resources/ocr/ppocrv6_*.rten`�
 
 ## 5. 数据模型对照（设计稿 ↔ `plan.rs`）
 
-| 设计稿概念 | `plan.rs` 现状 | 差距 / 决策 |
-|---|---|---|
-| 方案库（≤20） | `PlanLibrary` 1572；add / rename / duplicate / remove | ✅ |
-| 方案 | `Plan` 1190：id / name / enabled / created_at / updated_at / window_binding / map_templates / route_plan / purchase_items / other_settings | ✅ |
-| 窗口绑定 | `WindowBinding` 770：match_rules / excluded_window_fingerprints / scan_interval_seconds / game_root | ✅；扫描 / 分配运行时 🚧 |
-| 匹配规则 | `MatchRules` 795、`RuleGroup` 683、`MatchCondition` 695、`MatchField` 707、`MatchOperator` 727、`SecondaryCheck` 739 | ✅；冲突优先级 🧭 方案顺序优先 |
-| 地图模板 | `MapTemplate` 628：id / name / is_default / recognition_items（仅覆盖） | ✅；三态（继承 / 覆盖 / 禁用）🚧 |
-| 识别项 | `RecognitionItemId` 230：16 项，必录 4（341） | ✅ |
-| 识别配置 | `RecognitionConfig` 362：Number / Text / Boolean；`NumberRecognition` 374 / `TextRecognition` 386 / `BooleanRecognition` 396 | ✅ |
-| ROI | `Rect` 204：窗口像素 x / y / w / h | 🚧 改为 1024×768 基准矩形（`BaseRect`，f32），运行时用 `CaptureGeometry::roi_to_region` 转截图像素 |
-| 解析规则 | `NumberParseRule` 458、`TextParseRule` 500、`BooleanParseRule` 542 | ✅；越界兜底策略 🚧 |
-| 模板匹配 | `TemplateMatch` 565 + `ColorFallback` 576 | ✅；布尔三态结果 🚧 |
-| 路线 | `Route` 842：id / name / enabled / time_window / stages | ✅ |
-| 轮转 | `RoutePlan` 858 + `RotationStrategy` 817：mode / loop_forever / retries / allow_slot_override | ✅；AI 枚举保留占位，顺序 / 随机 🧭 |
-| 环节 | `Stage` 886：id / name / kind / map_name / template_id / steps | ✅；环节按地图划分 🧭 |
-| 步骤 | `Step` 904：id / name / coordinate / input | ✅；坐标语义改世界地图格 + 可选校验条件 🚧 |
-| 坐标 | `Point` 925：窗口像素 | 🚧 改为 `MapPoint {x, y}`；`CoordinateMapper` 四套坐标双向转换；地图由环节 `map_name` 决定 |
-| 补货 | `PurchaseItems` 1000：≤5 项、阈值 < 目标 | ✅ |
-| 其他设置 | `OtherSettings` 1164：回城 / 红名 / 周期 / 距离等待 / 日志告警 | ✅ |
-| 运行态 | 无 | 🚧 `AppRuntime` / `RuntimeState` / `RuntimeStatus` / `Instance` / `InstanceState` / `RuntimeCheckpoint` / `Snapshot` / `RecognitionResult` / `ForegroundLease` / `Event` |
+| 设计稿概念    | `plan.rs` 现状                                                                                                                             | 差距 / 决策                                                                                                                                                              |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 方案库（≤20） | `PlanLibrary` 1572；add / rename / duplicate / remove                                                                                      | ✅                                                                                                                                                                       |
+| 方案          | `Plan` 1190：id / name / enabled / created_at / updated_at / window_binding / map_templates / route_plan / purchase_items / other_settings | ✅                                                                                                                                                                       |
+| 窗口绑定      | `WindowBinding` 770：match_rules / excluded_window_fingerprints / scan_interval_seconds / game_root                                        | ✅；扫描 / 分配运行时 🚧                                                                                                                                                 |
+| 匹配规则      | `MatchRules` 795、`RuleGroup` 683、`MatchCondition` 695、`MatchField` 707、`MatchOperator` 727、`SecondaryCheck` 739                       | ✅；冲突优先级 🧭 方案顺序优先                                                                                                                                           |
+| 地图模板      | `MapTemplate` 628：id / name / is_default / recognition_items（仅覆盖）                                                                    | ✅；三态（继承 / 覆盖 / 禁用）🚧                                                                                                                                         |
+| 识别项        | `RecognitionItemId` 230：16 项，必录 4（341）                                                                                              | ✅                                                                                                                                                                       |
+| 识别配置      | `RecognitionConfig` 362：Number / Text / Boolean；`NumberRecognition` 374 / `TextRecognition` 386 / `BooleanRecognition` 396               | ✅                                                                                                                                                                       |
+| ROI           | `Rect` 204：窗口像素 x / y / w / h                                                                                                         | 🚧 改为 1024×768 基准矩形（`BaseRect`，f32），运行时用 `CaptureGeometry::roi_to_region` 转截图像素                                                                       |
+| 解析规则      | `NumberParseRule` 458、`TextParseRule` 500、`BooleanParseRule` 542                                                                         | ✅；越界兜底策略 🚧                                                                                                                                                      |
+| 模板匹配      | `TemplateMatch` 565 + `ColorFallback` 576                                                                                                  | ✅；布尔三态结果 🚧                                                                                                                                                      |
+| 路线          | `Route` 842：id / name / enabled / time_window / stages                                                                                    | ✅                                                                                                                                                                       |
+| 轮转          | `RoutePlan` 858 + `RotationStrategy` 817：mode / loop_forever / retries / allow_slot_override                                              | ✅；AI 枚举保留占位，顺序 / 随机 🧭                                                                                                                                      |
+| 环节          | `Stage` 886：id / name / kind / map_name / template_id / steps                                                                             | ✅；环节按地图划分 🧭                                                                                                                                                    |
+| 步骤          | `Step` 904：id / name / coordinate / input                                                                                                 | ✅；坐标语义改世界地图格 + 可选校验条件 🚧                                                                                                                               |
+| 坐标          | `Point` 925：窗口像素                                                                                                                      | 🚧 改为 `MapPoint {x, y}`；`CoordinateMapper` 四套坐标双向转换；地图由环节 `map_name` 决定                                                                               |
+| 补货          | `PurchaseItems` 1000：≤5 项、阈值 < 目标                                                                                                   | ✅                                                                                                                                                                       |
+| 其他设置      | `OtherSettings` 1164：回城 / 红名 / 周期 / 距离等待 / 日志告警                                                                             | ✅                                                                                                                                                                       |
+| 运行态        | 无                                                                                                                                         | 🚧 `AppRuntime` / `RuntimeState` / `RuntimeStatus` / `Instance` / `InstanceState` / `RuntimeCheckpoint` / `Snapshot` / `RecognitionResult` / `ForegroundLease` / `Event` |
 
 ### 运行态类型（目标）
 
@@ -309,23 +309,23 @@ struct RuntimeStatus {            // 给 UI 的可序列化快照
 
 ## 6. 模块清单（现状 → 待建）
 
-| 模块 | 现状 | 目标 |
-|---|---|---|
-| `shotspace/frontend` | ✅ 占位模板 | 23 个界面：工作台 / 方案 / 地图模板 / 授权 / 设置 / 弹窗 / 托盘 |
-| `shotspace/host` 命令层 | ✅ 仅 `greet` | plan CRUD、窗口扫描、运行控制、授权、更新 |
-| `plan.rs` | ✅ 域模型 + 22 测试 | 补坐标语义、三态、兜底、步骤条件 |
-| 坐标层 `crates/legend-coords` | ✅ 已建（参考 `host_src/game-layout` 重写；35 tests） | 四套坐标双向转换 + `CaptureGeometry` + `UiRoi` |
-| 窗口扫描 / 匹配 | 🚧 | Win32 枚举 + 规则引擎 + 指纹 |
-| 截图 | 🚧 `xcap` 依赖已声明 | 每窗口 WGC 抓帧 |
-| 识别 | 🚧 `resources/ocr/ppocrv6_*.rten` 已就位 | `rusto-rs` OCR + 模板匹配 + 颜色兜底 + 并行 ROI |
-| 调度 | 🚧 | 前台租约 + 队列 + 看门狗 |
-| 执行 | 🚧 `playact` 依赖已声明 | 行为树编译 / 执行 + 键鼠注入 |
-| 叠加层 | 🚧 `winit` 依赖已声明 | 透明置顶圈选 / 十字标 |
-| 存储 | 🚧 | JSON profile + SQLite + 滚动日志 |
-| 授权客户端 | 🚧 | `license-core` Ed25519 验签 |
-| keygen | ✅ SQLite + 命令 + 前端 | 签发 / 验签换 Ed25519 |
-| 更新 | 🚧 | 自研增量 + 断点 + 轮末安装 |
-| 托盘 | 🚧 | Tauri tray + 通知 |
+| 模块                          | 现状                                                  | 目标                                                            |
+| ----------------------------- | ----------------------------------------------------- | --------------------------------------------------------------- |
+| `shotspace/frontend`          | ✅ 占位模板                                           | 23 个界面：工作台 / 方案 / 地图模板 / 授权 / 设置 / 弹窗 / 托盘 |
+| `shotspace/host` 命令层       | ✅ 仅 `greet`                                         | plan CRUD、窗口扫描、运行控制、授权、更新                       |
+| `plan.rs`                     | ✅ 域模型 + 22 测试                                   | 补坐标语义、三态、兜底、步骤条件                                |
+| 坐标层 `crates/legend-coords` | ✅ 已建（参考 `host_src/game-layout` 重写；35 tests） | 四套坐标双向转换 + `CaptureGeometry` + `UiRoi`                  |
+| 窗口扫描 / 匹配               | 🚧                                                    | Win32 枚举 + 规则引擎 + 指纹                                    |
+| 截图                          | 🚧 `xcap` 依赖已声明                                  | 每窗口 WGC 抓帧                                                 |
+| 识别                          | 🚧 `resources/ocr/ppocrv6_*.rten` 已就位              | `rusto-rs` OCR + 模板匹配 + 颜色兜底 + 并行 ROI                 |
+| 调度                          | 🚧                                                    | 前台租约 + 队列 + 看门狗                                        |
+| 执行                          | 🚧 `playact` 依赖已声明                               | 行为树编译 / 执行 + 键鼠注入                                    |
+| 叠加层                        | 🚧 `winit` 依赖已声明                                 | 透明置顶圈选 / 十字标                                           |
+| 存储                          | 🚧                                                    | JSON profile + SQLite + 滚动日志                                |
+| 授权客户端                    | 🚧                                                    | `license-core` Ed25519 验签                                     |
+| keygen                        | ✅ SQLite + 命令 + 前端                               | 签发 / 验签换 Ed25519                                           |
+| 更新                          | 🚧                                                    | 自研增量 + 断点 + 轮末安装                                      |
+| 托盘                          | 🚧                                                    | Tauri tray + 通知                                               |
 
 ---
 
@@ -357,46 +357,46 @@ struct RuntimeStatus {            // 给 UI 的可序列化快照
 
 ## 9. 决策记录（Q1–Q38）
 
-| 编号 | 决策 |
-|---|---|
-| Q1 | 代码 = 现状、V2 设计 = 目标；本轮只做架构理解，不改代码 |
-| Q2 | 范围 = 传奇助手 + keygen；keygen 只到授权接口边界 |
-| Q3 | 以 V2 主页面为准；无安装 / 欢迎 / 环境检测；备选页作废 |
-| Q4 | 产出产品 + 模块级架构地图，本轮不改代码 |
-| Q5 | 前台切换：逻辑并发 + 前台时分复用 |
-| Q6 | 抓窗口图 → 预处理 → 并行 ROI 识别 → 合并快照 |
-| Q7 | 步骤 = 录制动作 + 可选校验条件；后续接 playact |
-| Q8 | Ed25519 非对称授权；HMAC 仅开发占位 |
-| Q9 | AI 自动择优暂缓；枚举保留、UI 不暴露 |
-| Q10 | 步骤级前台租约 + 上限 / 看门狗 + 异常插队 |
-| Q11 | 方案模型编译为 playact 行为树；UI 唯一编辑入口 |
-| Q12 | 决策点批量识别 + 1–2 Hz HUD |
-| Q13 | 配置 JSON + 运行数据 SQLite + 滚动日志 + 签名授权文件 |
-| Q14 | 实例↔方案冲突：方案顺序优先 + 手动覆盖 + 指纹记忆 |
-| Q15 | 模板三态（继承 / 覆盖 / 禁用）+ 布尔三态 |
-| Q16 | 环节显式绑定模板；运行期不自动切换 |
-| Q17 | Slot 覆盖 = 路线可覆盖窗口槽位分配 |
-| Q18 | 轻量检查点续跑（后由 Q33 细化为按指纹 + 方案） |
-| Q19 | 自研更新管线：增量 + 断点 + 轮末安装 + 回滚 |
-| Q20 | keygen 本地 SQLite 工具，无服务端 |
-| Q21 | 设计稿坐标数值仅占位；录制使用地图格坐标（后由 Q25–Q28 细化） |
-| Q22 | 单主窗口 + 独立录制叠加层 |
-| Q23 | 固定双通道预处理（OCR 灰度 / 模板与颜色彩色） |
-| Q24 | 越界 / 解析失败：重试 → 按项「沿用上次 / Unknown」，默认 Unknown |
-| Q25 | ROI 不用世界地图格；最终采用参考渲染坐标（Q28） |
-| Q26 | 步骤地图格坐标：人物坐标 + 瓦片偏移录制；执行时按人物坐标 + 镜头 / 瓦片投影换算 |
-| Q27 | 步骤 `{x, y}`，地图由环节决定；同一环节不混录不同地图 |
-| Q28 | ROI = 参考渲染坐标（含 UI，不随人物移动），转客户像素后裁剪 |
-| Q29 | 总开关 = 服务级：关 = 停止扫描 + 停止全部实例；托盘暂停 / 停止只作用于实例 |
-| Q30 | 七态生命周期；首次启动默认关，记住上次状态；授权有效且有启用方案才自动恢复 |
-| Q31 | 暂停 = 安全点冻结；停止 = 终止任务、回「待运行」；绑定与配置保留 |
-| Q32 | 总开关持久化；实例开关临时冻结、不持久化、不关闭、不移出队列 |
-| Q33 | 检查点按 `(窗口指纹, 方案 ID)`；找不到就从头开始；可显式「重新开始」 |
-| Q34 | 单进程 + 每实例异步任务 + 监督者；实例隔离，输入租约是唯一竞争点 |
-| Q35 | 分池（截图 / 预处理、OCR、模板匹配）+ 有界队列 + 公平轮转 |
-| Q36 | 坐标层重写为独立 crate `legend-coords`（参考外部 `game-layout`，不直接复制）；四套坐标必须全部双向可逆 |
-| Q37 | 登录器分辨率 / 几何每实例自动检测（`CaptureGeometry::detect`），不做模板配置 |
-| Q38 | ROI 一项一块（1024×768 基准）；默认模板可用 `UiRoi` 预填必录 4 项与 Revive / HpMp / AttributeText / Panel，其余用户录 |
+| 编号 | 决策                                                                                                                  |
+| ---- | --------------------------------------------------------------------------------------------------------------------- |
+| Q1   | 代码 = 现状、V2 设计 = 目标；本轮只做架构理解，不改代码                                                               |
+| Q2   | 范围 = 传奇助手 + keygen；keygen 只到授权接口边界                                                                     |
+| Q3   | 以 V2 主页面为准；无安装 / 欢迎 / 环境检测；备选页作废                                                                |
+| Q4   | 产出产品 + 模块级架构地图，本轮不改代码                                                                               |
+| Q5   | 前台切换：逻辑并发 + 前台时分复用                                                                                     |
+| Q6   | 抓窗口图 → 预处理 → 并行 ROI 识别 → 合并快照                                                                          |
+| Q7   | 步骤 = 录制动作 + 可选校验条件；后续接 playact                                                                        |
+| Q8   | Ed25519 非对称授权；HMAC 仅开发占位                                                                                   |
+| Q9   | AI 自动择优暂缓；枚举保留、UI 不暴露                                                                                  |
+| Q10  | 步骤级前台租约 + 上限 / 看门狗 + 异常插队                                                                             |
+| Q11  | 方案模型编译为 playact 行为树；UI 唯一编辑入口                                                                        |
+| Q12  | 决策点批量识别 + 1–2 Hz HUD                                                                                           |
+| Q13  | 配置 JSON + 运行数据 SQLite + 滚动日志 + 签名授权文件                                                                 |
+| Q14  | 实例↔方案冲突：方案顺序优先 + 手动覆盖 + 指纹记忆                                                                     |
+| Q15  | 模板三态（继承 / 覆盖 / 禁用）+ 布尔三态                                                                              |
+| Q16  | 环节显式绑定模板；运行期不自动切换                                                                                    |
+| Q17  | Slot 覆盖 = 路线可覆盖窗口槽位分配                                                                                    |
+| Q18  | 轻量检查点续跑（后由 Q33 细化为按指纹 + 方案）                                                                        |
+| Q19  | 自研更新管线：增量 + 断点 + 轮末安装 + 回滚                                                                           |
+| Q20  | keygen 本地 SQLite 工具，无服务端                                                                                     |
+| Q21  | 设计稿坐标数值仅占位；录制使用地图格坐标（后由 Q25–Q28 细化）                                                         |
+| Q22  | 单主窗口 + 独立录制叠加层                                                                                             |
+| Q23  | 固定双通道预处理（OCR 灰度 / 模板与颜色彩色）                                                                         |
+| Q24  | 越界 / 解析失败：重试 → 按项「沿用上次 / Unknown」，默认 Unknown                                                      |
+| Q25  | ROI 不用世界地图格；最终采用参考渲染坐标（Q28）                                                                       |
+| Q26  | 步骤地图格坐标：人物坐标 + 瓦片偏移录制；执行时按人物坐标 + 镜头 / 瓦片投影换算                                       |
+| Q27  | 步骤 `{x, y}`，地图由环节决定；同一环节不混录不同地图                                                                 |
+| Q28  | ROI = 参考渲染坐标（含 UI，不随人物移动），转客户像素后裁剪                                                           |
+| Q29  | 总开关 = 服务级：关 = 停止扫描 + 停止全部实例；托盘暂停 / 停止只作用于实例                                            |
+| Q30  | 七态生命周期；首次启动默认关，记住上次状态；授权有效且有启用方案才自动恢复                                            |
+| Q31  | 暂停 = 安全点冻结；停止 = 终止任务、回「待运行」；绑定与配置保留                                                      |
+| Q32  | 总开关持久化；实例开关临时冻结、不持久化、不关闭、不移出队列                                                          |
+| Q33  | 检查点按 `(窗口指纹, 方案 ID)`；找不到就从头开始；可显式「重新开始」                                                  |
+| Q34  | 单进程 + 每实例异步任务 + 监督者；实例隔离，输入租约是唯一竞争点                                                      |
+| Q35  | 分池（截图 / 预处理、OCR、模板匹配）+ 有界队列 + 公平轮转                                                             |
+| Q36  | 坐标层重写为独立 crate `legend-coords`（参考外部 `game-layout`，不直接复制）；四套坐标必须全部双向可逆                |
+| Q37  | 登录器分辨率 / 几何每实例自动检测（`CaptureGeometry::detect`），不做模板配置                                          |
+| Q38  | ROI 一项一块（1024×768 基准）；默认模板可用 `UiRoi` 预填必录 4 项与 Revive / HpMp / AttributeText / Panel，其余用户录 |
 
 ---
 
