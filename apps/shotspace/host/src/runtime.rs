@@ -120,6 +120,12 @@ pub enum RuntimeError {
         /// 目标状态。
         to: InstanceState,
     },
+    /// 总开关未开启。
+    #[error("总开关未开启")]
+    MasterSwitchOff,
+    /// 未找到实例。
+    #[error("未找到实例：{0}")]
+    InstanceNotFound(InstanceId),
 }
 
 /// 实例唯一标识（仅运行时，不跨启动）。
@@ -293,6 +299,154 @@ impl RuntimeStatus {
     }
 }
 
+/// 运行时管理器：总开关、生命周期与实例集合。
+///
+/// 本阶段只管理状态与实例集合；窗口扫描、前台租约、识别与执行由后续模块接入。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppRuntime {
+    master_switch: bool,
+    state: RuntimeState,
+    instances: Vec<Instance>,
+}
+
+impl AppRuntime {
+    /// 构造运行时；总开关由持久化配置传入。
+    pub fn new(master_switch: bool) -> Self {
+        Self {
+            master_switch,
+            state: RuntimeState::Stopped,
+            instances: Vec::new(),
+        }
+    }
+
+    /// 总开关。
+    pub fn master_switch(&self) -> bool {
+        self.master_switch
+    }
+
+    /// 当前运行时状态。
+    pub fn state(&self) -> RuntimeState {
+        self.state
+    }
+
+    /// 当前实例列表。
+    pub fn instances(&self) -> &[Instance] {
+        &self.instances
+    }
+
+    /// 给 UI 的状态快照。
+    pub fn status(&self) -> RuntimeStatus {
+        RuntimeStatus::new(self.master_switch, self.state, &self.instances)
+    }
+
+    /// 设置总开关；开 = 启动，关 = 停止。
+    pub fn set_master_switch(&mut self, on: bool) -> Result<(), RuntimeError> {
+        self.master_switch = on;
+        if on { self.start() } else { self.stop() }
+    }
+
+    /// 启动服务。
+    pub fn start(&mut self) -> Result<(), RuntimeError> {
+        if !self.master_switch {
+            return Err(RuntimeError::MasterSwitchOff);
+        }
+
+        match self.state {
+            RuntimeState::Running | RuntimeState::Starting => Ok(()),
+            RuntimeState::Stopped | RuntimeState::Error => {
+                self.state.transition_to(RuntimeState::Starting)?;
+                self.state.transition_to(RuntimeState::Running)?;
+                Ok(())
+            }
+            from => Err(RuntimeError::InvalidRuntimeTransition {
+                from,
+                to: RuntimeState::Running,
+            }),
+        }
+    }
+
+    /// 暂停服务。
+    pub fn pause(&mut self) -> Result<(), RuntimeError> {
+        match self.state {
+            RuntimeState::Paused | RuntimeState::Pausing => Ok(()),
+            RuntimeState::Running => {
+                self.state.transition_to(RuntimeState::Pausing)?;
+                self.state.transition_to(RuntimeState::Paused)?;
+                Ok(())
+            }
+            from => Err(RuntimeError::InvalidRuntimeTransition {
+                from,
+                to: RuntimeState::Paused,
+            }),
+        }
+    }
+
+    /// 恢复服务。
+    pub fn resume(&mut self) -> Result<(), RuntimeError> {
+        match self.state {
+            RuntimeState::Paused => {
+                self.state.transition_to(RuntimeState::Running)?;
+                Ok(())
+            }
+            from => Err(RuntimeError::InvalidRuntimeTransition {
+                from,
+                to: RuntimeState::Running,
+            }),
+        }
+    }
+
+    /// 停止服务。
+    pub fn stop(&mut self) -> Result<(), RuntimeError> {
+        match self.state {
+            RuntimeState::Stopped => Ok(()),
+            RuntimeState::Running | RuntimeState::Paused => {
+                self.state.transition_to(RuntimeState::Stopping)?;
+                self.state.transition_to(RuntimeState::Stopped)?;
+                Ok(())
+            }
+            RuntimeState::Error => {
+                self.state.transition_to(RuntimeState::Stopped)?;
+                Ok(())
+            }
+            from => Err(RuntimeError::InvalidRuntimeTransition {
+                from,
+                to: RuntimeState::Stopped,
+            }),
+        }
+    }
+
+    /// 加入一个实例。
+    pub fn add_instance(&mut self, instance: Instance) {
+        self.instances.push(instance);
+    }
+
+    /// 按 ID 查找实例。
+    pub fn instance(&self, id: &InstanceId) -> Option<&Instance> {
+        self.instances.iter().find(|instance| &instance.id == id)
+    }
+
+    /// 按 ID 查找可变实例。
+    pub fn instance_mut(&mut self, id: &InstanceId) -> Option<&mut Instance> {
+        self.instances
+            .iter_mut()
+            .find(|instance| &instance.id == id)
+    }
+
+    /// 冻结指定实例。
+    pub fn freeze_instance(&mut self, id: &InstanceId) -> Result<(), RuntimeError> {
+        self.instance_mut(id)
+            .ok_or_else(|| RuntimeError::InstanceNotFound(id.clone()))?
+            .freeze()
+    }
+
+    /// 解冻指定实例。
+    pub fn unfreeze_instance(&mut self, id: &InstanceId) -> Result<(), RuntimeError> {
+        self.instance_mut(id)
+            .ok_or_else(|| RuntimeError::InstanceNotFound(id.clone()))?
+            .unfreeze()
+    }
+}
+
 /// 布尔识别结果：真 / 假 / 无法判定。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -445,5 +599,109 @@ mod tests {
 
         let json = serde_json::to_value(BooleanOutcome::Unknown).expect("序列化");
         assert_eq!(json, "unknown");
+    }
+
+    #[test]
+    fn runtime_requires_master_switch_to_start() {
+        let mut runtime = AppRuntime::new(false);
+        assert!(matches!(
+            runtime.start(),
+            Err(RuntimeError::MasterSwitchOff)
+        ));
+        assert_eq!(runtime.state(), RuntimeState::Stopped);
+
+        runtime.set_master_switch(true).expect("开启总开关");
+        assert!(runtime.master_switch());
+        assert_eq!(runtime.state(), RuntimeState::Running);
+    }
+
+    #[test]
+    fn master_switch_stops_and_restarts() {
+        let mut runtime = AppRuntime::new(false);
+        runtime.set_master_switch(true).expect("启动");
+        assert_eq!(runtime.state(), RuntimeState::Running);
+
+        runtime.set_master_switch(false).expect("停止");
+        assert!(!runtime.master_switch());
+        assert_eq!(runtime.state(), RuntimeState::Stopped);
+
+        runtime.set_master_switch(true).expect("重新启动");
+        assert_eq!(runtime.state(), RuntimeState::Running);
+    }
+
+    #[test]
+    fn runtime_pause_resume_and_stop() {
+        let mut runtime = AppRuntime::new(true);
+        runtime.start().expect("启动");
+        runtime.pause().expect("暂停");
+        assert_eq!(runtime.state(), RuntimeState::Paused);
+
+        runtime.resume().expect("恢复");
+        assert_eq!(runtime.state(), RuntimeState::Running);
+
+        runtime.stop().expect("停止");
+        assert_eq!(runtime.state(), RuntimeState::Stopped);
+    }
+
+    #[test]
+    fn runtime_rejects_invalid_lifecycle_calls() {
+        let mut runtime = AppRuntime::new(true);
+        assert!(matches!(
+            runtime.pause(),
+            Err(RuntimeError::InvalidRuntimeTransition { .. })
+        ));
+
+        runtime.start().expect("启动");
+        assert!(matches!(
+            runtime.resume(),
+            Err(RuntimeError::InvalidRuntimeTransition { .. })
+        ));
+    }
+
+    #[test]
+    fn instance_freeze_is_isolated() {
+        let mut runtime = AppRuntime::new(true);
+        let mut first = Instance::new("i-1", "fp1", "p1");
+        first.state = InstanceState::Running;
+        let mut second = Instance::new("i-2", "fp2", "p1");
+        second.state = InstanceState::Running;
+        runtime.add_instance(first);
+        runtime.add_instance(second);
+
+        runtime
+            .freeze_instance(&InstanceId::from("i-1"))
+            .expect("冻结第一个实例");
+
+        let first = runtime.instance(&InstanceId::from("i-1")).expect("实例 1");
+        assert!(first.frozen);
+        assert_eq!(first.state, InstanceState::Frozen);
+
+        let second = runtime.instance(&InstanceId::from("i-2")).expect("实例 2");
+        assert!(!second.frozen);
+        assert_eq!(second.state, InstanceState::Running);
+    }
+
+    #[test]
+    fn freezing_unknown_instance_reports_not_found() {
+        let mut runtime = AppRuntime::new(false);
+        assert!(matches!(
+            runtime.freeze_instance(&InstanceId::from("missing")),
+            Err(RuntimeError::InstanceNotFound(_))
+        ));
+    }
+
+    #[test]
+    fn runtime_status_reflects_master_switch_and_instances() {
+        let mut runtime = AppRuntime::new(true);
+        runtime.start().expect("启动");
+        let mut instance = Instance::new("i-1", "fp", "p1");
+        instance.state = InstanceState::Running;
+        runtime.add_instance(instance);
+
+        let status = runtime.status();
+        assert!(status.master_switch);
+        assert_eq!(status.state, RuntimeState::Running);
+        assert_eq!(status.instances.len(), 1);
+        assert_eq!(status.instances[0].id.as_str(), "i-1");
     }
 }
