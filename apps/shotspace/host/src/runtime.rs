@@ -2,9 +2,11 @@
 //!
 //! 本模块只定义数据与状态迁移规则；窗口扫描、前台租约、识别与执行由后续运行时模块实现。
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
-use crate::plan::{PlanId, RouteId, StageId};
+use crate::plan::{PlanId, RECOGNITION_ITEMS, RecognitionItemId, RouteId, StageId};
 
 /// 运行时生命周期状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -126,6 +128,12 @@ pub enum RuntimeError {
     /// 未找到实例。
     #[error("未找到实例：{0}")]
     InstanceNotFound(InstanceId),
+    /// 租约时长非法。
+    #[error("租约时长必须大于 0")]
+    InvalidLeaseDuration,
+    /// 已有实例持有前台租约。
+    #[error("已有实例持有前台租约")]
+    LeaseAlreadyHeld,
 }
 
 /// 实例唯一标识（仅运行时，不跨启动）。
@@ -459,6 +467,165 @@ pub enum BooleanOutcome {
     Unknown,
 }
 
+/// 前台租约：某个实例在限定时间内独占键鼠输入。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForegroundLease {
+    /// 持有实例。
+    pub instance_id: InstanceId,
+    /// 授予时间（Unix 毫秒）。
+    pub granted_at_ms: i64,
+    /// 到期时间（Unix 毫秒）。
+    pub expires_at_ms: i64,
+}
+
+impl ForegroundLease {
+    /// 构造租约；时长必须大于 0。
+    pub fn new(
+        instance_id: impl Into<InstanceId>,
+        granted_at_ms: i64,
+        max_duration_ms: i64,
+    ) -> Result<Self, RuntimeError> {
+        if max_duration_ms <= 0 {
+            return Err(RuntimeError::InvalidLeaseDuration);
+        }
+        Ok(Self {
+            instance_id: instance_id.into(),
+            granted_at_ms,
+            expires_at_ms: granted_at_ms.saturating_add(max_duration_ms),
+        })
+    }
+
+    /// 是否已到期（到期时刻视为已过期）。
+    pub fn is_expired(&self, now_ms: i64) -> bool {
+        now_ms >= self.expires_at_ms
+    }
+
+    /// 剩余毫秒；已过期返回 0。
+    pub fn remaining_ms(&self, now_ms: i64) -> i64 {
+        (self.expires_at_ms - now_ms).max(0)
+    }
+}
+
+/// 前台租约看门狗：同一时刻最多一个租约。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LeaseWatchdog {
+    current: Option<ForegroundLease>,
+}
+
+impl LeaseWatchdog {
+    /// 构造空看门狗。
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 当前持有的租约。
+    pub fn active(&self) -> Option<&ForegroundLease> {
+        self.current.as_ref()
+    }
+
+    /// 授予租约；已有租约时返回错误。
+    pub fn grant(&mut self, lease: ForegroundLease) -> Result<(), RuntimeError> {
+        if self.current.is_some() {
+            return Err(RuntimeError::LeaseAlreadyHeld);
+        }
+        self.current = Some(lease);
+        Ok(())
+    }
+
+    /// 主动释放当前租约。
+    pub fn release(&mut self) -> Option<ForegroundLease> {
+        self.current.take()
+    }
+
+    /// 看门狗检查：到期则释放并返回被释放的租约。
+    pub fn expire(&mut self, now_ms: i64) -> Option<ForegroundLease> {
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|lease| lease.is_expired(now_ms))
+        {
+            self.current.take()
+        } else {
+            None
+        }
+    }
+}
+
+/// 单个识别项的结果。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum RecognitionResult {
+    /// 数值。
+    Number {
+        /// 数值。
+        value: f64,
+    },
+    /// 文本。
+    Text {
+        /// 文本。
+        value: String,
+    },
+    /// 布尔三态。
+    Boolean {
+        /// 布尔结果。
+        value: BooleanOutcome,
+    },
+    /// 无法判定。
+    Unknown,
+}
+
+/// 一次识别批次的合并结果。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Snapshot {
+    /// 窗口指纹。
+    pub window_fingerprint: String,
+    /// 抓帧时间（Unix 毫秒）。
+    pub captured_at_ms: i64,
+    /// 识别项结果。
+    pub values: BTreeMap<RecognitionItemId, RecognitionResult>,
+}
+
+impl Snapshot {
+    /// 构造空快照。
+    pub fn new(window_fingerprint: impl Into<String>, captured_at_ms: i64) -> Self {
+        Self {
+            window_fingerprint: window_fingerprint.into(),
+            captured_at_ms,
+            values: BTreeMap::new(),
+        }
+    }
+
+    /// 读取某个识别项的结果。
+    pub fn get(&self, item: RecognitionItemId) -> Option<&RecognitionResult> {
+        self.values.get(&item)
+    }
+
+    /// 写入某个识别项的结果。
+    pub fn insert(
+        &mut self,
+        item: RecognitionItemId,
+        result: RecognitionResult,
+    ) -> Option<RecognitionResult> {
+        self.values.insert(item, result)
+    }
+
+    /// 仍然缺失的必录项。
+    pub fn missing_required(&self) -> Vec<RecognitionItemId> {
+        RECOGNITION_ITEMS
+            .iter()
+            .copied()
+            .filter(|item| item.required() && !self.values.contains_key(item))
+            .collect()
+    }
+
+    /// 必录项是否全部到齐。
+    pub fn is_complete(&self) -> bool {
+        self.missing_required().is_empty()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -703,5 +870,159 @@ mod tests {
         assert_eq!(status.state, RuntimeState::Running);
         assert_eq!(status.instances.len(), 1);
         assert_eq!(status.instances[0].id.as_str(), "i-1");
+    }
+
+    #[test]
+    fn lease_expires_at_the_deadline() {
+        let lease = ForegroundLease::new("i-1", 1_000, 500).expect("合法租约");
+        assert!(!lease.is_expired(1_499));
+        assert_eq!(lease.remaining_ms(1_499), 1);
+        assert!(lease.is_expired(1_500));
+        assert_eq!(lease.remaining_ms(1_500), 0);
+    }
+
+    #[test]
+    fn lease_rejects_non_positive_duration() {
+        assert!(matches!(
+            ForegroundLease::new("i-1", 0, 0),
+            Err(RuntimeError::InvalidLeaseDuration)
+        ));
+        assert!(matches!(
+            ForegroundLease::new("i-1", 0, -1),
+            Err(RuntimeError::InvalidLeaseDuration)
+        ));
+    }
+
+    #[test]
+    fn watchdog_grants_one_lease_at_a_time() {
+        let mut watchdog = LeaseWatchdog::new();
+        let lease = ForegroundLease::new("i-1", 0, 100).expect("合法租约");
+        watchdog.grant(lease.clone()).expect("授予");
+        assert_eq!(watchdog.active(), Some(&lease));
+
+        assert!(matches!(
+            watchdog.grant(ForegroundLease::new("i-2", 0, 100).expect("合法租约")),
+            Err(RuntimeError::LeaseAlreadyHeld)
+        ));
+
+        assert_eq!(watchdog.release(), Some(lease));
+        assert!(watchdog.active().is_none());
+    }
+
+    #[test]
+    fn watchdog_expires_stale_lease() {
+        let mut watchdog = LeaseWatchdog::new();
+        let lease = ForegroundLease::new("i-1", 1_000, 500).expect("合法租约");
+        watchdog.grant(lease.clone()).expect("授予");
+
+        assert!(watchdog.expire(1_499).is_none());
+        assert_eq!(watchdog.expire(1_500), Some(lease));
+        assert!(watchdog.active().is_none());
+    }
+
+    #[test]
+    fn lease_roundtrips_through_camel_case_json() {
+        let lease = ForegroundLease::new("i-1", 1_000, 500).expect("合法租约");
+        let json = serde_json::to_value(&lease).expect("序列化");
+        assert_eq!(json["instanceId"], "i-1");
+        assert_eq!(json["expiresAtMs"], 1_500);
+
+        let decoded: ForegroundLease = serde_json::from_value(json).expect("反序列化");
+        assert_eq!(decoded, lease);
+    }
+
+    #[test]
+    fn snapshot_stores_and_retrieves_recognition_results() {
+        let mut snapshot = Snapshot::new("fp", 1_000);
+        snapshot.insert(
+            RecognitionItemId::CurrentMap,
+            RecognitionResult::Text {
+                value: "元素王座".into(),
+            },
+        );
+        snapshot.insert(
+            RecognitionItemId::Hp,
+            RecognitionResult::Number { value: 123.0 },
+        );
+        snapshot.insert(
+            RecognitionItemId::IsDead,
+            RecognitionResult::Boolean {
+                value: BooleanOutcome::Unknown,
+            },
+        );
+
+        assert_eq!(
+            snapshot.get(RecognitionItemId::CurrentMap),
+            Some(&RecognitionResult::Text {
+                value: "元素王座".into()
+            })
+        );
+        assert_eq!(
+            snapshot.get(RecognitionItemId::Hp),
+            Some(&RecognitionResult::Number { value: 123.0 })
+        );
+    }
+
+    #[test]
+    fn snapshot_reports_missing_required_items() {
+        let mut snapshot = Snapshot::new("fp", 0);
+        assert_eq!(snapshot.missing_required().len(), 4);
+        assert!(!snapshot.is_complete());
+
+        for item in [
+            RecognitionItemId::CurrentMap,
+            RecognitionItemId::CharacterPosition,
+            RecognitionItemId::AutoGrind,
+            RecognitionItemId::AutoLoot,
+        ] {
+            snapshot.insert(item, RecognitionResult::Unknown);
+        }
+
+        assert!(snapshot.missing_required().is_empty());
+        assert!(snapshot.is_complete());
+    }
+
+    #[test]
+    fn snapshot_roundtrips_through_camel_case_json() {
+        let mut snapshot = Snapshot::new("fp", 1_000);
+        snapshot.insert(
+            RecognitionItemId::CurrentMap,
+            RecognitionResult::Text {
+                value: "元素王座".into(),
+            },
+        );
+        snapshot.insert(
+            RecognitionItemId::Hp,
+            RecognitionResult::Number { value: 123.0 },
+        );
+
+        let json = serde_json::to_value(&snapshot).expect("序列化");
+        assert_eq!(json["windowFingerprint"], "fp");
+        assert_eq!(json["capturedAtMs"], 1_000);
+        assert_eq!(json["values"]["currentMap"]["kind"], "text");
+
+        let decoded: Snapshot = serde_json::from_value(json).expect("反序列化");
+        assert_eq!(decoded, snapshot);
+    }
+
+    #[test]
+    fn recognition_result_variants_serialize() {
+        let number = serde_json::to_value(RecognitionResult::Number { value: 1.5 }).expect("数值");
+        assert_eq!(number["kind"], "number");
+        assert_eq!(number["value"], 1.5);
+
+        let text =
+            serde_json::to_value(RecognitionResult::Text { value: "a".into() }).expect("文本");
+        assert_eq!(text["kind"], "text");
+
+        let boolean = serde_json::to_value(RecognitionResult::Boolean {
+            value: BooleanOutcome::Unknown,
+        })
+        .expect("布尔");
+        assert_eq!(boolean["kind"], "boolean");
+        assert_eq!(boolean["value"], "unknown");
+
+        let unknown = serde_json::to_value(RecognitionResult::Unknown).expect("未知");
+        assert_eq!(unknown["kind"], "unknown");
     }
 }
