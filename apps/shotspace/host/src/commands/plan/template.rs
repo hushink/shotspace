@@ -12,6 +12,7 @@ use crate::plan::{
     RecognitionItemId, Rect, TemplateId, TemplateMatch,
 };
 use crate::recognition::{ConfiguredItemProcessor, RecognitionOutcome};
+use crate::recognition_cache::RecognitionCache;
 use crate::roi_pipeline::{
     self, OcrRecognizer, Recognitions, RoiSpec, RoiTask, TemplateMatchRecognizer,
 };
@@ -240,6 +241,7 @@ pub async fn recognize_template_rois(
     app: tauri::AppHandle,
     db: State<'_, Database>,
     ocr: State<'_, OcrPool>,
+    cache: State<'_, RecognitionCache>,
     id: String,
     template_id: String,
     items: Vec<RecognitionItemId>,
@@ -257,17 +259,29 @@ pub async fn recognize_template_rois(
     let window = window_scan::first_matched_window(&plan.window_binding)
         .ok_or_else(|| "未找到匹配窗口，请先启动游戏并检查匹配规则".to_string())?;
     let pool = (*ocr).clone();
+    let cache = (*cache).clone();
+    let window_handle = window.handle.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let mut tasks = ocr_rois
             .into_iter()
-            .map(|roi| RoiTask::new(roi.id, roi.rect, OcrRecognizer::new(pool.clone())))
+            .map(|roi| {
+                let key = format!(
+                    "{id}:{template_id}:{window_handle}:{}:{}:{}:{}:{}",
+                    roi.id, roi.rect.x, roi.rect.y, roi.rect.width, roi.rect.height
+                );
+                RoiTask::new(
+                    roi.id,
+                    roi.rect,
+                    OcrRecognizer::with_cache(pool.clone(), cache.clone(), key),
+                )
+            })
             .collect::<Vec<_>>();
         for spec in match_specs {
             let template = template_store::load(&app, &spec.config.template_image)?;
             let recognizer = TemplateMatchRecognizer::from_config(template, &spec.config)?;
             tasks.push(RoiTask::new(spec.item.key(), spec.roi.rect, recognizer));
         }
-        roi_pipeline::capture_and_recognize_tasks(&window.handle, &tasks)
+        roi_pipeline::capture_and_recognize_tasks(&window_handle, &tasks)
     })
     .await
     .map_err(|error| error.to_string())?

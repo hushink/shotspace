@@ -5,6 +5,7 @@ pub mod entity;
 pub mod ocr;
 pub mod plan;
 pub mod recognition;
+pub mod recognition_cache;
 pub mod roi_pipeline;
 pub mod runtime;
 pub mod template_store;
@@ -55,6 +56,7 @@ pub fn run() {
                 ocr_dir.join("ppocrv6_dict.txt"),
                 ocr::DEFAULT_POOL_SIZE,
             ));
+            app.manage(recognition_cache::RecognitionCache::default());
             tray::create(app.handle())?;
             Ok(())
         })

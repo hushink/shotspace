@@ -115,21 +115,46 @@ impl RoiTask {
 /// OCR 识别实现：逐 ROI 灰度化、放大编码后交给共享 OCR 池。
 pub struct OcrRecognizer<O: OcrText> {
     ocr: O,
+    cache: Option<(crate::recognition_cache::RecognitionCache, String)>,
 }
 
 impl<O: OcrText> OcrRecognizer<O> {
     /// 包装一个 OCR 服务（通常是 [`crate::ocr::OcrPool`] 的克隆）。
     pub fn new(ocr: O) -> Self {
-        Self { ocr }
+        Self { ocr, cache: None }
+    }
+
+    /// 带识别缓存的构造；相同像素再次识别时直接复用文本。
+    pub fn with_cache(
+        ocr: O,
+        cache: crate::recognition_cache::RecognitionCache,
+        key: impl Into<String>,
+    ) -> Self {
+        Self {
+            ocr,
+            cache: Some((cache, key.into())),
+        }
     }
 }
 
 impl<O: OcrText> RoiRecognizer for OcrRecognizer<O> {
     fn recognize(&self, crop: &RgbaImage) -> Result<RawRecognition, String> {
+        let fingerprint = self
+            .cache
+            .as_ref()
+            .map(|_| crate::recognition_cache::image_fingerprint(crop));
+        if let (Some((cache, key)), Some(fingerprint)) = (&self.cache, fingerprint)
+            && let Some(text) = cache.get(key, fingerprint)
+        {
+            return Ok(RawRecognition::Text { text });
+        }
+
         let png = encode_image(&preprocess(crop))?;
-        self.ocr
-            .recognize_png(png)
-            .map(|text| RawRecognition::Text { text })
+        let text = self.ocr.recognize_png(png)?;
+        if let (Some((cache, key)), Some(fingerprint)) = (&self.cache, fingerprint) {
+            cache.put(key.clone(), fingerprint, text.clone());
+        }
+        Ok(RawRecognition::Text { text })
     }
 }
 
@@ -519,8 +544,8 @@ pub fn capture_and_recognize<O: OcrText + ?Sized>(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Condvar, Mutex};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Condvar, Mutex};
     use std::time::{Duration, Instant};
 
     use image::Rgba;
@@ -797,6 +822,40 @@ mod tests {
                 text: "20x20".into()
             })
         );
+    }
+
+    #[derive(Clone)]
+    struct CountingOcr {
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl OcrText for CountingOcr {
+        fn recognize_png(&self, _png: Vec<u8>) -> Result<String, String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok("138".into())
+        }
+    }
+
+    #[test]
+    fn ocr_recognizer_reuses_cached_text_for_unchanged_pixels() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let recognizer = OcrRecognizer::with_cache(
+            CountingOcr {
+                calls: calls.clone(),
+            },
+            crate::recognition_cache::RecognitionCache::default(),
+            "plan:template:window:characterPosition",
+        );
+        let crop = solid_image([30, 40, 50, 255]);
+
+        let first = recognizer.recognize(&crop).expect("首次识别");
+        let second = recognizer.recognize(&crop).expect("缓存命中");
+        assert_eq!(first, second);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let changed = solid_image([30, 40, 51, 255]);
+        recognizer.recognize(&changed).expect("像素变化后重新识别");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
     fn solid_image(color: [u8; 4]) -> RgbaImage {

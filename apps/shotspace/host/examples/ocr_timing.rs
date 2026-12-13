@@ -12,7 +12,8 @@ use shotspace_lib::capture;
 use shotspace_lib::db::Database;
 use shotspace_lib::ocr::{DEFAULT_POOL_SIZE, OcrPool};
 use shotspace_lib::plan::{Plan, RECOGNITION_ITEMS, RecognitionItemId, Rect};
-use shotspace_lib::roi_pipeline::{self, RoiSpec};
+use shotspace_lib::recognition_cache::RecognitionCache;
+use shotspace_lib::roi_pipeline::{self, OcrRecognizer, RoiSpec, RoiTask};
 use shotspace_lib::window_scan;
 
 fn main() -> Result<(), String> {
@@ -204,6 +205,34 @@ fn main() -> Result<(), String> {
                 &pool,
                 3,
             )?;
+
+            let cache = RecognitionCache::default();
+            let tasks = specs
+                .iter()
+                .map(|roi| {
+                    RoiTask::new(
+                        roi.id.clone(),
+                        roi.rect,
+                        OcrRecognizer::with_cache(
+                            pool.clone(),
+                            cache.clone(),
+                            format!("bench:{}", roi.id),
+                        ),
+                    )
+                })
+                .collect::<Vec<_>>();
+            let started = Instant::now();
+            let _ = roi_pipeline::recognize_tasks(&comparison_image, &tasks)?;
+            let first = started.elapsed();
+            let started = Instant::now();
+            let _ = roi_pipeline::recognize_tasks(&comparison_image, &tasks)?;
+            let second = started.elapsed();
+            println!(
+                "\n识别缓存（{} 个 ROI，同帧）：首次 {:.1} ms │ 二次 {:.1} ms",
+                specs.len(),
+                millis(first),
+                millis(second)
+            );
         }
     }
 
