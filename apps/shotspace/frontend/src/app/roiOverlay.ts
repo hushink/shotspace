@@ -81,6 +81,40 @@ export function normalizeRect(
   };
 }
 
+export const ROI_BASE_WIDTH = 1024;
+export const ROI_BASE_HEIGHT = 768;
+
+/** 把叠层内的像素选区换算到 1024×768 基准坐标（ROI 的存储坐标系）。 */
+export function toBaseRoi(
+  rect: RoiRect,
+  viewportWidth: number,
+  viewportHeight: number,
+): RoiRect {
+  if (viewportWidth <= 0 || viewportHeight <= 0) return rect;
+  const scaleX = ROI_BASE_WIDTH / viewportWidth;
+  const scaleY = ROI_BASE_HEIGHT / viewportHeight;
+  const x = Math.min(
+    ROI_BASE_WIDTH - 1,
+    Math.max(0, Math.round(rect.x * scaleX)),
+  );
+  const y = Math.min(
+    ROI_BASE_HEIGHT - 1,
+    Math.max(0, Math.round(rect.y * scaleY)),
+  );
+  return {
+    x,
+    y,
+    width: Math.min(
+      ROI_BASE_WIDTH - x,
+      Math.max(1, Math.round(rect.width * scaleX)),
+    ),
+    height: Math.min(
+      ROI_BASE_HEIGHT - y,
+      Math.max(1, Math.round(rect.height * scaleY)),
+    ),
+  };
+}
+
 export function buildRoiOverlayUrl(request: RoiOverlayRequest): string {
   const params = new URLSearchParams({
     roi: '1',

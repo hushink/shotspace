@@ -12,6 +12,7 @@ import {
   type RoiOverlayRequest,
   type RoiRect,
   type RoiSelectionResult,
+  toBaseRoi,
 } from '../../app/roiOverlay';
 import { isTauriWindow } from '../../app/windowControls';
 import { KButton, MonoText, Tag } from '../../components/ui/Primitives';
@@ -43,6 +44,9 @@ export function RoiSelectionWindow({
   const live = start && cursor ? normalizeRect(start, cursor) : rect;
   const shown = live ?? rect;
   const selection = shown && shown.width > 0 && shown.height > 0 ? shown : null;
+  const baseSelection = selection
+    ? toBaseRoi(selection, window.innerWidth, window.innerHeight)
+    : null;
 
   const finish = async (value: RoiRect | null) => {
     if (done.current) return;
@@ -51,7 +55,9 @@ export function RoiSelectionWindow({
       const { emitTo } = await import('@tauri-apps/api/event');
       const payload: RoiSelectionResult = {
         itemId: request.itemId,
-        rect: value,
+        rect: value
+          ? toBaseRoi(value, window.innerWidth, window.innerHeight)
+          : null,
       };
       await emitTo('main', ROI_RESULT_EVENT, payload);
     } catch {
@@ -196,7 +202,7 @@ export function RoiSelectionWindow({
             color="gold"
             whiteSpace="nowrap"
           >
-            {selection.width} × {selection.height}
+            {baseSelection?.width} × {baseSelection?.height}
           </MonoText>
         </Box>
       ) : null}
@@ -242,8 +248,8 @@ export function RoiSelectionWindow({
           任意方向拖动 · 均记左上基点
         </Text>
         <MonoText fontSize="9.5px" color="textSub" whiteSpace="nowrap">
-          {selection
-            ? `X ${selection.x} · Y ${selection.y} · W ${selection.width} · H ${selection.height}`
+          {baseSelection
+            ? `X ${baseSelection.x} · Y ${baseSelection.y} · W ${baseSelection.width} · H ${baseSelection.height}`
             : request.roi}
         </MonoText>
         <Box width="1px" height="18px" bg="line" flexShrink={0} />

@@ -17,6 +17,7 @@ import {
   openRoiOverlay,
   ROI_RESULT_EVENT,
   type RoiOverlayRequest,
+  toBaseRoi,
 } from '../src/app/roiOverlay';
 import { ToastProvider } from '../src/components/ui/Toast';
 import { StageDialog } from '../src/features/plans/PlanDialogs';
@@ -160,6 +161,14 @@ afterEach(() => {
   cleanup();
   calls().length = 0;
   emits().length = 0;
+  Object.defineProperty(window, 'innerWidth', {
+    value: 1024,
+    configurable: true,
+  });
+  Object.defineProperty(window, 'innerHeight', {
+    value: 768,
+    configurable: true,
+  });
   delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
 });
 
@@ -171,6 +180,12 @@ describe('roi overlay helpers', () => {
       width: 100,
       height: 150,
     });
+  });
+
+  test('converts the overlay selection to 1024x768 base coordinates', () => {
+    expect(
+      toBaseRoi({ x: 200, y: 100, width: 120, height: 80 }, 1280, 720),
+    ).toEqual({ x: 160, y: 107, width: 96, height: 85 });
   });
 
   test('builds an overlay url carrying the selected item', () => {
@@ -262,7 +277,15 @@ describe('roi overlay helpers', () => {
 });
 
 describe('roi selection window', () => {
-  test('draws a selection and reports it to the main window', async () => {
+  test('draws a selection and reports it in base coordinates', async () => {
+    Object.defineProperty(window, 'innerWidth', {
+      value: 1280,
+      configurable: true,
+    });
+    Object.defineProperty(window, 'innerHeight', {
+      value: 720,
+      configurable: true,
+    });
     render(
       <ChakraProvider value={system}>
         <RoiSelectionWindow request={request} />
@@ -287,7 +310,7 @@ describe('roi selection window', () => {
       pointerId: 1,
     });
 
-    expect(screen.getByText('120 × 80')).toBeInTheDocument();
+    expect(screen.getByText('96 × 85')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '完成' }));
     await settle();
 
@@ -296,7 +319,7 @@ describe('roi selection window', () => {
       event: ROI_RESULT_EVENT,
       payload: {
         itemId: 'maxHp',
-        rect: { x: 200, y: 100, width: 120, height: 80 },
+        rect: { x: 160, y: 107, width: 96, height: 85 },
       },
     });
   });

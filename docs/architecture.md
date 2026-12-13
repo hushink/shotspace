@@ -53,7 +53,7 @@
 | shotspace host  | ✅ `plan/` 域模型、`runtime/` 运行态、`db.rs` 方案持久化、`tray.rs` 托盘；命令层含方案 CRUD；未依赖 `license-core`                                                         |
 | keygen host     | ✅ SeaORM 2 + sqlx-sqlite + 8 个业务命令 + 签发/导入导出/验签                                                                                                              |
 | license-core    | ✅ HMAC-SHA256 + 机器码 + 套餐（待换 Ed25519）                                                                                                                             |
-| 测试            | 156 个默认运行的 Rust（shotspace 104：plan 39 / runtime 37 / db 20 / tray 3 / window_scan 5；legend-coords 32；license-core 10；keygen 10）；前端 21 keygen + 68 shotspace |
+| 测试            | 156 个默认运行的 Rust（shotspace 104：plan 39 / runtime 37 / db 20 / tray 3 / window_scan 5；legend-coords 32；license-core 10；keygen 10）；前端 21 keygen + 69 shotspace |
 
 ### 3.2 已声明但未落地
 
@@ -105,7 +105,7 @@ OCR 模型资源已就位：`apps/shotspace/host/resources/ocr/ppocrv6_*.rten`�
 - 排除名单：加入后立即停止控制；额度按已绑定窗口计算。
 - **实例状态**：`Idle`（待运行）/ `Starting` / `Running`（运行中）/ `Frozen`（冻结）/ `Stopping` / `Abnormal`（异常）；UI 的「只读 / 已锁定」由授权覆盖在 `InstanceStatus` 上，不进入实例状态机。
 - **临时扫描**：方案页的窗口扫描使用 Win32 枚举 + 规则匹配，包含隐藏与最小化窗口；设置游戏根目录时只保留目录下的进程。该扫描仅用于窗口绑定配置预览，不写入 `runtime/`、不影响调度或实例状态；运行时扫描后续接入。
-- **圈选叠层**：圈选前先激活第一个命中规则的窗口；主窗口保持显示，透明叠层只覆盖该窗口客户区，鼠标仅在叠层内生效。没有匹配窗口时提示先启动游戏并检查规则。
+- **圈选叠层**：圈选前先激活第一个命中规则的窗口；主窗口保持显示，透明叠层只覆盖该窗口客户区，鼠标仅在叠层内生效。选区按窗口客户区换算为 1024×768 基准坐标与宽高后保存；没有匹配窗口时提示先启动游戏并检查规则。
 
 ### 4.3 前台租约调度（核心）
 
