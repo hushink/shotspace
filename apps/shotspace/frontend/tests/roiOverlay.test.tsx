@@ -918,6 +918,34 @@ describe('stage recording', () => {
     expect(within(row).queryByText('500 ms')).toBeNull();
   });
 
+  test('escape closes only the delay editor when it is open', async () => {
+    render(
+      <ChakraProvider value={system}>
+        <ToastProvider>
+          <StageDialog
+            mode="new"
+            templates={makePlanFixture().mapTemplates}
+            onClose={() => undefined}
+            onConfirm={() => undefined}
+          />
+        </ToastProvider>
+      </ChakraProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '设置延迟' }));
+    expect(
+      screen.getByRole('dialog', { name: '设置延迟' }),
+    ).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await settle();
+
+    expect(screen.queryByRole('dialog', { name: '设置延迟' })).toBeNull();
+    expect(
+      screen.getByRole('dialog', { name: '新建环节' }),
+    ).toBeInTheDocument();
+    fireEvent.keyUp(document, { key: 'Escape' });
+  });
+
   test('double-clicking a step tag removes only that recording', async () => {
     render(
       <ChakraProvider value={system}>

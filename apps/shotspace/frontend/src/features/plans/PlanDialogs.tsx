@@ -1385,7 +1385,9 @@ export function StageDialog({
       <Modal
         title={mode === 'new' ? '新建环节' : '编辑环节'}
         eyebrow={mode === 'new' ? 'NEW FLOW' : 'EDIT FLOW'}
-        onClose={onClose}
+        onClose={() => {
+          if (!delayEditor) onClose();
+        }}
         width="820px"
         footer={
           <>
