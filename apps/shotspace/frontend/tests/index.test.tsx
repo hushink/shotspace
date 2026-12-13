@@ -95,8 +95,8 @@ describe('app shell', () => {
     await renderApp();
     await activate();
 
-    await navigate('方案');
-    expect(screen.getByRole('heading', { name: '方案' })).toBeInTheDocument();
+    await navigate('方案库');
+    expect(screen.getByRole('heading', { name: '方案库' })).toBeInTheDocument();
     expect(screen.getByText('主号日常')).toBeInTheDocument();
     expect(screen.getByText('夜间挂机')).toBeInTheDocument();
     expect(screen.getByText('打宝专线')).toBeInTheDocument();

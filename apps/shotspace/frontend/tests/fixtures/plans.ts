@@ -343,12 +343,34 @@ export function createMockPlanApi() {
   };
 }
 
-export function createMockInvoke() {
-  const plans = new Map<string, Plan>([
-    [PRIMARY_PLAN_ID, makePlanFixture(PRIMARY_PLAN_ID, '主号日常')],
-    [SECONDARY_PLAN_ID, makePlanFixture(SECONDARY_PLAN_ID, '夜间挂机')],
-    [THIRD_PLAN_ID, makePlanFixture(THIRD_PLAN_ID, '打宝专线')],
-  ]);
+export function defaultPlans(): Plan[] {
+  return [
+    makePlanFixture(PRIMARY_PLAN_ID, '主号日常'),
+    makePlanFixture(SECONDARY_PLAN_ID, '夜间挂机'),
+    makePlanFixture(THIRD_PLAN_ID, '打宝专线'),
+  ];
+}
+
+type MockInvoke = (
+  command: string,
+  args?: Record<string, unknown>,
+) => Promise<unknown>;
+
+export function installMockInvoke(invoke: MockInvoke) {
+  const internals = window as unknown as {
+    __TAURI_INTERNALS__: { invoke: MockInvoke };
+  };
+  const restore = internals.__TAURI_INTERNALS__.invoke;
+  internals.__TAURI_INTERNALS__.invoke = invoke;
+  return () => {
+    internals.__TAURI_INTERNALS__.invoke = restore;
+  };
+}
+
+export function createMockInvoke(initialPlans: Plan[] = defaultPlans()) {
+  const plans = new Map<string, Plan>(
+    initialPlans.map((plan) => [plan.id, clone(plan)]),
+  );
 
   return async (command: string, args: Record<string, unknown> = {}) => {
     const planId = String(args.id ?? '');

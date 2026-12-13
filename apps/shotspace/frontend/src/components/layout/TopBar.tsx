@@ -15,7 +15,7 @@ const NavButton = chakra('button');
 
 const navItems: { label: string; view: View }[] = [
   { label: '工作台', view: 'workbench' },
-  { label: '方案', view: 'plans' },
+  { label: '方案库', view: 'plans' },
   { label: '授权', view: 'authorization' },
 ];
 

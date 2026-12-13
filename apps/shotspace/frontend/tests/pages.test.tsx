@@ -8,7 +8,11 @@ import {
   within,
 } from '@testing-library/react';
 import App from '../src/App';
-import { PRIMARY_PLAN_ID } from './fixtures/plans';
+import {
+  createMockInvoke,
+  installMockInvoke,
+  PRIMARY_PLAN_ID,
+} from './fixtures/plans';
 
 afterEach(() => {
   cleanup();
@@ -97,6 +101,33 @@ describe('plan pages', () => {
     expect(card).not.toBeNull();
     expect(within(card as HTMLElement).getByText('01')).toBeInTheDocument();
     expect(within(card as HTMLElement).queryByText(PRIMARY_PLAN_ID)).toBeNull();
+  });
+
+  test('renders the designed empty library state', async () => {
+    const restore = installMockInvoke(createMockInvoke([]));
+    try {
+      await renderApp();
+      await activate();
+      await selectScenario('planBinding');
+
+      expect(
+        screen.getByRole('heading', { name: '方案库' }),
+      ).toBeInTheDocument();
+      expect(screen.getByText('0 个方案')).toBeInTheDocument();
+      expect(screen.getByText('还没有方案')).toBeInTheDocument();
+      expect(screen.getByText(/方案是助手的基本单位/)).toBeInTheDocument();
+      expect(screen.getByText('1 个游戏窗口 · 自动接管')).toBeInTheDocument();
+      expect(screen.getByText('路线按顺序轮转 · 线内固定')).toBeInTheDocument();
+      expect(screen.getByText('回城补给清单 · 按优先级')).toBeInTheDocument();
+      const buttons = screen.getAllByRole('button', { name: '新建方案' });
+      expect(buttons).toHaveLength(2);
+      fireEvent.click(buttons[1]);
+      expect(
+        screen.getByRole('dialog', { name: '新建方案' }),
+      ).toBeInTheDocument();
+    } finally {
+      restore();
+    }
   });
 
   test('opens the route dialog from the routes page', async () => {

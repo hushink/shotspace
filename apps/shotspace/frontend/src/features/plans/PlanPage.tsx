@@ -9,16 +9,20 @@ import {
 } from '@chakra-ui/react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  AppWindow,
   Check,
   ChevronDown,
   ChevronRight,
   Clock3,
   Copy,
   Edit3,
+  LibraryBig,
   PackagePlus,
   Pencil,
   Plus,
+  Route as RouteIcon,
   ScanLine,
+  ShoppingBag,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -94,6 +98,132 @@ function toPlanDetail(plan: Plan, ordinal: number): PlanDetail {
 
 function formatOrdinal(value: number) {
   return String(value).padStart(2, '0');
+}
+
+const libraryComposition = [
+  {
+    icon: <AppWindow size={12} color="var(--chakra-colors-gold-dim)" />,
+    name: '窗口绑定',
+    description: '1 个游戏窗口 · 自动接管',
+  },
+  {
+    icon: <RouteIcon size={12} color="var(--chakra-colors-gold-dim)" />,
+    name: '进图路线',
+    description: '路线按顺序轮转 · 线内固定',
+  },
+  {
+    icon: <ShoppingBag size={12} color="var(--chakra-colors-gold-dim)" />,
+    name: '购买物品',
+    description: '回城补给清单 · 按优先级',
+  },
+];
+
+function PlanLibraryEmptyState({
+  planCount,
+  onNew,
+}: {
+  planCount: number;
+  onNew: () => void;
+}) {
+  return (
+    <Flex
+      flex="1"
+      minW="0"
+      minH="0"
+      direction="column"
+      p="30px 40px"
+      gap="20px"
+    >
+      <PageHeader
+        path="工作台 / 方案库 · PLAN LIBRARY"
+        title="方案库"
+        note={`${planCount} 个方案`}
+        subtitle="一个方案绑定 1 个游戏窗口，保存进图路线、购买物品与匹配规则"
+        actions={
+          <KButton size="lg" variant="primary" onClick={onNew}>
+            <Plus size={12} />
+            新建方案
+          </KButton>
+        }
+      />
+      <Panel
+        flex="1"
+        minH="0"
+        borderStyle="dashed"
+        borderColor="lineSoft"
+        display="flex"
+        direction="column"
+        alignItems="center"
+        justifyContent="center"
+        gap="20px"
+        p="40px"
+      >
+        <Flex
+          boxSize="66px"
+          borderRadius="full"
+          borderWidth="1px"
+          borderColor="goldDim"
+          bg="goldWash"
+          align="center"
+          justify="center"
+          flexShrink={0}
+        >
+          <LibraryBig size={26} color="var(--chakra-colors-gold)" />
+        </Flex>
+        <Text
+          fontFamily="heading"
+          fontSize="26px"
+          fontWeight="600"
+          color="textMain"
+          letterSpacing="0.5px"
+          lineHeight="37px"
+        >
+          还没有方案
+        </Text>
+        <Text
+          width="470px"
+          maxW="100%"
+          fontSize="12.5px"
+          color="textSub"
+          lineHeight="1.7"
+          textAlign="center"
+        >
+          方案是助手的基本单位：一个方案绑定 1
+          个游戏窗口，并保存它的进图路线、购买物品与匹配规则。新建后第一步就是绑定窗口。
+        </Text>
+        <KButton size="xl" variant="primary" onClick={onNew}>
+          <Plus size={13} />
+          新建方案
+        </KButton>
+        <Flex
+          width="660px"
+          maxW="100%"
+          borderTopWidth="1px"
+          borderColor="lineSoft"
+          pt="16px"
+        >
+          {libraryComposition.map((item, index) => (
+            <Fragment key={item.name}>
+              {index > 0 ? (
+                <Box width="1px" height="34px" bg="lineSoft" flexShrink={0} />
+              ) : null}
+              <Flex flex="1" minW="0" direction="column" gap="5px" px="10px">
+                <Flex align="center" gap="7px">
+                  {item.icon}
+                  <Text fontSize="11.5px" color="textMain">
+                    {item.name}
+                  </Text>
+                </Flex>
+                <Text fontSize="10px" color="textFaint">
+                  {item.description}
+                </Text>
+              </Flex>
+            </Fragment>
+          ))}
+        </Flex>
+      </Panel>
+    </Flex>
+  );
 }
 
 const stageKindLabels: Record<StageKind, string> = {
@@ -222,13 +352,13 @@ function PlanSidebar({
         overflow="hidden"
         clipPath="inset(50%)"
       >
-        方案
+        方案库
       </Text>
       <Flex align="center" justify="space-between" height="20px">
         <Flex align="center" gap="8px">
           <GoldRule height="13px" />
           <Text fontSize="13.5px" color="textMain" lineHeight="20px">
-            方案
+            方案库
           </Text>
         </Flex>
         <MonoText fontSize="10.5px" color="gold">
@@ -3251,26 +3381,10 @@ export function PlanPage({
   if (plans.length === 0) {
     return (
       <>
-        <Flex
-          flex="1"
-          align="center"
-          justify="center"
-          direction="column"
-          gap="14px"
-        >
-          <Text fontSize="16px" color="textMain">
-            还没有方案
-          </Text>
-          <Text fontSize="10px" color="textFaint">
-            新建方案后先绑定窗口，再添加进图路线。
-          </Text>
-          <KButton
-            variant="primary"
-            onClick={() => setPlanDialog({ mode: 'new' })}
-          >
-            新建方案
-          </KButton>
-        </Flex>
+        <PlanLibraryEmptyState
+          planCount={plans.length}
+          onNew={() => setPlanDialog({ mode: 'new' })}
+        />
         {planDialog ? (
           <PlanDialog
             mode={planDialog.mode}
