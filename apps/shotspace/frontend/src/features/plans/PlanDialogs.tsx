@@ -1,12 +1,13 @@
 import { Box, Flex, Text } from '@chakra-ui/react';
 import { Plus } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import type { Stage, StageKind, Step } from '../../app/planTypes';
 import {
   COORDINATE_RESULT_EVENT,
   type CoordinateSelectionResult,
   openCoordinateOverlay,
 } from '../../app/roiOverlay';
-import type { PurchaseRow, RouteRow, RouteStageRow } from '../../app/types';
+import type { PurchaseRow, RouteRow } from '../../app/types';
 import { isTauriWindow } from '../../app/windowControls';
 import {
   KButton,
@@ -338,7 +339,27 @@ export function RouteDialog({
   );
 }
 
-const stageKinds = ['传送', '挂机', '购物', '拾物', '回城', '其他'];
+const stageKinds: { value: StageKind; label: string }[] = [
+  { value: 'transfer', label: '传送' },
+  { value: 'grind', label: '挂机' },
+  { value: 'purchase', label: '购物' },
+  { value: 'loot', label: '拾物' },
+  { value: 'return', label: '回城' },
+  { value: 'other', label: '其他' },
+];
+
+function summarizeStep(step: Step) {
+  if (step.coordinate) {
+    return `X ${step.coordinate.x} · Y ${step.coordinate.y}`;
+  }
+  return (step.input ?? [])
+    .map((event) => {
+      if (event.kind === 'key') return `键 ${event.key}`;
+      if (event.kind === 'mouseButton') return `鼠标 ${event.button}`;
+      return `等待 ${event.milliseconds}ms`;
+    })
+    .join(' · ');
+}
 
 export function StageDialog({
   mode,
@@ -347,19 +368,20 @@ export function StageDialog({
   onConfirm,
 }: {
   mode: 'new' | 'edit';
-  stage?: RouteStageRow;
+  stage?: Stage;
   onClose: () => void;
-  onConfirm: (value: { name: string; kind: string; map: string }) => void;
+  onConfirm: (value: {
+    name: string;
+    kind: StageKind;
+    map: string;
+    steps: Step[];
+  }) => void;
 }) {
   const { pushToast } = useToast();
-  const [name, setName] = useState(stage?.name ?? '环节 02 · 传送 · 2 个坐标');
-  const [kind, setKind] = useState(stage?.kind ?? '传送');
-  const [map, setMap] = useState(stage?.map ?? '★元素王座★');
-  const [steps, setSteps] = useState([
-    { index: '01', action: '点击「传送员」', value: 'X 311 · Y 340' },
-    { index: '02', action: '确认「前往」按钮', value: 'X 128 · Y 96' },
-    { index: '03', action: '按 F2 打开背包', value: '键 F2' },
-  ]);
+  const [name, setName] = useState(stage?.name ?? '新环节');
+  const [kind, setKind] = useState<StageKind>(stage?.kind ?? 'transfer');
+  const [map, setMap] = useState(stage?.mapName ?? '');
+  const [steps, setSteps] = useState<Step[]>(stage?.steps ?? []);
 
   useEffect(() => {
     if (!isTauriWindow()) return;
@@ -376,9 +398,10 @@ export function StageDialog({
               setSteps((current) => [
                 ...current,
                 {
-                  index: String(current.length + 1).padStart(2, '0'),
-                  action: '点击坐标',
-                  value: `X ${point.x} · Y ${point.y}`,
+                  id: `step-${Date.now().toString(36)}-${current.length}`,
+                  name: '点击坐标',
+                  coordinate: { x: point.x, y: point.y },
+                  input: null,
                 },
               ]);
               pushToast(`已录制坐标 X ${point.x} · Y ${point.y}`);
@@ -433,7 +456,7 @@ export function StageDialog({
             按 ESC 取消
           </Text>
           <Text fontSize="9.5px" color="textFaint" mr="auto">
-            至少 1 条坐标或键鼠 · 已满足（{steps.length}）
+            已录制 {steps.length} 条 · 可稍后继续补充
           </Text>
           <KButton size="md" onClick={onClose}>
             取消
@@ -442,7 +465,7 @@ export function StageDialog({
             size="md"
             variant="primary"
             onClick={() => {
-              onConfirm({ name, kind, map });
+              onConfirm({ name, kind, map, steps });
               onClose();
             }}
           >
@@ -465,22 +488,22 @@ export function StageDialog({
           <Flex gap="8px">
             {stageKinds.map((option) => (
               <Flex
-                key={option}
+                key={option.value}
                 align="center"
                 justify="center"
                 height="29px"
                 px="11px"
-                bg={kind === option ? 'goldWash' : 'ink'}
+                bg={kind === option.value ? 'goldWash' : 'ink'}
                 borderWidth="1px"
-                borderColor={kind === option ? 'goldDim' : 'line'}
+                borderColor={kind === option.value ? 'goldDim' : 'line'}
                 cursor="pointer"
-                onClick={() => setKind(option)}
+                onClick={() => setKind(option.value)}
               >
                 <Text
                   fontSize="11px"
-                  color={kind === option ? 'gold' : 'textSub'}
+                  color={kind === option.value ? 'gold' : 'textSub'}
                 >
-                  {option}
+                  {option.label}
                 </Text>
               </Flex>
             ))}
@@ -505,8 +528,8 @@ export function StageDialog({
           </Text>
           <MonoText fontSize="8.5px" color="textFaint">
             {steps.length} 步 · 坐标{' '}
-            {steps.filter((step) => step.value.startsWith('X ')).length} · 键鼠{' '}
-            {steps.filter((step) => !step.value.startsWith('X ')).length}
+            {steps.filter((step) => step.coordinate).length} · 键鼠{' '}
+            {steps.filter((step) => step.input && step.input.length > 0).length}
           </MonoText>
           <Box flex="1" />
           <KButton
@@ -520,16 +543,16 @@ export function StageDialog({
           <KButton
             size="xs"
             variant="goldGhost"
-            onClick={() => pushToast('请在游戏实例窗口中录制键鼠（示例）')}
+            onClick={() => pushToast('键鼠录制接口尚未接入')}
           >
             <Plus size={9} />
             录制键鼠
           </KButton>
         </Flex>
         <Flex direction="column" gap="6px">
-          {steps.map((step) => (
+          {steps.map((step, index) => (
             <Flex
-              key={step.index}
+              key={step.id}
               align="center"
               gap="8px"
               height="33px"
@@ -539,16 +562,26 @@ export function StageDialog({
               borderColor="lineSoft"
             >
               <MonoText width="20px" fontSize="9px" color="goldDim">
-                {step.index}
+                {String(index + 1).padStart(2, '0')}
               </MonoText>
               <Text flex="1" fontSize="10.5px" color="textSub" truncate>
-                {step.action}
+                {step.name}
               </Text>
               <MonoText fontSize="9.5px" color="textMain">
-                {step.value}
+                {summarizeStep(step)}
               </MonoText>
-              <Tag tone="gold">重录坐标</Tag>
-              <Tag tone="neutral">录制键鼠</Tag>
+              <Text
+                fontSize="9px"
+                color="red"
+                cursor="pointer"
+                onClick={() =>
+                  setSteps((current) =>
+                    current.filter((item) => item.id !== step.id),
+                  )
+                }
+              >
+                删除
+              </Text>
             </Flex>
           ))}
         </Flex>

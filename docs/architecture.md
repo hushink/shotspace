@@ -48,12 +48,12 @@
 | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Cargo workspace | `apps/shotspace/host`（Tauri 2 主程序壳）、`apps/keygen/host`（授权签发）、`crates/license-core`（离线序列号）                                            |
 | 前端            | React 19 + Rsbuild 2 + Chakra 3 + TanStack + React Flow；pnpm workspace                                                                                   |
-| shotspace 前端  | ✅ Chakra 墨金主题 + 23 个设计界面与弹窗（mock 数据）；待接 Tauri                                                                                         |
+| shotspace 前端  | ✅ Chakra 墨金主题 + 23 个设计界面与弹窗；方案库 / 地图模板已接 Tauri 命令，工作台与授权仍为演示数据                                                      |
 | keygen 前端     | ✅ overview / generate / keys / customers 四个功能区完整                                                                                                  |
 | shotspace host  | ✅ `plan/` 域模型、`runtime/` 运行态、`db.rs` 方案持久化、`tray.rs` 托盘；命令层含方案 CRUD；未依赖 `license-core`                                        |
 | keygen host     | ✅ SeaORM 2 + sqlx-sqlite + 8 个业务命令 + 签发/导入导出/验签                                                                                             |
 | license-core    | ✅ HMAC-SHA256 + 机器码 + 套餐（待换 Ed25519）                                                                                                            |
-| 测试            | 149 个默认运行的 Rust（shotspace 97：plan 37 / runtime 37 / db 20 / tray 3；legend-coords 32；license-core 10；keygen 10）；前端 21 keygen + 54 shotspace |
+| 测试            | 150 个默认运行的 Rust（shotspace 98：plan 38 / runtime 37 / db 20 / tray 3；legend-coords 32；license-core 10；keygen 10）；前端 21 keygen + 54 shotspace |
 
 ### 3.2 已声明但未落地
 
@@ -99,7 +99,7 @@ OCR 模型资源已就位：`apps/shotspace/host/resources/ocr/ppocrv6_*.rten`�
 ### 4.2 窗口扫描与实例分配
 
 - 每 60 秒扫描；匹配字段：进程名 / 窗口标题 / 进程路径 / 应用名 / 窗口类名 / 窗口句柄 / 窗口尺寸；运算符：前缀 / 包含 / 正则（60 ms 超时）。
-- 规则组间 OR、组内 AND；命中后二次确认：≥1024×768、窗口可见、未最小化、进程未挂起、标题不含「更新」。
+- 规则组间 OR、组内 AND/OR 可配置（旧数据默认 AND）；命中后二次确认：≥1024×768、窗口可见、未最小化、进程未挂起、标题不含「更新」。
 - **冲突** 🧭：按方案库顺序首个命中者接管；保存时提示规则重叠；手动分配可覆盖自动结果，按窗口指纹记忆。
 - **指纹**：`hash(进程路径 + 窗口类名 + 标题中的区服 / 账号)`，不用 PID / 句柄，保证重启、改名后仍可识别。
 - 排除名单：加入后立即停止控制；额度按已绑定窗口计算。
@@ -317,9 +317,9 @@ struct RuntimeStatus {            // 给 UI 的可序列化快照
 
 | 模块                          | 现状                                                                                | 目标                                            |
 | ----------------------------- | ----------------------------------------------------------------------------------- | ----------------------------------------------- |
-| `shotspace/frontend`          | ✅ 23 个设计界面 + 弹窗/反馈/托盘/品牌（Chakra UI，mock 数据）                      | 接 Tauri 命令与真实数据                         |
+| `shotspace/frontend`          | ✅ 23 个设计界面 + 弹窗/反馈/托盘/品牌（Chakra UI）；方案库与地图模板走真实命令     | 工作台 / 授权接真实命令                         |
 | `shotspace/host` 命令层       | ✅ 方案 CRUD（`commands/plan.rs`）+ 托盘命令                                        | 窗口扫描、运行控制、授权、更新                  |
-| `plan/`                       | ✅ 域模型 + 37 测试（含模板三态 / 识别失败兜底 / ID 唯一性；多文件模块）            | 补坐标语义                                      |
+| `plan/`                       | ✅ 域模型 + 38 测试（含模板三态 / 识别失败兜底 / ID 唯一性 / 组内逻辑；多文件模块） | 补坐标语义                                      |
 | 运行态模型 `runtime/`         | ✅ 已建（状态机 / 检查点 / 实例 / 快照 / 租约 / 事件流 / 每实例识别历史；37 tests） | 扫描与识别 / 执行接入                           |
 | 方案存储 `db.rs`              | ✅ 按领域拆表（7 张实体表）+ 空壳创建 + 逐层局部保存（无 DDL / 原始 SQL）+ 20 测试  | 设置 / 运行数据 / 日志                          |
 | 坐标层 `crates/legend-coords` | ✅ 已建（参考 `host_src/game-layout` 重写；35 tests）                               | 四套坐标双向转换 + `CaptureGeometry` + `UiRoi`  |
@@ -421,7 +421,7 @@ struct RuntimeStatus {            // 给 UI 的可序列化快照
 3. ~~**步骤条件**~~（取消）：`Step` 只录制坐标与键鼠；条件判定后续在运行态 / 行为树层用识别项实现，不进入方案模型。
 4. ✅ **运行态类型与管理器**：`RuntimeState` / `InstanceState` / `Instance` / `RuntimeCheckpoint` / `CheckpointKey` / `RuntimeStatus` / `AppRuntime`（总开关 / 生命周期 / 实例集合）/ `ForegroundLease` / `LeaseWatchdog` / `RecognitionResult` / `Snapshot` / `RuntimeEvent` / `EventBuffer` 已建；扫描与执行接入待建。
 5. 🟡 **Tauri 命令 + 持久化**：✅ 方案按领域拆表写入 SQLite；`create_plan` 创建空壳，元信息 / 窗口绑定 / 轮转 / 补货 / 其他设置 / 模板 / 路线 / 环节 / 步骤均支持局部保存（含逐步添加步骤）；覆盖往返、顺序、上限、重名、校验、空状态与局部更新测试；后续补设置（`tauri-plugin-store`）、运行数据与滚动日志。
-6. **前端接入方案持久化**：墨金界面从 mock 数据切到上述命令，自动保存与失败提示。
+6. ✅ **前端接入方案持久化**：方案库、窗口绑定 / 匹配规则、地图模板、进图路线 / 环节 / 步骤、购买物品与其他设置均走 Tauri 命令；空状态与局部保存已接通，运行态与授权页仍保留演示数据。
 7. **调度 / 截图 / 识别接口**：先定义可 mock 的 trait，再写租约与管线的单元测试。
 8. **playact 编译器**：模型 → 行为树的映射测试。
 

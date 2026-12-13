@@ -1,0 +1,49 @@
+import { invoke } from '@tauri-apps/api/core';
+import type {
+  MapTemplate,
+  OtherSettings,
+  Plan,
+  PlanLibrary,
+  PurchaseItems,
+  RotationStrategy,
+  Route,
+  Stage,
+  Step,
+  WindowBinding,
+} from './planTypes';
+
+export const planApi = {
+  loadLibrary: () =>
+    invoke<PlanLibrary>('load_plan_library').then((result) => result.plans),
+  loadPlan: (id: string) => invoke<Plan | null>('load_plan', { id }),
+  createPlan: (id: string, name: string) =>
+    invoke<Plan>('create_plan', { id, name }),
+  savePlan: (plan: Plan) => invoke<Plan>('save_plan', { plan }),
+  deletePlan: (id: string) => invoke<boolean>('delete_plan', { id }),
+  updatePlanMeta: (id: string, name: string, enabled: boolean) =>
+    invoke<void>('update_plan_meta', { id, name, enabled }),
+  saveWindowBinding: (id: string, binding: WindowBinding) =>
+    invoke<void>('save_window_binding', { id, binding }),
+  saveRotation: (id: string, rotation: RotationStrategy) =>
+    invoke<void>('save_rotation', { id, rotation }),
+  savePurchaseItems: (id: string, items: PurchaseItems) =>
+    invoke<void>('save_purchase_items', { id, items }),
+  saveOtherSettings: (id: string, settings: OtherSettings) =>
+    invoke<void>('save_other_settings', { id, settings }),
+  saveTemplate: (id: string, template: MapTemplate) =>
+    invoke<void>('save_template', { id, template }),
+  deleteTemplate: (id: string, templateId: string) =>
+    invoke<void>('delete_template', { id, templateId }),
+  saveRoute: (id: string, route: Route) =>
+    invoke<void>('save_route', { id, route }),
+  deleteRoute: (id: string, routeId: string) =>
+    invoke<void>('delete_route', { id, routeId }),
+  saveStage: (id: string, routeId: string, stage: Stage) =>
+    invoke<void>('save_stage', { id, routeId, stage }),
+  deleteStage: (id: string, routeId: string, stageId: string) =>
+    invoke<void>('delete_stage', { id, routeId, stageId }),
+  saveStep: (id: string, routeId: string, stageId: string, step: Step) =>
+    invoke<void>('save_step', { id, routeId, stageId, step }),
+  deleteStep: (id: string, routeId: string, stageId: string, stepId: string) =>
+    invoke<void>('delete_step', { id, routeId, stageId, stepId }),
+};

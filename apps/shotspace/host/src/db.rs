@@ -1473,7 +1473,7 @@ mod tests {
     use super::*;
     use crate::plan::{
         InputEvent, MatchCondition, MatchField, MatchOperator, Point, RuleGroup, RuleGroupId,
-        Stage, StageKind, Step, StepId,
+        RuleLogic, Stage, StageKind, Step, StepId,
     };
 
     async fn open() -> Database {
@@ -1490,6 +1490,7 @@ mod tests {
         plan.window_binding.match_rules.groups.push(RuleGroup {
             id: RuleGroupId::from("group-1"),
             name: "主窗口".into(),
+            logic: RuleLogic::And,
             conditions: vec![MatchCondition {
                 field: MatchField::ProcessName,
                 operator: MatchOperator::Prefix,

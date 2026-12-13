@@ -1,5 +1,4 @@
 import { Box, chakra, Flex, Popover, Portal, Text } from '@chakra-ui/react';
-import { useQuery } from '@tanstack/react-query';
 import {
   Check,
   ChevronDown,
@@ -11,8 +10,15 @@ import {
   Square,
 } from 'lucide-react';
 import { type ReactElement, useEffect, useState } from 'react';
-import { parseOptionsByType } from '../../app/planData';
-import { recognitionItemsQuery, templateRowsQuery } from '../../app/queries';
+import { parseOptionsByType } from '../../app/parseOptions';
+import { planApi } from '../../app/planApi';
+import type {
+  MapTemplate,
+  RecognitionConfig,
+  RecognitionItemId,
+  Rect,
+} from '../../app/planTypes';
+import { usePlanWorkspace } from '../../app/planWorkspace';
 import {
   openRoiOverlay,
   ROI_RESULT_EVENT,
@@ -55,6 +61,137 @@ const typeLabel: Record<RecognitionType, string> = {
   text: '文本',
   boolean: '布尔',
 };
+
+const recognitionItemOrder: RecognitionItemId[] = [
+  'currentMap',
+  'characterPosition',
+  'autoGrind',
+  'autoLoot',
+  'hp',
+  'maxHp',
+  'mp',
+  'maxMp',
+  'level',
+  'lifesteal',
+  'monsterDamage',
+  'dropRate',
+  'spiritMultiplier',
+  'reviveAvailable',
+  'isDead',
+  'networkSpeed',
+];
+
+const recognitionLabels: Record<RecognitionItemId, string> = {
+  currentMap: '当前地图',
+  characterPosition: '人物坐标',
+  autoGrind: '自动挂机',
+  autoLoot: '自动捡物',
+  hp: 'HP',
+  maxHp: '总HP',
+  mp: 'MP',
+  maxMp: '总MP',
+  level: '等级',
+  lifesteal: '人物吸血',
+  monsterDamage: '怪物伤害',
+  dropRate: '人物爆率',
+  spiritMultiplier: '精神倍力',
+  reviveAvailable: '复活可用状态',
+  isDead: '是否死亡',
+  networkSpeed: '当前网速',
+};
+
+const requiredRecognitionItems = new Set<RecognitionItemId>([
+  'currentMap',
+  'characterPosition',
+  'autoGrind',
+  'autoLoot',
+]);
+
+const recognitionTypes: Record<RecognitionItemId, RecognitionType> = {
+  currentMap: 'text',
+  characterPosition: 'text',
+  autoGrind: 'boolean',
+  autoLoot: 'boolean',
+  reviveAvailable: 'boolean',
+  isDead: 'boolean',
+  hp: 'number',
+  maxHp: 'number',
+  mp: 'number',
+  maxMp: 'number',
+  level: 'number',
+  lifesteal: 'number',
+  monsterDamage: 'number',
+  dropRate: 'number',
+  spiritMultiplier: 'number',
+  networkSpeed: 'number',
+};
+
+function describeParse(config: RecognitionConfig) {
+  if (config.dataType === 'number') {
+    const parse = config.parse;
+    if (parse.method === 'segment') return `分段取值 · 第 ${parse.segment} 段`;
+    if (parse.method === 'regex') return `正则提取 · 组 ${parse.captureGroup}`;
+    if (parse.method === 'nthNumber') return `第 ${parse.index} 个数字`;
+    return '整段文本';
+  }
+  if (config.dataType === 'text') {
+    const parse = config.parse;
+    if (parse.method === 'whole') return '整段文本';
+    if (parse.method === 'regex') return `正则提取 · 组 ${parse.captureGroup}`;
+    if (parse.method === 'segment') return `分段取值 · 第 ${parse.segment} 段`;
+    return `关键词 · ${parse.keyword}`;
+  }
+  const method = config.method;
+  if (method.kind === 'templateMatch') return '模板匹配';
+  if (method.parse.condition === 'contains') return '判为真 · 包含';
+  if (method.parse.condition === 'equals') return '判为真 · 等于';
+  if (method.parse.condition === 'regex') return '判为真 · 正则';
+  return '判为真 · 非空';
+}
+
+function roiLabel(roi: Rect) {
+  return `X ${roi.x} · Y ${roi.y} · W ${roi.width} · H ${roi.height}`;
+}
+
+function buildRecognitionRows(
+  template: MapTemplate | undefined,
+  defaultTemplate: MapTemplate | undefined,
+): RecognitionItemRow[] {
+  return recognitionItemOrder.map((item) => {
+    const own = template?.recognitionItems.find(
+      (config) => config.item === item,
+    );
+    const inherited = defaultTemplate?.recognitionItems.find(
+      (config) => config.item === item,
+    );
+    const disabled = template?.disabledItems.includes(item) ?? false;
+    const config = own?.config ?? inherited?.config;
+    const type = recognitionTypes[item];
+    return {
+      id: item,
+      label: recognitionLabels[item],
+      type,
+      required: requiredRecognitionItems.has(item),
+      source: disabled
+        ? '已禁用'
+        : own
+          ? '本模板'
+          : inherited && defaultTemplate
+            ? `继承「${defaultTemplate.name}」`
+            : '未配置',
+      method: config
+        ? config.dataType === 'boolean' &&
+          config.method.kind === 'templateMatch'
+          ? '模板匹配'
+          : 'OCR'
+        : '—',
+      parse: config ? describeParse(config) : '未配置',
+      roi: config ? roiLabel(config.roi) : '未圈选',
+      status: disabled ? '已禁用' : config ? '已就绪' : '未配置',
+      config,
+    };
+  });
+}
 
 function TemplateContextMenu({
   state,
@@ -617,8 +754,21 @@ function ParseResultRow({ result }: { result: ParseSpec['result'] }) {
   );
 }
 
-function TemplateMatchCard() {
-  const [colorCheck, setColorCheck] = useState(true);
+function templateMatchConfig(config?: RecognitionConfig) {
+  if (
+    config?.dataType !== 'boolean' ||
+    config.method.kind !== 'templateMatch'
+  ) {
+    return null;
+  }
+  return config.method;
+}
+
+function TemplateMatchCard({ item }: { item: RecognitionItemRow }) {
+  const match = templateMatchConfig(item.config);
+  const threshold = match?.similarityThreshold ?? 0.85;
+  const colorFallback = match?.colorFallback ?? null;
+  const [colorCheck, setColorCheck] = useState(Boolean(colorFallback));
   return (
     <Box bg="ink" borderWidth="1px" borderColor="line" flexShrink={0}>
       <Flex
@@ -635,7 +785,7 @@ function TemplateMatchCard() {
         <Tag tone="gold">布尔</Tag>
         <Box flex="1" />
         <Text fontSize="9px" color="textFaint">
-          相似度 ≥ 0.85 判为命中
+          相似度 ≥ {threshold} 判为命中
         </Text>
       </Flex>
       <Flex direction="column" gap="9px" p="12px">
@@ -666,10 +816,13 @@ function TemplateMatchCard() {
             gap="3px"
           >
             <MonoText fontSize="10px" lineHeight="13px" color="textMain">
-              auto_on.png
+              {match?.templateImage ?? '未上传模板图'}
             </MonoText>
             <Text fontSize="8.5px" lineHeight="12px" color="textFaint">
-              44 × 44 · 已上传 · 拖入可替换
+              {item.config
+                ? `${item.config.roi.width} × ${item.config.roi.height}`
+                : '未圈选'}{' '}
+              · {match ? '已上传' : '待上传'} · 拖入可替换
             </Text>
           </Box>
           <KButton size="xs">替换模板</KButton>
@@ -680,7 +833,7 @@ function TemplateMatchCard() {
           </Text>
           <chakra.input
             aria-label="相似度阈值"
-            defaultValue="0.85"
+            defaultValue={String(threshold)}
             width="120px"
             height="23px"
             bg="panel"
@@ -702,7 +855,7 @@ function TemplateMatchCard() {
             颜色取值（可选）
           </Text>
           <Tag tone="gold" px="6px" py="1px" fontSize="8px">
-            已启用
+            {colorFallback ? '已启用' : '未启用'}
           </Tag>
           <Box flex="1" />
           <Text fontSize="8.5px" lineHeight="12px" color="textFaint">
@@ -729,7 +882,10 @@ function TemplateMatchCard() {
               扫描范围
             </Text>
             <Text fontSize="9.5px" lineHeight="14px" color="textMain">
-              整个 ROI · 命中像素 ≥ 3%
+              整个 ROI · 命中像素 ≥{' '}
+              {colorFallback
+                ? `${Math.round(colorFallback.minPixelRatio * 100)}%`
+                : '—'}
             </Text>
           </Flex>
           <Flex
@@ -751,20 +907,28 @@ function TemplateMatchCard() {
             />
             <Box minW="0" display="flex" flexDirection="column" gap="3px">
               <Text fontSize="8.5px" lineHeight="12px" color="textFaint">
-                目标色 · 容差 ±12
+                目标色 · 容差 ±{colorFallback?.tolerance ?? '—'}
               </Text>
               <MonoText fontSize="9.5px" lineHeight="14px" color="textMain">
-                #78B492 · 开启态
+                {colorFallback?.targetColor ?? '未配置'}
               </MonoText>
             </Box>
           </Flex>
         </Flex>
         <ParseResultRow
-          result={{
-            value: '真',
-            note: '模板 0.62 未达阈值 → 颜色命中 12% 像素 ✓',
-            tone: 'jade',
-          }}
+          result={
+            match
+              ? {
+                  value: '已配置',
+                  note: '运行时按实际截图计算相似度',
+                  tone: 'jade',
+                }
+              : {
+                  value: '未配置',
+                  note: '请先圈选并上传模板图',
+                  tone: 'amber',
+                }
+          }
         />
       </Flex>
     </Box>
@@ -784,7 +948,7 @@ function ParseCard({ item }: { item: RecognitionItemRow }) {
     return options.includes(item.parse) ? item.parse : options[0];
   });
 
-  if (templateMatch) return <TemplateMatchCard />;
+  if (templateMatch) return <TemplateMatchCard item={item} />;
 
   const spec =
     item.type === 'number'
@@ -1030,17 +1194,14 @@ function DetailPanel({
         borderColor="lineSoft"
         flexShrink={0}
       >
-        <KButton
-          size="sm"
-          onClick={() => onToast(`${item.label} · 识别测试通过（示例）`)}
-        >
+        <KButton size="sm" onClick={() => onToast('识别测试接口尚未接入')}>
           测试识别
         </KButton>
         <Box flex="1" />
         <KButton
           size="sm"
           variant="primary"
-          onClick={() => onToast('识别规则已保存（示例）')}
+          onClick={() => onToast('解析规则编辑尚未接入')}
         >
           保存规则
         </KButton>
@@ -1051,20 +1212,61 @@ function DetailPanel({
 
 export function TemplatesSection() {
   const { pushToast } = useToast();
-  const { data: templateData } = useQuery(templateRowsQuery);
-  const { data: recognitionItems } = useQuery(recognitionItemsQuery);
-  const [templates, setTemplates] = useState(templateData);
-  const [selectedTemplate, setSelectedTemplate] = useState('gom');
-  const [selectedItemId, setSelectedItemId] = useState('maxHp');
+  const { plan, run } = usePlanWorkspace();
+  const defaultTemplate = plan.mapTemplates.find(
+    (template) => template.isDefault,
+  );
+  const templates: TemplateRow[] = plan.mapTemplates.map((template) => ({
+    id: template.id,
+    name: template.name,
+    isDefault: template.isDefault,
+    overrideCount: template.recognitionItems.length,
+    inheritedCount: template.isDefault
+      ? 0
+      : Math.max(
+          0,
+          recognitionItemOrder.length -
+            template.recognitionItems.length -
+            template.disabledItems.length,
+        ),
+    ready: `${template.recognitionItems.length} / ${recognitionItemOrder.length} 项`,
+  }));
+  const [selectedTemplate, setSelectedTemplate] = useState(
+    plan.mapTemplates[0]?.id ?? '',
+  );
+  useEffect(() => {
+    if (
+      plan.mapTemplates.length > 0 &&
+      !plan.mapTemplates.some((template) => template.id === selectedTemplate)
+    ) {
+      setSelectedTemplate(plan.mapTemplates[0].id);
+    }
+  }, [plan.mapTemplates, selectedTemplate]);
+  const selectedModel =
+    plan.mapTemplates.find((template) => template.id === selectedTemplate) ??
+    plan.mapTemplates[0];
+  const recognitionItems = buildRecognitionRows(selectedModel, defaultTemplate);
+  const [selectedItemId, setSelectedItemId] = useState('currentMap');
+  useEffect(() => {
+    if (
+      recognitionItems.length > 0 &&
+      !recognitionItems.some((item) => item.id === selectedItemId)
+    ) {
+      setSelectedItemId(recognitionItems[0].id);
+    }
+  }, [recognitionItems, selectedItemId]);
   const [menu, setMenu] = useState<TemplateMenuState>(null);
   const [dialog, setDialog] = useState<TemplateDialogState>(null);
-  const [roiOverrides, setRoiOverrides] = useState<Record<string, string>>({});
   const baseItem =
     recognitionItems.find((item) => item.id === selectedItemId) ??
     recognitionItems[0];
-  const selectedItem = roiOverrides[baseItem.id]
-    ? { ...baseItem, roi: roiOverrides[baseItem.id] }
-    : baseItem;
+  const selectedItem = baseItem;
+  const readyRequired = recognitionItems.filter(
+    (item) => item.required && item.status === '已就绪',
+  ).length;
+  const missingRequired = recognitionItems
+    .filter((item) => item.required && item.status !== '已就绪')
+    .map((item) => item.label);
 
   useEffect(() => {
     if (!isTauriWindow()) return;
@@ -1078,11 +1280,42 @@ export function TemplatesSection() {
           (event) => {
             const { itemId, rect } = event.payload;
             if (rect) {
-              setRoiOverrides((current) => ({
-                ...current,
-                [itemId]: `X ${rect.x} · Y ${rect.y} · W ${rect.width} · H ${rect.height}`,
-              }));
-              pushToast('识别区域已更新');
+              const template = plan.mapTemplates.find(
+                (item) => item.id === selectedTemplate,
+              );
+              if (!template) return;
+              const own = template.recognitionItems.find(
+                (config) => config.item === itemId,
+              );
+              const inherited = defaultTemplate?.recognitionItems.find(
+                (config) => config.item === itemId,
+              );
+              const config = own?.config ?? inherited?.config;
+              if (!config) {
+                pushToast('该项尚未配置识别方式，无法保存 ROI');
+                return;
+              }
+              const nextTemplate: MapTemplate = {
+                ...template,
+                recognitionItems: own
+                  ? template.recognitionItems.map((item) =>
+                      item.item === itemId
+                        ? { ...item, config: { ...item.config, roi: rect } }
+                        : item,
+                    )
+                  : [
+                      ...template.recognitionItems,
+                      {
+                        item: itemId as RecognitionItemId,
+                        config: { ...config, roi: rect },
+                        fallback: { retries: 2, onExhausted: 'unknown' },
+                      },
+                    ],
+              };
+              void run(
+                () => planApi.saveTemplate(plan.id, nextTemplate),
+                '识别区域已保存',
+              );
             }
             void (async () => {
               try {
@@ -1108,7 +1341,7 @@ export function TemplatesSection() {
       disposed = true;
       unlisten?.();
     };
-  }, [pushToast]);
+  }, [defaultTemplate, plan, pushToast, run, selectedTemplate]);
 
   const requestRoi = async (item: RecognitionItemRow) => {
     const template =
@@ -1130,13 +1363,17 @@ export function TemplatesSection() {
     setMenu(null);
     if (!template) return;
     if (type === 'default') {
-      setTemplates((rows) =>
-        rows.map((row) => ({ ...row, isDefault: row.id === template.id })),
-      );
-      pushToast(
-        template.isDefault
-          ? `已取消默认模板「${template.name}」`
-          : `已设为默认模板「${template.name}」`,
+      const model = plan.mapTemplates.find((row) => row.id === template.id);
+      if (!model) return;
+      void run(
+        () =>
+          planApi.saveTemplate(plan.id, {
+            ...model,
+            isDefault: !model.isDefault,
+          }),
+        model.isDefault
+          ? `已取消默认模板「${model.name}」`
+          : `已设为默认模板「${model.name}」`,
       );
       return;
     }
@@ -1259,7 +1496,10 @@ export function TemplatesSection() {
           !
         </Text>
         <Text fontSize="10.5px" color="amber">
-          必录 4 项 · 已就绪 3 项 · 本模板缺「自动捡物」，其余继承默认模板
+          必录 4 项 · 已就绪 {readyRequired} 项
+          {missingRequired.length > 0
+            ? ` · 本模板缺「${missingRequired.join('、')}」`
+            : ' · 必录项全部就绪'}
         </Text>
       </Flex>
 
@@ -1418,24 +1658,61 @@ export function TemplatesSection() {
         state={dialog}
         onClose={() => setDialog(null)}
         onConfirm={(name) => {
-          if (!dialog?.template) {
-            setDialog(null);
-            pushToast('模板已创建（示例）');
+          const type = dialog?.type;
+          const dialogTemplateId = dialog?.template?.id;
+          const model = dialogTemplateId
+            ? plan.mapTemplates.find((row) => row.id === dialogTemplateId)
+            : undefined;
+          setDialog(null);
+          if (!type) return;
+          if (type === 'create') {
+            const template: MapTemplate = {
+              id: `tpl-${Date.now().toString(36)}`,
+              name,
+              isDefault: plan.mapTemplates.length === 0,
+              recognitionItems: [],
+              disabledItems: [],
+            };
+            void run(
+              () => planApi.saveTemplate(plan.id, template),
+              '模板已创建',
+            ).then((saved) => {
+              if (saved) setSelectedTemplate(template.id);
+            });
             return;
           }
-          if (dialog.type === 'rename') {
-            setTemplates((rows) =>
-              rows.map((row) =>
-                row.id === dialog.template?.id ? { ...row, name } : row,
-              ),
+          if (!model) return;
+          if (type === 'rename') {
+            void run(
+              () => planApi.saveTemplate(plan.id, { ...model, name }),
+              `已重命名为「${name}」`,
             );
-            pushToast(`已重命名为「${name}」`);
-          } else if (dialog.type === 'copy') {
-            pushToast(`已复制模板「${name}」`);
-          } else if (dialog.type === 'delete') {
-            pushToast(`已删除模板「${name}」`);
+            return;
           }
-          setDialog(null);
+          if (type === 'copy') {
+            const copy: MapTemplate = {
+              ...model,
+              id: `tpl-${Date.now().toString(36)}`,
+              name,
+              isDefault: false,
+              recognitionItems: model.recognitionItems.map((item) => ({
+                ...item,
+              })),
+            };
+            void run(
+              () => planApi.saveTemplate(plan.id, copy),
+              `已复制模板「${name}」`,
+            ).then((saved) => {
+              if (saved) setSelectedTemplate(copy.id);
+            });
+            return;
+          }
+          if (type === 'delete') {
+            void run(
+              () => planApi.deleteTemplate(plan.id, model.id),
+              `已删除模板「${name}」`,
+            );
+          }
         }}
       />
     </Flex>

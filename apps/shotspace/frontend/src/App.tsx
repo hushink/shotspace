@@ -1,5 +1,9 @@
 import { ChakraProvider } from '@chakra-ui/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import {
+  notifyManager,
+  QueryClient,
+  QueryClientProvider,
+} from '@tanstack/react-query';
 import { RouterProvider } from '@tanstack/react-router';
 import { useMemo, useState } from 'react';
 import { AppStateProvider } from './app/appState';
@@ -18,6 +22,8 @@ import { CoordinateRecordingWindow } from './features/templates/CoordinateRecord
 import { RoiSelectionWindow } from './features/templates/RoiSelectionWindow';
 import { TrayMenuWindow } from './features/tray/TrayMenuWindow';
 import { system } from './theme/theme';
+
+notifyManager.setScheduler((callback) => queueMicrotask(callback));
 
 function readInitialScenario(): Scenario {
   if (typeof window === 'undefined') return 'app';

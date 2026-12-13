@@ -3,14 +3,28 @@ use serde::{Deserialize, Serialize};
 use super::error::PlanError;
 use super::ids::RuleGroupId;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+/// 组内条件的组合方式。
+pub enum RuleLogic {
+    /// 组内条件全部满足。
+    #[default]
+    And,
+    /// 组内任一条件满足。
+    Or,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-/// 匹配规则组；组内条件全部满足（AND），组间任一满足（OR）。
+/// 匹配规则组；组内按 `logic` 组合，组间任一满足（OR）。
 pub struct RuleGroup {
     /// 规则组唯一标识。
     pub id: RuleGroupId,
     /// 规则组名称（如「主窗口」「兼容备用」）。
     pub name: String,
+    /// 组内逻辑；旧数据缺省为 AND。
+    #[serde(default)]
+    pub logic: RuleLogic,
     /// 组内条件。
     pub conditions: Vec<MatchCondition>,
 }

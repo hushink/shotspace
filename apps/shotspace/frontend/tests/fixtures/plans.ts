@@ -1,0 +1,498 @@
+import type {
+  MapTemplate,
+  OtherSettings,
+  Plan,
+  PurchaseItems,
+  RotationStrategy,
+  Route,
+  Stage,
+  Step,
+  WindowBinding,
+} from '../../src/app/planTypes';
+
+const fallback = { retries: 2, onExhausted: 'unknown' as const };
+
+function recognitionConfig() {
+  return {
+    currentMap: {
+      item: 'currentMap' as const,
+      config: {
+        dataType: 'text' as const,
+        roi: { x: 18, y: 12, width: 180, height: 24 },
+        parse: {
+          method: 'whole' as const,
+          trim: true,
+          stripWrapper: null,
+          maxChars: 24,
+        },
+      },
+      fallback,
+    },
+    autoLoot: {
+      item: 'autoLoot' as const,
+      config: {
+        dataType: 'boolean' as const,
+        roi: { x: 420, y: 700, width: 120, height: 24 },
+        method: {
+          kind: 'ocr' as const,
+          parse: { condition: 'notEmpty' as const },
+        },
+      },
+      fallback,
+    },
+    autoGrind: {
+      item: 'autoGrind' as const,
+      config: {
+        dataType: 'boolean' as const,
+        roi: { x: 300, y: 660, width: 44, height: 44 },
+        method: {
+          kind: 'templateMatch' as const,
+          templateImage: 'auto_on.png',
+          similarityThreshold: 0.85,
+          colorFallback: {
+            targetColor: '#e8c15a',
+            tolerance: 12,
+            minPixelRatio: 0.6,
+          },
+        },
+      },
+      fallback,
+    },
+    hp: {
+      item: 'hp' as const,
+      config: {
+        dataType: 'number' as const,
+        roi: { x: 18, y: 812, width: 100, height: 28 },
+        parse: {
+          method: 'segment' as const,
+          delimiter: '/',
+          segment: 1,
+          stripPrefix: 'HP:',
+        },
+      },
+      fallback,
+    },
+    maxHp: {
+      item: 'maxHp' as const,
+      config: {
+        dataType: 'number' as const,
+        roi: { x: 120, y: 812, width: 100, height: 28 },
+        parse: {
+          method: 'segment' as const,
+          delimiter: '/',
+          segment: 2,
+          stripPrefix: null,
+        },
+      },
+      fallback,
+    },
+  };
+}
+
+function defaultTemplate(): MapTemplate {
+  const configs = recognitionConfig();
+  return {
+    id: 'tpl-default',
+    name: '默认模板',
+    isDefault: true,
+    recognitionItems: [
+      configs.currentMap,
+      configs.autoGrind,
+      configs.autoLoot,
+      configs.hp,
+      configs.maxHp,
+    ],
+    disabledItems: [],
+  };
+}
+
+function step(id: string, x: number, y: number): Step {
+  return {
+    id,
+    name: '点击坐标',
+    coordinate: { x, y },
+    input: null,
+  };
+}
+
+function stage(id: string, name: string, mapName: string): Stage {
+  return {
+    id,
+    name,
+    kind: 'grind',
+    mapName,
+    templateId: null,
+    steps: [step(`${id}-step-1`, 311, 340), step(`${id}-step-2`, 128, 96)],
+  };
+}
+
+function routes(): Route[] {
+  return [
+    {
+      id: 'route-1',
+      name: '白天刷图',
+      enabled: true,
+      timeWindow: {
+        start: { hour: 8, minute: 0 },
+        end: { hour: 22, minute: 0 },
+      },
+      stages: [
+        stage('stage-1', '传送至中转地图', '★大陆直通车★'),
+        stage('stage-2', '地图循环打怪', '★元素王座★'),
+      ],
+    },
+    {
+      id: 'route-2',
+      name: '回城补给',
+      enabled: true,
+      timeWindow: null,
+      stages: [stage('stage-3', '回城补给', '比奇城')],
+    },
+  ];
+}
+
+export function makePlanFixture(id = '01', name = '主号日常'): Plan {
+  const purchase: PurchaseItems = {
+    autoPurchase: true,
+    refreshIntervalSeconds: 30,
+    restockThreshold: 2,
+    items: [
+      {
+        id: 'item-1',
+        name: '回城石',
+        rule: 'manual',
+        triggerBelow: 2,
+        target: 5,
+        enabled: true,
+      },
+    ],
+  };
+  const otherSettings: OtherSettings = {
+    returnAndItems: {
+      itemNames: {
+        returnStone: '回城石',
+        randomTeleportStone: '随机传送石',
+        redNameCleaner: '红名清洗卡',
+      },
+      trigger: {
+        noMonsterSeconds: 60,
+        stayLimitMinutes: 10,
+        autoReturnOnStageFailure: true,
+      },
+    },
+    redName: { detectAndClean: true, waitAfterUseSeconds: 1 },
+    runCycle: { runMinutes: 90, restMinutes: 10 },
+    distanceAndWait: {
+      npcApproach: { min: 6, max: 8 },
+      returnWait: { min: 30, max: 60 },
+      transferWait: { min: 3, max: 8 },
+    },
+    loggingAndAlerts: {
+      detailedOnError: false,
+      resumeAfterReconnect: true,
+      notifyOnRestockFailure: true,
+      retentionDays: 7,
+    },
+  };
+  const binding: WindowBinding = {
+    matchRules: {
+      groups: [
+        {
+          id: 'group-main',
+          name: '主窗口',
+          logic: 'and',
+          conditions: [
+            {
+              field: 'processName',
+              operator: 'prefix',
+              value: 'Mir2',
+            },
+          ],
+        },
+      ],
+      secondaryCheck: {
+        minWidth: 1024,
+        minHeight: 768,
+        requireVisible: true,
+        requireNotMinimized: true,
+        requireProcessResponsive: true,
+        titleExcludes: ['更新'],
+      },
+    },
+    excludedWindowFingerprints: [],
+    scanIntervalSeconds: 60,
+    gameRoot: 'E:/wu4游戏/传奇客户端',
+  };
+  const rotation: RotationStrategy = {
+    mode: 'sequential',
+    loopForever: true,
+    retries: 2,
+    allowSlotOverride: true,
+  };
+  return {
+    id,
+    name,
+    enabled: true,
+    createdAt: Date.parse('2026-12-13T08:00:00Z'),
+    updatedAt: Date.parse('2026-12-13T21:04:33Z'),
+    windowBinding: binding,
+    mapTemplates: [
+      {
+        id: 'tpl-fugu',
+        name: '复古通用',
+        isDefault: false,
+        recognitionItems: [],
+        disabledItems: [],
+      },
+      {
+        id: 'tpl-bichon',
+        name: '比奇省 · GOM',
+        isDefault: false,
+        recognitionItems: [],
+        disabledItems: [],
+      },
+      defaultTemplate(),
+    ],
+    routePlan: { rotation, routes: routes() },
+    purchaseItems: purchase,
+    otherSettings,
+  };
+}
+
+function clone<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+function blankPlan(id: string, name: string): Plan {
+  const template = defaultTemplate();
+  return {
+    id,
+    name,
+    enabled: true,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+    windowBinding: makePlanFixture().windowBinding,
+    mapTemplates: [
+      {
+        ...template,
+        recognitionItems: [],
+      },
+    ],
+    routePlan: {
+      rotation: makePlanFixture().routePlan.rotation,
+      routes: [],
+    },
+    purchaseItems: {
+      autoPurchase: true,
+      refreshIntervalSeconds: 30,
+      restockThreshold: 2,
+      items: [],
+    },
+    otherSettings: makePlanFixture().otherSettings,
+  };
+}
+
+export function createMockPlanApi() {
+  const invoke = createMockInvoke();
+  return {
+    loadLibrary: async () => {
+      const result = (await invoke('load_plan_library', {})) as {
+        plans: Plan[];
+      };
+      return result.plans;
+    },
+    loadPlan: (id: string) => invoke('load_plan', { id }),
+    createPlan: (id: string, name: string) =>
+      invoke('create_plan', { id, name }),
+    savePlan: (plan: Plan) => invoke('save_plan', { plan }),
+    deletePlan: (id: string) => invoke('delete_plan', { id }),
+    updatePlanMeta: (id: string, name: string, enabled: boolean) =>
+      invoke('update_plan_meta', { id, name, enabled }),
+    saveWindowBinding: (id: string, binding: WindowBinding) =>
+      invoke('save_window_binding', { id, binding }),
+    saveRotation: (id: string, rotation: RotationStrategy) =>
+      invoke('save_rotation', { id, rotation }),
+    savePurchaseItems: (id: string, items: PurchaseItems) =>
+      invoke('save_purchase_items', { id, items }),
+    saveOtherSettings: (id: string, settings: OtherSettings) =>
+      invoke('save_other_settings', { id, settings }),
+    saveTemplate: (id: string, template: MapTemplate) =>
+      invoke('save_template', { id, template }),
+    deleteTemplate: (id: string, templateId: string) =>
+      invoke('delete_template', { id, templateId }),
+    saveRoute: (id: string, route: Route) =>
+      invoke('save_route', { id, route }),
+    deleteRoute: (id: string, routeId: string) =>
+      invoke('delete_route', { id, routeId }),
+    saveStage: (id: string, routeId: string, stage: Stage) =>
+      invoke('save_stage', { id, routeId, stage }),
+    deleteStage: (id: string, routeId: string, stageId: string) =>
+      invoke('delete_stage', { id, routeId, stageId }),
+    saveStep: (id: string, routeId: string, stageId: string, step: Step) =>
+      invoke('save_step', { id, routeId, stageId, step }),
+    deleteStep: (
+      id: string,
+      routeId: string,
+      stageId: string,
+      stepId: string,
+    ) => invoke('delete_step', { id, routeId, stageId, stepId }),
+  };
+}
+
+export function createMockInvoke() {
+  const plans = new Map<string, Plan>([
+    ['01', makePlanFixture('01', '主号日常')],
+    ['02', makePlanFixture('02', '夜间挂机')],
+    ['03', makePlanFixture('03', '打宝专线')],
+  ]);
+
+  return async (command: string, args: Record<string, unknown> = {}) => {
+    const planId = String(args.id ?? '');
+    const plan = plans.get(planId);
+    switch (command) {
+      case 'load_plan_library':
+        return { plans: clone([...plans.values()]) };
+      case 'load_plan':
+        return clone(plan ?? null);
+      case 'create_plan': {
+        const created = blankPlan(String(args.id), String(args.name));
+        plans.set(created.id, created);
+        return clone(created);
+      }
+      case 'save_plan': {
+        const value = clone(args.plan as Plan);
+        plans.set(value.id, value);
+        return clone(value);
+      }
+      case 'update_plan_meta': {
+        if (!plan) throw new Error('方案不存在');
+        plan.name = String(args.name);
+        plan.enabled = Boolean(args.enabled);
+        plan.updatedAt = Date.now();
+        return null;
+      }
+      case 'delete_plan':
+        return plans.delete(planId);
+      case 'save_window_binding':
+        if (!plan) throw new Error('方案不存在');
+        plan.windowBinding = clone(args.binding as WindowBinding);
+        plan.updatedAt = Date.now();
+        return null;
+      case 'save_rotation':
+        if (!plan) throw new Error('方案不存在');
+        plan.routePlan.rotation = clone(args.rotation as RotationStrategy);
+        plan.updatedAt = Date.now();
+        return null;
+      case 'save_purchase_items':
+        if (!plan) throw new Error('方案不存在');
+        plan.purchaseItems = clone(args.items as PurchaseItems);
+        plan.updatedAt = Date.now();
+        return null;
+      case 'save_other_settings':
+        if (!plan) throw new Error('方案不存在');
+        plan.otherSettings = clone(args.settings as OtherSettings);
+        plan.updatedAt = Date.now();
+        return null;
+      case 'save_template': {
+        if (!plan) throw new Error('方案不存在');
+        const template = clone(args.template as MapTemplate);
+        const index = plan.mapTemplates.findIndex(
+          (item) => item.id === template.id,
+        );
+        if (template.isDefault) {
+          plan.mapTemplates = plan.mapTemplates.map((item) => ({
+            ...item,
+            isDefault: false,
+          }));
+        }
+        if (index >= 0) plan.mapTemplates[index] = template;
+        else plan.mapTemplates.push(template);
+        plan.updatedAt = Date.now();
+        return null;
+      }
+      case 'delete_template':
+        if (!plan) throw new Error('方案不存在');
+        plan.mapTemplates = plan.mapTemplates.filter(
+          (item) => item.id !== args.templateId,
+        );
+        plan.updatedAt = Date.now();
+        return null;
+      case 'save_route': {
+        if (!plan) throw new Error('方案不存在');
+        const route = clone(args.route as Route);
+        const index = plan.routePlan.routes.findIndex(
+          (item) => item.id === route.id,
+        );
+        if (index >= 0) plan.routePlan.routes[index] = route;
+        else plan.routePlan.routes.push(route);
+        plan.updatedAt = Date.now();
+        return null;
+      }
+      case 'delete_route': {
+        if (!plan) throw new Error('方案不存在');
+        plan.routePlan.routes = plan.routePlan.routes.filter(
+          (item) => item.id !== args.routeId,
+        );
+        plan.updatedAt = Date.now();
+        return null;
+      }
+      case 'save_stage': {
+        if (!plan) throw new Error('方案不存在');
+        const route = plan.routePlan.routes.find(
+          (item) => item.id === args.routeId,
+        );
+        if (!route) throw new Error('路线不存在');
+        const value = clone(args.stage as Stage);
+        const index = route.stages.findIndex((item) => item.id === value.id);
+        if (index >= 0) route.stages[index] = value;
+        else route.stages.push(value);
+        plan.updatedAt = Date.now();
+        return null;
+      }
+      case 'delete_stage': {
+        if (!plan) throw new Error('方案不存在');
+        const route = plan.routePlan.routes.find(
+          (item) => item.id === args.routeId,
+        );
+        if (route) {
+          route.stages = route.stages.filter(
+            (item) => item.id !== args.stageId,
+          );
+        }
+        plan.updatedAt = Date.now();
+        return null;
+      }
+      case 'save_step': {
+        if (!plan) throw new Error('方案不存在');
+        const route = plan.routePlan.routes.find(
+          (item) => item.id === args.routeId,
+        );
+        const stage = route?.stages.find((item) => item.id === args.stageId);
+        if (!stage) throw new Error('环节不存在');
+        const value = clone(args.step as Step);
+        const index = stage.steps.findIndex((item) => item.id === value.id);
+        if (index >= 0) stage.steps[index] = value;
+        else stage.steps.push(value);
+        plan.updatedAt = Date.now();
+        return null;
+      }
+      case 'delete_step': {
+        if (!plan) throw new Error('方案不存在');
+        const route = plan.routePlan.routes.find(
+          (item) => item.id === args.routeId,
+        );
+        const stage = route?.stages.find((item) => item.id === args.stageId);
+        if (stage) {
+          stage.steps = stage.steps.filter((item) => item.id !== args.stepId);
+        }
+        plan.updatedAt = Date.now();
+        return null;
+      }
+      default:
+        if (command.startsWith('plugin:') || command === 'sync_tray_state') {
+          return null;
+        }
+        throw new Error(`未模拟的 Tauri 命令：${command}`);
+    }
+  };
+}

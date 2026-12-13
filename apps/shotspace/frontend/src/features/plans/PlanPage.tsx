@@ -7,7 +7,7 @@ import {
   Portal,
   Text,
 } from '@chakra-ui/react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Check,
   ChevronDown,
@@ -23,17 +23,22 @@ import {
   Upload,
 } from 'lucide-react';
 import { Fragment, useEffect, useState } from 'react';
+import { planApi } from '../../app/planApi';
+import { planLibraryQuery, planQuery } from '../../app/planQueries';
+import type {
+  Plan,
+  Route,
+  RouteRotationMode,
+  SecondaryCheck,
+  Stage,
+  StageKind,
+  TimeWindow,
+} from '../../app/planTypes';
 import {
-  candidateWindows,
-  hitDistribution,
-  matchGroups,
-  secondaryChecks,
-} from '../../app/planData';
-import {
-  planLibraryQuery,
-  purchaseRowsQuery,
-  routeRowsQuery,
-} from '../../app/queries';
+  PlanWorkspaceContext,
+  type PlanWorkspaceValue,
+  usePlanWorkspace,
+} from '../../app/planWorkspace';
 import type {
   PlanDetail,
   PlanSection,
@@ -45,12 +50,14 @@ import {
   Eyebrow,
   GoldRule,
   KButton,
+  Modal,
   MonoText,
   PageHeader,
   Panel,
   ProgressBar,
   SectionHeader,
   Switch,
+  TextField,
 } from '../../components/ui/Primitives';
 import { useToast } from '../../components/ui/Toast';
 import { TemplatesSection } from '../templates/TemplatesPage';
@@ -64,6 +71,70 @@ import {
 const PlanCardButton = chakra('button');
 const TabButton = chakra('button');
 
+function formatClock(value: number) {
+  return new Date(value).toLocaleTimeString('zh-CN', {
+    hour12: false,
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+}
+
+function toPlanDetail(plan: Plan): PlanDetail {
+  return {
+    id: plan.id,
+    name: plan.name,
+    instances: 0,
+    routes: plan.routePlan.routes.length,
+    enabled: plan.enabled,
+    updatedAt: formatClock(plan.updatedAt),
+  };
+}
+
+const stageKindLabels: Record<StageKind, string> = {
+  transfer: 'TP',
+  grind: 'LOOP',
+  purchase: 'SHOP',
+  loot: 'LOOT',
+  return: 'TOWN',
+  other: 'OTHER',
+};
+
+function formatTimeWindow(window?: TimeWindow | null) {
+  if (!window) return '不限时段';
+  const format = (value: { hour: number; minute: number }) =>
+    `${String(value.hour).padStart(2, '0')}:${String(value.minute).padStart(2, '0')}`;
+  return `${format(window.start)} – ${format(window.end)}`;
+}
+
+function parseTimeWindow(start: string, end: string): TimeWindow | null {
+  const parse = (value: string) => {
+    const match = /^(\d{1,2}):(\d{2})$/.exec(value.trim());
+    if (!match) return null;
+    const hour = Number(match[1]);
+    const minute = Number(match[2]);
+    if (hour > 23 || minute > 59) return null;
+    return { hour, minute };
+  };
+  if (!start.trim() && !end.trim()) return null;
+  const startTime = parse(start);
+  const endTime = parse(end);
+  if (!startTime || !endTime) return null;
+  return { start: startTime, end: endTime };
+}
+
+function rotationModeLabel(mode: RouteRotationMode) {
+  return mode === 'random' ? '随机' : mode === 'ai' ? 'AI 自动' : '顺序';
+}
+
+function rotationModeFromLabel(label: string): RouteRotationMode {
+  return label === '随机'
+    ? 'random'
+    : label === 'AI 自动'
+      ? 'ai'
+      : 'sequential';
+}
+
 const tabs: { value: PlanSection; label: string }[] = [
   { value: 'binding', label: '窗口绑定' },
   { value: 'templates', label: '地图模板' },
@@ -75,11 +146,16 @@ const tabs: { value: PlanSection; label: string }[] = [
 function PlanSwitch({
   compact = false,
   hint = '默认开启 · 关闭后不参与运行',
+  checked = true,
+  onChange,
 }: {
   compact?: boolean;
   hint?: string;
+  checked?: boolean;
+  onChange?: (checked: boolean) => void;
 }) {
-  const [checked, setChecked] = useState(true);
+  const [internal, setInternal] = useState(checked);
+  const value = checked ?? internal;
   return (
     <Flex align="center" gap="9px">
       <Dot tone="gold" />
@@ -93,7 +169,14 @@ function PlanSwitch({
           </Text>
         )}
       </Flex>
-      <Switch checked={checked} onChange={setChecked} label="方案启用" />
+      <Switch
+        checked={value}
+        onChange={(next) => {
+          if (onChange) onChange(next);
+          else setInternal(next);
+        }}
+        label="方案启用"
+      />
     </Flex>
   );
 }
@@ -340,47 +423,31 @@ function PlanTabs({
 
 const sectionMeta: Record<
   PlanSection,
-  { path: string; title: string; note?: string; subtitle: string; hint: string }
+  { path: string; title: string; note?: string }
 > = {
   binding: {
-    path: '方案 / 主号日常 / 窗口绑定 · PLAN',
+    path: '方案 / {plan} / 窗口绑定 · PLAN',
     title: '窗口绑定',
-    note: '第 01 号窗口',
-    subtitle: '方案 01 · 5 个实例共享 · 含 3 条路线 · 改动即时生效',
-    hint: '5 个实例 · 改动即时生效',
   },
   rules: {
-    path: '方案 / 主号日常 / 窗口绑定 / 匹配规则',
+    path: '方案 / {plan} / 窗口绑定 / 匹配规则',
     title: '匹配规则',
-    subtitle: '方案 01 · 命中即自动接管 · 规则变化实时重算',
-    hint: '9 个实例 · 改动即时生效',
   },
   templates: {
-    path: '方案 / 主号日常 / 地图模板 · MAP ROI',
+    path: '方案 / {plan} / 地图模板 · MAP ROI',
     title: '地图模板',
-    note: '地图 · 比奇省',
-    subtitle:
-      '方案 01 · 16 个识别项 · 必录 4 项 · 当前模板覆盖 1 项，其余继承「默认模板」',
-    hint: '3 个实例 · 改动即时生效',
   },
   routes: {
-    path: '方案 / 主号日常 / 进图路线 · ROUTES × STAGES',
+    path: '方案 / {plan} / 进图路线 · ROUTES × STAGES',
     title: '进图路线',
-    subtitle:
-      '白天刷图 → 回城补给 → 打宝专线 · 夜间挂机（关闭） · 路线间顺序轮转 · 线内环节固定顺序',
-    hint: '3 个实例 · 改动即时生效',
   },
   purchase: {
-    path: '方案 / 主号日常 / 购买物品 · PLAN',
+    path: '方案 / {plan} / 购买物品 · PLAN',
     title: '购买物品',
-    subtitle: '方案 01 · 3 个实例共用补货规则',
-    hint: '3 个实例 · 改动即时生效',
   },
   settings: {
-    path: '方案 / 主号日常 / 其他设置 · PLAN',
+    path: '方案 / {plan} / 其他设置 · PLAN',
     title: '其他设置',
-    subtitle: '方案 01 · 3 个实例共用回城与周期参数',
-    hint: '3 个实例 · 改动即时生效',
   },
 };
 
@@ -389,16 +456,71 @@ function BindingSection({
 }: {
   onNavigate: (section: PlanSection) => void;
 }) {
+  const { plan, run, toastError } = usePlanWorkspace();
   const { pushToast } = useToast();
+  const [manualOpen, setManualOpen] = useState(false);
+  const [manualName, setManualName] = useState('');
+  const groups = plan.windowBinding.matchRules.groups;
+  const conditionCount = groups.reduce(
+    (total, group) => total + group.conditions.length,
+    0,
+  );
+  const rotation = plan.routePlan.rotation;
+  const rotationLabel =
+    rotation.mode === 'random'
+      ? '随机抽取'
+      : rotation.mode === 'ai'
+        ? 'AI 自动择优'
+        : '顺序轮转';
+  const addManualWindow = () => {
+    const name = manualName.trim();
+    if (!name) {
+      toastError('请输入窗口名');
+      return;
+    }
+    const group = {
+      id: `group-${Date.now().toString(36)}`,
+      name,
+      logic: 'and' as const,
+      conditions: [
+        {
+          field: 'windowTitle' as const,
+          operator: 'contains' as const,
+          value: name,
+        },
+      ],
+    };
+    void run(
+      () =>
+        planApi.saveWindowBinding(plan.id, {
+          ...plan.windowBinding,
+          matchRules: {
+            ...plan.windowBinding.matchRules,
+            groups: [...groups, group],
+          },
+        }),
+      '窗口规则已保存',
+    ).then((saved) => {
+      if (saved) {
+        setManualOpen(false);
+        setManualName('');
+      }
+    });
+  };
+
   return (
     <Flex direction="column" gap="16px" height="646px" flexShrink={0}>
       <Flex align="center" gap="24px" height="37px" flexShrink={0}>
         {[
-          ['匹配规则 →', 'main', 'textMain'],
-          ['条件', '2 组 · 5 条 · AND/OR', 'textSub'],
-          ['命中', '5 个实例', 'gold'],
-          ['路线', '3 条 · 顺序', 'gold'],
-          ['扫描', '9 进程 · 18 ms', 'textSub'],
+          ['匹配规则 →', `${groups.length} 组`, 'textMain'],
+          ['条件', `${conditionCount} 条 · AND/OR`, 'textSub'],
+          ['命中', '待扫描', 'gold'],
+          [
+            '路线',
+            `${plan.routePlan.routes.length} 条 · ${rotationLabel}`,
+            'gold',
+          ],
+          ['扫描', `${plan.windowBinding.scanIntervalSeconds}s`, 'textSub'],
         ].map(([label, value, color], index) => (
           <Flex key={label} direction="column" gap="4px" flexShrink={0}>
             <Text fontSize="10.5px" color="textFaint" lineHeight="15px">
@@ -425,142 +547,153 @@ function BindingSection({
         </KButton>
       </Flex>
 
-      <Panel
-        height="498px"
-        flexShrink={0}
-        display="flex"
-        flexDirection="column"
-      >
-        <Flex
-          align="center"
-          gap="12px"
-          height="43px"
-          px="18px"
-          borderBottomWidth="1px"
-          borderColor="lineSoft"
+      <Flex align="center" gap="5px">
+        <Text fontSize="10px" color="textFaint">
+          候选窗口
+        </Text>
+        <Text fontSize="10px" color="textFaint">
+          · 窗口扫描接口尚未接入
+        </Text>
+      </Flex>
+      {groups.length === 0 ? (
+        <Panel
+          height="498px"
           flexShrink={0}
+          display="flex"
+          flexDirection="column"
+          alignItems="center"
+          justifyContent="center"
+          gap="16px"
+          px="40px"
         >
-          <GoldRule height="12px" />
-          <Text fontSize="13px" color="textMain" whiteSpace="nowrap">
-            候选窗口
+          <GoldRule height="18px" />
+          <Text fontSize="19px" fontFamily="heading" color="textMain">
+            还没有绑定窗口
           </Text>
-          <Text fontSize="10px" color="textFaint" whiteSpace="nowrap">
-            5 个命中窗口 · 4 个已自动接管 · 无需手动加入
+          <Text
+            maxW="560px"
+            textAlign="center"
+            fontSize="11px"
+            color="textSub"
+            lineHeight="1.8"
+          >
+            一个方案绑定 1
+            个游戏窗口。扫描当前打开的游戏窗口并选中即绑定；绑定后助手自动接管该窗口，不需要手动加入。
           </Text>
-          <Box flex="1" />
-          <MonoText fontSize="9px" color="textFaint">
-            RULE main · AUTO REBIND
-          </MonoText>
-        </Flex>
-        <Flex
-          align="center"
-          gap="0"
-          height="31px"
-          px="18px"
-          borderBottomWidth="1px"
-          borderColor="lineSoft"
-          flexShrink={0}
-        >
-          {[
-            ['序号', '30px'],
-            ['进程 / 句柄', '100px'],
-            ['窗口标题', '160px'],
-            ['尺寸', '90px'],
-            ['区服', '90px'],
-            ['指纹', '100px'],
-            ['状态 / 操作', 'auto'],
-          ].map(([label, width]) => (
-            <Text
-              key={label}
-              width={width}
-              flexShrink={width === 'auto' ? 1 : 0}
-              fontSize="9px"
-              color="textFaint"
-              whiteSpace="nowrap"
+          <Flex gap="10px" mt="6px">
+            <KButton
+              size="lg"
+              onClick={() => toastError('窗口扫描接口尚未接入')}
             >
-              {label}
-            </Text>
-          ))}
-        </Flex>
-        {candidateWindows.map((window) => (
+              扫描窗口
+            </KButton>
+            <KButton
+              size="lg"
+              variant="primary"
+              onClick={() => setManualOpen(true)}
+            >
+              手动输入窗口名
+            </KButton>
+          </Flex>
+          <Flex align="center" gap="10px" mt="14px">
+            {['绑定窗口', '添加进图路线', '启动方案'].map((label, index) => (
+              <Fragment key={label}>
+                <Flex align="center" gap="7px">
+                  <MonoText fontSize="9px" color="gold">
+                    0{index + 1}
+                  </MonoText>
+                  <Text fontSize="10.5px" color="textSub">
+                    {label}
+                  </Text>
+                </Flex>
+                {index < 2 ? (
+                  <Text fontSize="10px" color="goldDim">
+                    →
+                  </Text>
+                ) : null}
+              </Fragment>
+            ))}
+          </Flex>
+        </Panel>
+      ) : (
+        <Panel
+          height="498px"
+          flexShrink={0}
+          display="flex"
+          flexDirection="column"
+        >
           <Flex
-            key={window.seq}
             align="center"
-            height="33px"
+            gap="12px"
+            height="43px"
             px="18px"
             borderBottomWidth="1px"
             borderColor="lineSoft"
             flexShrink={0}
           >
-            <MonoText width="30px" fontSize="10px" color="gold">
-              {window.seq}
-            </MonoText>
-            <MonoText
-              width="100px"
-              fontSize="10.5px"
-              color="textFaint"
-              truncate
-            >
-              {window.process}
-            </MonoText>
-            <Text width="160px" fontSize="12px" color="textMain" truncate>
-              {window.title}
+            <GoldRule height="12px" />
+            <Text fontSize="13px" color="textMain" whiteSpace="nowrap">
+              匹配规则
             </Text>
-            <MonoText width="90px" fontSize="10px" color="textFaint">
-              {window.size}
+            <Text fontSize="10px" color="textFaint" whiteSpace="nowrap">
+              {groups.length} 组 · {conditionCount} 条条件
+            </Text>
+            <Box flex="1" />
+            <MonoText fontSize="9px" color="textFaint">
+              AND WITHIN · OR ACROSS
             </MonoText>
-            <MonoText width="90px" fontSize="10px" color="textFaint">
-              {window.server}
-            </MonoText>
-            <MonoText width="100px" fontSize="9.5px" color="textFaint">
-              {window.fingerprint}
-            </MonoText>
-            <Flex flex="1" align="center" gap="10px" minW="0">
-              {window.status === '已接管' ? (
-                <>
-                  <Dot tone="jade" size="4px" />
-                  <Text fontSize="10.5px" color="jade" whiteSpace="nowrap">
-                    已接管
-                  </Text>
-                </>
-              ) : (
-                <>
-                  <Dot tone="amber" size="4px" />
-                  <Text fontSize="10px" color="gold" whiteSpace="nowrap">
-                    分配方案 →
-                  </Text>
-                </>
-              )}
-              <Text fontSize="9px" color="textFaint" cursor="pointer" ml="auto">
-                排除
-              </Text>
-            </Flex>
           </Flex>
-        ))}
-        <Box flex="1" />
-        <Flex
-          align="center"
-          gap="10px"
-          height="24px"
-          px="18px"
-          pt="10px"
-          flexShrink={0}
-        >
-          <Text fontSize="9px" color="textFaint">
-            仅显示命中规则 main 的窗口 · 命中即自动接管 ·
-            加入排除名单后立即停止控制
-          </Text>
-          <Box flex="1" />
-          <Text
-            fontSize="10px"
-            color="gold"
-            cursor="pointer"
-            onClick={() => pushToast('已重新扫描 9 个窗口 · 命中 5 个')}
-          >
-            重新扫描
-          </Text>
-        </Flex>
-      </Panel>
+          <Box flex="1" minH="0" overflowY="auto">
+            {groups.map((group) => (
+              <Flex
+                key={group.id}
+                align="center"
+                gap="12px"
+                minH="46px"
+                px="18px"
+                borderBottomWidth="1px"
+                borderColor="lineSoft"
+              >
+                <MonoText fontSize="10px" color="gold">
+                  {group.id.slice(0, 6)}
+                </MonoText>
+                <Text fontSize="12px" color="textMain">
+                  {group.name}
+                </Text>
+                <Text fontSize="10px" color="textFaint">
+                  {group.conditions.length} 条条件
+                </Text>
+                <Box flex="1" />
+                <MonoText fontSize="9px" color="textFaint">
+                  AND
+                </MonoText>
+              </Flex>
+            ))}
+          </Box>
+          <Flex align="center" gap="10px" height="42px" px="18px">
+            <Text fontSize="9px" color="textFaint">
+              窗口扫描接口尚未接入；规则保存后由运行时扫描并接管窗口。
+            </Text>
+            <Box flex="1" />
+            <Text
+              fontSize="10px"
+              color="gold"
+              cursor="pointer"
+              onClick={() => setManualOpen(true)}
+            >
+              手动输入窗口名
+            </Text>
+            <Text
+              fontSize="10px"
+              color="gold"
+              cursor="pointer"
+              onClick={() => pushToast('窗口扫描接口尚未接入')}
+            >
+              重新扫描
+            </Text>
+          </Flex>
+        </Panel>
+      )}
 
       <Flex gap="16px" height="79px" flexShrink={0}>
         <Panel width="520px" px="16px" py="12px">
@@ -574,7 +707,7 @@ function BindingSection({
           </Flex>
           <Flex align="center" height="30px" mt="8px" bg="ink" px="12px">
             <Text fontSize="11.5px" color="gold">
-              顺序 · 无限循环
+              {rotationLabel} · {rotation.loopForever ? '无限循环' : '单轮'}
             </Text>
             <Box flex="1" />
             <Text
@@ -592,23 +725,85 @@ function BindingSection({
             <Text fontSize="11.5px" color="textSub">
               游戏根目录
             </Text>
-            <MonoText fontSize="9px" color="jade">
-              EXISTS · 2 SUBDIR
+            <MonoText fontSize="9px" color="textFaint">
+              {plan.windowBinding.gameRoot ? 'EXISTS' : 'NOT SET'}
             </MonoText>
           </Flex>
           <Flex align="center" gap="8px" mt="8px">
-            <Text fontSize="11px" color="textMain">
-              E:\wu4游戏\传奇客户端
+            <Text
+              fontSize="11px"
+              color={plan.windowBinding.gameRoot ? 'textMain' : 'textFaint'}
+            >
+              {plan.windowBinding.gameRoot ?? '未设置'}
             </Text>
             <Box flex="1" />
-            <Text fontSize="11px" color="gold" cursor="pointer">
+            <Text
+              fontSize="11px"
+              color="gold"
+              cursor="pointer"
+              onClick={() => toastError('目录选择接口尚未接入')}
+            >
               选择目录
             </Text>
           </Flex>
         </Panel>
       </Flex>
+
+      {manualOpen ? (
+        <Modal
+          title="手动输入窗口名"
+          eyebrow="WINDOW NAME"
+          onClose={() => setManualOpen(false)}
+          footer={
+            <>
+              <KButton size="md" onClick={() => setManualOpen(false)}>
+                取消
+              </KButton>
+              <KButton size="md" variant="primary" onClick={addManualWindow}>
+                保存规则
+              </KButton>
+            </>
+          }
+        >
+          <TextField
+            label="窗口标题包含"
+            value={manualName}
+            placeholder="例如：地狱杀神"
+            onChange={(event) => setManualName(event.currentTarget.value)}
+          />
+        </Modal>
+      ) : null}
     </Flex>
   );
+}
+
+const matchFieldLabels: Record<string, string> = {
+  processName: '进程名',
+  windowTitle: '窗口标题',
+  processPath: '进程路径',
+  appName: '应用名',
+  windowClass: '窗口类名',
+  windowHandle: '窗口句柄',
+  windowSize: '窗口尺寸',
+};
+
+const matchOperatorLabels: Record<string, string> = {
+  prefix: '前缀',
+  contains: '包含',
+  regex: '正则',
+};
+
+function secondaryCheckLabels(secondary: SecondaryCheck) {
+  return [
+    `分辨率 ≥ ${secondary.minWidth} × ${secondary.minHeight}`,
+    secondary.requireVisible && secondary.requireNotMinimized
+      ? '窗口可见 · 未最小化'
+      : '窗口可见性未校验',
+    secondary.requireProcessResponsive ? '进程未挂起' : '进程挂起未校验',
+    secondary.titleExcludes.length > 0
+      ? `标题不含「${secondary.titleExcludes.join('、')}」字样`
+      : '标题未设置排除词',
+  ];
 }
 
 const logicOptions: { value: 'AND' | 'OR'; hint: string }[] = [
@@ -630,10 +825,7 @@ function LogicPicker({
     <Popover.Root
       open={open}
       onOpenChange={(details) => setOpen(details.open)}
-      positioning={{
-        placement: 'bottom-start',
-        offset: { mainAxis: 6, crossAxis: 0 },
-      }}
+      positioning={{ placement: 'bottom-start' }}
     >
       <Popover.Trigger asChild>
         <chakra.button
@@ -650,7 +842,6 @@ function LogicPicker({
           borderRadius="1px"
           cursor="pointer"
           flexShrink={0}
-          _focusVisible={{ outline: '1px solid', outlineColor: 'gold' }}
         >
           <Text fontSize="8.5px" lineHeight="11px" color="gold">
             {logic}
@@ -667,7 +858,6 @@ function LogicPicker({
             borderWidth="1px"
             borderColor="goldDim"
             borderRadius="0"
-            boxShadow="0 12px 32px rgba(0, 0, 0, 0.45)"
             zIndex="1600"
           >
             <Box role="listbox" aria-label="逻辑关系">
@@ -688,34 +878,17 @@ function LogicPicker({
                     bg={selected ? 'goldWash' : 'transparent'}
                     cursor="pointer"
                     textAlign="left"
-                    _hover={{ bg: selected ? 'goldWash' : 'ink' }}
                     onClick={() => {
                       onChange(option.value);
                       setOpen(false);
                     }}
                   >
-                    <Box
-                      flex="1"
-                      minW="0"
-                      display="flex"
-                      flexDirection="column"
-                      gap="2px"
+                    <Text
+                      fontSize="10.5px"
+                      color={selected ? 'gold' : 'textMain'}
                     >
-                      <Text
-                        fontSize="10.5px"
-                        lineHeight="15px"
-                        color={selected ? 'gold' : 'textMain'}
-                      >
-                        {option.value}
-                      </Text>
-                      <Text
-                        fontSize="8.5px"
-                        lineHeight="12px"
-                        color="textFaint"
-                      >
-                        {option.hint}
-                      </Text>
-                    </Box>
+                      {option.value}
+                    </Text>
                     {selected ? (
                       <Check size={11} color="var(--chakra-colors-gold)" />
                     ) : null}
@@ -723,17 +896,6 @@ function LogicPicker({
                 );
               })}
             </Box>
-            <Flex
-              height="26px"
-              px="12px"
-              align="center"
-              borderTopWidth="1px"
-              borderColor="lineSoft"
-            >
-              <Text fontSize="8.5px" color="textFaint">
-                切换后表达式实时重算
-              </Text>
-            </Flex>
           </Popover.Content>
         </Popover.Positioner>
       </Portal>
@@ -748,18 +910,33 @@ function RulesSection({
   onBack: () => void;
   onNavigate: (section: PlanSection) => void;
 }) {
+  const { plan, run } = usePlanWorkspace();
   const { pushToast } = useToast();
   const [tab] = useState<'binding'>('binding');
-  const [groups, setGroups] = useState(matchGroups);
+  const [groups, setGroups] = useState(plan.windowBinding.matchRules.groups);
+  useEffect(() => {
+    setGroups(plan.windowBinding.matchRules.groups);
+  }, [plan.windowBinding.matchRules.groups]);
+  const secondaryChecks = secondaryCheckLabels(
+    plan.windowBinding.matchRules.secondaryCheck,
+  );
+  const conditionCount = groups.reduce(
+    (total, group) => total + group.conditions.length,
+    0,
+  );
+  const logicFor = (group: { logic?: 'and' | 'or' }) =>
+    group.logic === 'or' ? 'OR' : 'AND';
   const expression = groups
     .map(
       (group) =>
         `( ${group.conditions
           .map(
             (condition) =>
-              `${condition.field} ${condition.operator} "${condition.value}"`,
+              `${matchFieldLabels[condition.field] ?? condition.field} ${
+                matchOperatorLabels[condition.operator] ?? condition.operator
+              } "${condition.value}"`,
           )
-          .join(` ${group.logic} `)} )`,
+          .join(` ${logicFor(group)} `)} )`,
     )
     .join(' OR ');
   return (
@@ -780,7 +957,7 @@ function RulesSection({
           >
             ‹ 返回窗口绑定
           </Text>
-          <Eyebrow mt="9px">方案 / 主号日常 / 窗口绑定 / 匹配规则</Eyebrow>
+          <Eyebrow mt="9px">方案 / {plan.name} / 窗口绑定 / 匹配规则</Eyebrow>
           <Flex align="flex-end" gap="12px" mt="9px">
             <Text
               as="h1"
@@ -793,23 +970,46 @@ function RulesSection({
               匹配规则
             </Text>
             <Text fontSize="10px" color="textFaint" pb="6px">
-              第 01 号窗口
+              {groups.length} 组 · {conditionCount} 条条件
             </Text>
           </Flex>
           <Text fontSize="12px" color="textSub" mt="9px">
-            方案 01 · 命中即自动接管 · 规则变化实时重算
+            方案 {plan.id} · 命中即自动接管 · 规则变化实时重算
           </Text>
         </Box>
         <Flex gap="9px" align="center" pb="3px">
-          <PlanSwitch />
+          <PlanSwitch
+            checked={plan.enabled}
+            onChange={(next) => {
+              void run(
+                () => planApi.updatePlanMeta(plan.id, plan.name, next),
+                '方案已更新',
+              );
+            }}
+          />
           <Box width="1px" height="22px" bg="line" />
-          <KButton size="lg" onClick={() => pushToast('测试匹配 · 命中 3 / 9')}>
+          <KButton
+            size="lg"
+            onClick={() => pushToast('窗口扫描接口尚未接入，无法测试匹配')}
+          >
             测试匹配
           </KButton>
           <KButton
             size="lg"
             variant="primary"
-            onClick={() => pushToast('匹配规则已保存并应用')}
+            onClick={() => {
+              void run(
+                () =>
+                  planApi.saveWindowBinding(plan.id, {
+                    ...plan.windowBinding,
+                    matchRules: {
+                      ...plan.windowBinding.matchRules,
+                      groups,
+                    },
+                  }),
+                '匹配规则已保存',
+              );
+            }}
           >
             保存并应用
           </KButton>
@@ -823,7 +1023,7 @@ function RulesSection({
           else onNavigate(nextSection);
         }}
         includeTemplates={false}
-        hint="9 个实例 · 改动即时生效"
+        hint={`${groups.length} 组规则 · 改动即时生效`}
       />
 
       <Flex direction="column" gap="14px" height="622px" flexShrink={0}>
@@ -839,17 +1039,38 @@ function RulesSection({
             规则组
           </Text>
           <Text fontSize="12px" color="textMain">
-            2 组 · 5 条条件
+            {groups.length} 组 · {conditionCount} 条条件
           </Text>
           <Box width="1px" height="16px" bg="line" />
           <Text fontSize="10.5px" color="textFaint">
-            线内全部满足（AND），路线间任一满足（OR）
+            组内逻辑可切换（AND/OR），组间任一满足（OR）
           </Text>
           <Box flex="1" />
-          <Text fontSize="11px" color="jade">
-            本次命中 3 / 9
+          <Text fontSize="11px" color="textFaint">
+            命中统计将在运行时生成
           </Text>
-          <KButton size="sm">添加规则组</KButton>
+          <KButton
+            size="sm"
+            onClick={() =>
+              setGroups((current) => [
+                ...current,
+                {
+                  id: `group-${Date.now().toString(36)}`,
+                  name: '新规则组',
+                  logic: 'and' as const,
+                  conditions: [
+                    {
+                      field: 'windowTitle' as const,
+                      operator: 'contains' as const,
+                      value: '',
+                    },
+                  ],
+                },
+              ])
+            }
+          >
+            添加规则组
+          </KButton>
         </Panel>
 
         <Flex gap="14px" height="563px" flexShrink={0}>
@@ -865,23 +1086,34 @@ function RulesSection({
                   </Text>
                   <LogicPicker
                     groupName={group.name}
-                    logic={group.logic}
+                    logic={logicFor(group)}
                     onChange={(logic) =>
                       setGroups((current) =>
                         current.map((item) =>
-                          item.id === group.id ? { ...item, logic } : item,
+                          item.id === group.id
+                            ? {
+                                ...item,
+                                logic: logic.toLowerCase() as 'and' | 'or',
+                              }
+                            : item,
                         ),
                       )
                     }
                   />
                   <Text fontSize="10px" color="textFaint">
-                    {group.description}
+                    {group.conditions.length} 条条件
                   </Text>
                   <Box flex="1" />
-                  <MonoText fontSize="9.5px" color="jade">
-                    {group.hits}
-                  </MonoText>
-                  <Text fontSize="10px" color="textFaint" cursor="pointer">
+                  <Text
+                    fontSize="10px"
+                    color="textFaint"
+                    cursor="pointer"
+                    onClick={() =>
+                      setGroups((current) =>
+                        current.filter((item) => item.id !== group.id),
+                      )
+                    }
+                  >
                     删除
                   </Text>
                 </Flex>
@@ -907,7 +1139,7 @@ function RulesSection({
                       gap="6px"
                     >
                       <Text fontSize="10.5px" color="textSub" flex="1" truncate>
-                        {condition.field}
+                        {matchFieldLabels[condition.field] ?? condition.field}
                       </Text>
                       <Text fontSize="8px" color="textFaint">
                         ▾
@@ -922,7 +1154,8 @@ function RulesSection({
                       gap="6px"
                     >
                       <Text fontSize="10.5px" color="textSub" flex="1" truncate>
-                        {condition.operator}
+                        {matchOperatorLabels[condition.operator] ??
+                          condition.operator}
                       </Text>
                       <Text fontSize="8px" color="textFaint">
                         ▾
@@ -939,15 +1172,26 @@ function RulesSection({
                         {condition.value}
                       </MonoText>
                     </Flex>
-                    <MonoText
-                      width="36px"
-                      fontSize="9px"
-                      color="textFaint"
-                      textAlign="right"
-                    >
-                      {condition.hits}
-                    </MonoText>
-                    <Trash2 size={11} color="var(--chakra-colors-text-faint)" />
+                    <Trash2
+                      size={11}
+                      color="var(--chakra-colors-text-faint)"
+                      cursor="pointer"
+                      onClick={() =>
+                        setGroups((current) =>
+                          current.map((item) =>
+                            item.id === group.id
+                              ? {
+                                  ...item,
+                                  conditions: item.conditions.filter(
+                                    (_, conditionIndex) =>
+                                      conditionIndex !== index,
+                                  ),
+                                }
+                              : item,
+                          ),
+                        )
+                      }
+                    />
                   </Flex>
                 ))}
                 <chakra.button
@@ -962,6 +1206,25 @@ function RulesSection({
                   borderTopWidth="1px"
                   borderColor="lineSoft"
                   width="full"
+                  onClick={() =>
+                    setGroups((current) =>
+                      current.map((item) =>
+                        item.id === group.id
+                          ? {
+                              ...item,
+                              conditions: [
+                                ...item.conditions,
+                                {
+                                  field: 'windowTitle' as const,
+                                  operator: 'contains' as const,
+                                  value: '',
+                                },
+                              ],
+                            }
+                          : item,
+                      ),
+                    )
+                  }
                 >
                   <Plus size={11} />
                   <Text fontSize="10.5px">添加条件</Text>
@@ -975,7 +1238,7 @@ function RulesSection({
                   表达式预览
                 </Text>
                 <Text fontSize="8.5px" color="textFaint">
-                  方案 01 · 命中即自动接管 · 规则变化实时重算
+                  方案 {plan.id} · 命中即自动接管 · 规则变化实时重算
                 </Text>
                 <Box flex="1" />
                 <Text fontSize="8.5px" color="textFaint">
@@ -1036,34 +1299,20 @@ function RulesSection({
                 </Text>
               </Flex>
               <Flex direction="column" gap="9px" px="14px" py="11px">
-                {hitDistribution.map((row) => (
-                  <Box key={row.name}>
-                    <Flex justify="space-between" align="center">
-                      <Text fontSize="10px" color="textFaint">
-                        {row.name}
-                      </Text>
-                      <MonoText fontSize="9px" color="textSub">
-                        {row.value}
-                      </MonoText>
-                    </Flex>
-                    <Box mt="5px">
-                      <ProgressBar
-                        value={Number(row.value.split(' / ')[0])}
-                        max={Number(row.value.split(' / ')[1])}
-                      />
-                    </Box>
-                  </Box>
-                ))}
+                <Text fontSize="10px" color="textFaint" lineHeight="1.7">
+                  窗口扫描接口尚未接入；规则命中将在运行时统计。
+                </Text>
               </Flex>
             </Panel>
 
             <Panel height="72px" flexShrink={0} px="14px" py="11px">
               <Text fontSize="9.5px" color="textFaint" lineHeight="1.7">
-                规则写入 profile
+                规则写入 SQLite
                 持久保存；进程名或标题变化后自动重新匹配，无需重新绑定。
               </Text>
               <Text fontSize="8.5px" color="textFaint" mt="7px">
-                扫描 8 窗口 · 18 ms · 命中即接管
+                扫描周期 {plan.windowBinding.scanIntervalSeconds} 秒 ·
+                命中即接管
               </Text>
             </Panel>
           </Flex>
@@ -1078,8 +1327,25 @@ function RoutesSection({
 }: {
   onSectionChange: (section: PlanSection) => void;
 }) {
-  const { pushToast } = useToast();
-  const { data: routeRows } = useQuery(routeRowsQuery);
+  const { plan, run, toastError } = usePlanWorkspace();
+  const routes = plan.routePlan.routes;
+  const routeRows: RouteRow[] = routes.map((route, index) => ({
+    id: String(index + 1).padStart(2, '0'),
+    name: route.name,
+    enabled: route.enabled,
+    time: formatTimeWindow(route.timeWindow),
+    stages: route.stages.map((stage, stageIndex) => ({
+      id: String(stageIndex + 1).padStart(2, '0'),
+      kind: stageKindLabels[stage.kind],
+      name: stage.name,
+      steps: stage.steps.length,
+      map: stage.mapName,
+    })),
+  }));
+  const stageCount = routes.reduce(
+    (total, route) => total + route.stages.length,
+    0,
+  );
   const [collapsedRoutes, setCollapsedRoutes] = useState<Set<string>>(
     () => new Set(),
   );
@@ -1091,22 +1357,24 @@ function RoutesSection({
       return next;
     });
   };
-  const [routeMode, setRouteMode] = useState<'顺序' | '随机' | 'AI 自动'>(
-    '顺序',
-  );
+  const routeMode = rotationModeLabel(plan.routePlan.rotation.mode);
   const [routeDialog, setRouteDialog] = useState<{
     mode: 'new' | 'edit';
     route?: RouteRow;
+    routeIndex?: number;
   } | null>(null);
   const [stageDialog, setStageDialog] = useState<{
     mode: 'new' | 'edit';
     route: RouteRow;
+    routeIndex: number;
+    stage?: Stage;
+    stageIndex?: number;
   } | null>(null);
   return (
     <>
       <Flex minH="92px" justify="space-between" align="flex-end" flexShrink={0}>
         <Box>
-          <Eyebrow>方案 / 主号日常 / 进图路线 · ROUTES × STAGES</Eyebrow>
+          <Eyebrow>方案 / {plan.name} / 进图路线 · ROUTES × STAGES</Eyebrow>
           <Flex align="flex-end" gap="12px" mt="9px">
             <Text
               as="h1"
@@ -1119,21 +1387,30 @@ function RoutesSection({
               进图路线
             </Text>
             <Text fontSize="10px" color="textFaint" pb="6px">
-              4 条路线 · 10 个环节
+              {routes.length} 条路线 · {stageCount} 个环节
             </Text>
           </Flex>
           <Text fontSize="12px" color="textSub" mt="9px">
-            白天刷图 → 回城补给 → 打宝专线 · 夜间挂机（关闭） · 路线间顺序轮转 ·
-            线内环节固定顺序
+            {routes.length > 0
+              ? `${routes.map((route) => `${route.name}${route.enabled ? '' : '（关闭）'}`).join(' → ')} · 路线间${routeMode}轮转 · 线内环节固定顺序`
+              : '还没有路线 · 添加后按顺序轮转 · 线内环节固定顺序'}
           </Text>
         </Box>
         <Flex gap="9px" align="center" pb="3px">
-          <PlanSwitch />
+          <PlanSwitch
+            checked={plan.enabled}
+            onChange={(next) => {
+              void run(
+                () => planApi.updatePlanMeta(plan.id, plan.name, next),
+                '方案已更新',
+              );
+            }}
+          />
           <Box width="1px" height="22px" bg="line" />
           <Flex align="center" gap="7px">
             <Dot tone="jade" />
             <Text fontSize="9px" color="textFaint" whiteSpace="nowrap">
-              已自动保存 · 21:04:33
+              已自动保存 · {formatClock(plan.updatedAt)}
             </Text>
           </Flex>
           <KButton
@@ -1150,7 +1427,7 @@ function RoutesSection({
         active="routes"
         onChange={onSectionChange}
         includeTemplates={false}
-        hint="3 个实例 · 改动即时生效"
+        hint={`${routes.length} 条路线 · 改动即时生效`}
       />
 
       <Flex direction="column" gap="20px" height="646px" flexShrink={0}>
@@ -1173,7 +1450,16 @@ function RoutesSection({
                 fontSize="10px"
                 borderRadius="2px"
                 cursor="pointer"
-                onClick={() => setRouteMode(mode)}
+                onClick={() => {
+                  void run(
+                    () =>
+                      planApi.saveRotation(plan.id, {
+                        ...plan.routePlan.rotation,
+                        mode: rotationModeFromLabel(mode),
+                      }),
+                    '轮转策略已保存',
+                  );
+                }}
               >
                 {mode}
               </chakra.button>
@@ -1283,207 +1569,299 @@ function RoutesSection({
           </Flex>
 
           <Box flex="1" minH="0" overflowY="auto">
-            {routeRows.map((route) => {
-              const collapsed = collapsedRoutes.has(route.id);
-              return (
-                <Box key={route.id}>
-                  <Flex
-                    align="center"
-                    gap="12px"
-                    height="34px"
-                    px="18px"
-                    bg={route.enabled ? 'panelHi' : 'panel'}
-                    borderBottomWidth="1px"
-                    borderColor="lineSoft"
-                    cursor="pointer"
-                    onClick={() => toggleRoute(route.id)}
+            {routes.length === 0 ? (
+              <Flex
+                direction="column"
+                align="center"
+                justify="center"
+                flex="1"
+                gap="14px"
+                px="40px"
+                minH="420px"
+              >
+                <GoldRule height="18px" />
+                <Text fontSize="19px" fontFamily="heading" color="textMain">
+                  还没有创建进图路线
+                </Text>
+                <Text
+                  maxW="600px"
+                  textAlign="center"
+                  fontSize="11px"
+                  color="textSub"
+                  lineHeight="1.8"
+                >
+                  一条路线由若干环节按顺序组成。方案启动后先按顺序轮转路线，再在路线内按列表顺序执行环节——路线内的顺序不需要也不能调整。
+                </Text>
+                <Flex gap="10px" mt="4px">
+                  <KButton
+                    size="lg"
+                    variant="primary"
+                    onClick={() => setRouteDialog({ mode: 'new' })}
                   >
-                    <chakra.button
-                      type="button"
-                      aria-label={`${collapsed ? '展开' : '收起'}「${route.name}」环节`}
-                      aria-expanded={!collapsed}
-                      display="flex"
-                      alignItems="center"
-                      justifyContent="center"
-                      width="14px"
-                      height="14px"
-                      flexShrink={0}
-                      color={route.enabled ? 'gold' : 'textFaint'}
+                    新建路线
+                  </KButton>
+                  <KButton
+                    size="lg"
+                    onClick={() => toastError('从其他方案复制路线接口尚未接入')}
+                  >
+                    从其他方案复制路线
+                  </KButton>
+                </Flex>
+                <Text fontSize="9.5px" color="textFaint">
+                  轮转模式与路线轨道在添加路线后可设置；启动方案时按添加顺序执行。
+                </Text>
+              </Flex>
+            ) : (
+              routeRows.map((route, routeIndex) => {
+                const collapsed = collapsedRoutes.has(route.id);
+                return (
+                  <Box key={route.id}>
+                    <Flex
+                      align="center"
+                      gap="12px"
+                      height="34px"
+                      px="18px"
+                      bg={route.enabled ? 'panelHi' : 'panel'}
+                      borderBottomWidth="1px"
+                      borderColor="lineSoft"
                       cursor="pointer"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        toggleRoute(route.id);
-                      }}
+                      onClick={() => toggleRoute(route.id)}
                     >
-                      {collapsed ? (
-                        <ChevronRight size={14} />
-                      ) : (
-                        <ChevronDown size={14} />
-                      )}
-                    </chakra.button>
-                    <Text
-                      width="56px"
-                      flexShrink={0}
-                      fontSize="10px"
-                      color={route.enabled ? 'gold' : 'textFaint'}
-                    >
-                      路线 {route.id}
-                    </Text>
-                    <Box width="110px" flexShrink={0} />
-                    <Text
-                      fontSize="12.5px"
-                      color={route.enabled ? 'textMain' : 'textSub'}
-                      whiteSpace="nowrap"
-                    >
-                      {route.name}
-                    </Text>
-                    <Flex
-                      align="center"
-                      gap="5px"
-                      height="17px"
-                      px="7px"
-                      borderWidth="1px"
-                      borderColor="line"
-                      borderRadius="2px"
-                      flexShrink={0}
-                    >
-                      <Clock3 size={9} color="var(--chakra-colors-text-sub)" />
+                      <chakra.button
+                        type="button"
+                        aria-label={`${collapsed ? '展开' : '收起'}「${route.name}」环节`}
+                        aria-expanded={!collapsed}
+                        display="flex"
+                        alignItems="center"
+                        justifyContent="center"
+                        width="14px"
+                        height="14px"
+                        flexShrink={0}
+                        color={route.enabled ? 'gold' : 'textFaint'}
+                        cursor="pointer"
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          toggleRoute(route.id);
+                        }}
+                      >
+                        {collapsed ? (
+                          <ChevronRight size={14} />
+                        ) : (
+                          <ChevronDown size={14} />
+                        )}
+                      </chakra.button>
                       <Text
-                        fontSize="9.5px"
-                        color={route.enabled ? 'textSub' : 'textFaint'}
-                        fontFamily="mono"
+                        width="56px"
+                        flexShrink={0}
+                        fontSize="10px"
+                        color={route.enabled ? 'gold' : 'textFaint'}
+                      >
+                        路线 {route.id}
+                      </Text>
+                      <Box width="110px" flexShrink={0} />
+                      <Text
+                        fontSize="12.5px"
+                        color={route.enabled ? 'textMain' : 'textSub'}
                         whiteSpace="nowrap"
                       >
-                        {route.time}
+                        {route.name}
                       </Text>
-                    </Flex>
-                    <Box flex="1" />
-                    <Text
-                      width="90px"
-                      flexShrink={0}
-                      fontSize="10px"
-                      color={route.enabled ? 'textSub' : 'textFaint'}
-                    >
-                      {route.stages.length} 个环节
-                    </Text>
-                    <Flex
-                      width="64px"
-                      flexShrink={0}
-                      gap="8px"
-                      justify="flex-end"
-                      onClick={(event) => event.stopPropagation()}
-                    >
-                      <Plus
-                        size={11}
-                        color="var(--chakra-colors-gold)"
-                        cursor="pointer"
-                        onClick={() => setStageDialog({ mode: 'new', route })}
-                      />
-                      <Edit3
-                        size={11}
-                        color="var(--chakra-colors-text-sub)"
-                        cursor="pointer"
-                        onClick={() => setRouteDialog({ mode: 'edit', route })}
-                      />
-                      <Trash2
-                        size={11}
-                        color="var(--chakra-colors-text-faint)"
-                        cursor="pointer"
-                      />
-                    </Flex>
-                    <Flex
-                      width="54px"
-                      flexShrink={0}
-                      align="center"
-                      gap="6px"
-                      justify="flex-end"
-                      onClick={(event) => event.stopPropagation()}
-                    >
-                      <Text
-                        fontSize="9.5px"
-                        color={route.enabled ? 'textSub' : 'textFaint'}
-                        whiteSpace="nowrap"
+                      <Flex
+                        align="center"
+                        gap="5px"
+                        height="17px"
+                        px="7px"
+                        borderWidth="1px"
+                        borderColor="line"
+                        borderRadius="2px"
+                        flexShrink={0}
                       >
-                        {route.enabled ? '启用' : '关闭'}
-                      </Text>
-                      <Switch
-                        checked={route.enabled}
-                        onChange={() => undefined}
-                        label={`${route.name}启用`}
-                      />
-                    </Flex>
-                  </Flex>
-                  {collapsed
-                    ? null
-                    : route.stages.map((stage) => (
-                        <Flex
-                          key={`${route.id}-${stage.id}`}
-                          align="center"
-                          gap="12px"
-                          height="33px"
-                          pl="44px"
-                          pr="18px"
-                          borderBottomWidth="1px"
-                          borderColor="lineSoft"
+                        <Clock3
+                          size={9}
+                          color="var(--chakra-colors-text-sub)"
+                        />
+                        <Text
+                          fontSize="9.5px"
+                          color={route.enabled ? 'textSub' : 'textFaint'}
+                          fontFamily="mono"
+                          whiteSpace="nowrap"
                         >
-                          <MonoText
-                            width="56px"
-                            flexShrink={0}
-                            fontSize="10.5px"
-                            color={route.enabled ? 'gold' : 'textFaint'}
+                          {route.time}
+                        </Text>
+                      </Flex>
+                      <Box flex="1" />
+                      <Text
+                        width="90px"
+                        flexShrink={0}
+                        fontSize="10px"
+                        color={route.enabled ? 'textSub' : 'textFaint'}
+                      >
+                        {route.stages.length} 个环节
+                      </Text>
+                      <Flex
+                        width="64px"
+                        flexShrink={0}
+                        gap="8px"
+                        justify="flex-end"
+                        onClick={(event) => event.stopPropagation()}
+                      >
+                        <Plus
+                          size={11}
+                          color="var(--chakra-colors-gold)"
+                          cursor="pointer"
+                          onClick={() =>
+                            setStageDialog({ mode: 'new', route, routeIndex })
+                          }
+                        />
+                        <Edit3
+                          size={11}
+                          color="var(--chakra-colors-text-sub)"
+                          cursor="pointer"
+                          onClick={() =>
+                            setRouteDialog({ mode: 'edit', route, routeIndex })
+                          }
+                        />
+                        <Trash2
+                          size={11}
+                          color="var(--chakra-colors-text-faint)"
+                          cursor="pointer"
+                          onClick={() => {
+                            void run(
+                              () =>
+                                planApi.deleteRoute(
+                                  plan.id,
+                                  routes[routeIndex].id,
+                                ),
+                              '路线已删除',
+                            );
+                          }}
+                        />
+                      </Flex>
+                      <Flex
+                        width="54px"
+                        flexShrink={0}
+                        align="center"
+                        gap="6px"
+                        justify="flex-end"
+                        onClick={(event) => event.stopPropagation()}
+                      >
+                        <Text
+                          fontSize="9.5px"
+                          color={route.enabled ? 'textSub' : 'textFaint'}
+                          whiteSpace="nowrap"
+                        >
+                          {route.enabled ? '启用' : '关闭'}
+                        </Text>
+                        <Switch
+                          checked={route.enabled}
+                          onChange={(next) => {
+                            void run(
+                              () =>
+                                planApi.saveRoute(plan.id, {
+                                  ...routes[routeIndex],
+                                  enabled: next,
+                                }),
+                              '路线已保存',
+                            );
+                          }}
+                          label={`${route.name}启用`}
+                        />
+                      </Flex>
+                    </Flex>
+                    {collapsed
+                      ? null
+                      : route.stages.map((stage, stageIndex) => (
+                          <Flex
+                            key={`${route.id}-${stage.id}`}
+                            align="center"
+                            gap="12px"
+                            height="33px"
+                            pl="44px"
+                            pr="18px"
+                            borderBottomWidth="1px"
+                            borderColor="lineSoft"
                           >
-                            {stage.id}
-                          </MonoText>
-                          <MonoText
-                            width="110px"
-                            flexShrink={0}
-                            fontSize="10.5px"
-                            color={route.enabled ? 'textSub' : 'textFaint'}
-                          >
-                            {stage.kind}
-                          </MonoText>
-                          <Text
-                            width="240px"
-                            flexShrink={0}
-                            fontSize="12px"
-                            color={route.enabled ? 'textMain' : 'textFaint'}
-                          >
-                            {stage.name}
-                          </Text>
-                          <Text
-                            width="64px"
-                            flexShrink={0}
-                            fontSize="10.5px"
-                            color={route.enabled ? 'textSub' : 'textFaint'}
-                          >
-                            {stage.steps} 步
-                          </Text>
-                          <Text
-                            width="200px"
-                            flexShrink={0}
-                            fontSize="10.5px"
-                            color={route.enabled ? 'textSub' : 'textFaint'}
-                          >
-                            {stage.map}
-                          </Text>
-                          <Box flex="1" />
-                          <Flex width="64px" gap="8px" justify="flex-end">
-                            <Pencil
-                              size={11}
-                              color="var(--chakra-colors-text-sub)"
-                              cursor="pointer"
-                            />
-                            <Trash2
-                              size={11}
-                              color="var(--chakra-colors-text-faint)"
-                              cursor="pointer"
-                            />
+                            <MonoText
+                              width="56px"
+                              flexShrink={0}
+                              fontSize="10.5px"
+                              color={route.enabled ? 'gold' : 'textFaint'}
+                            >
+                              {stage.id}
+                            </MonoText>
+                            <MonoText
+                              width="110px"
+                              flexShrink={0}
+                              fontSize="10.5px"
+                              color={route.enabled ? 'textSub' : 'textFaint'}
+                            >
+                              {stage.kind}
+                            </MonoText>
+                            <Text
+                              width="240px"
+                              flexShrink={0}
+                              fontSize="12px"
+                              color={route.enabled ? 'textMain' : 'textFaint'}
+                            >
+                              {stage.name}
+                            </Text>
+                            <Text
+                              width="64px"
+                              flexShrink={0}
+                              fontSize="10.5px"
+                              color={route.enabled ? 'textSub' : 'textFaint'}
+                            >
+                              {stage.steps} 步
+                            </Text>
+                            <Text
+                              width="200px"
+                              flexShrink={0}
+                              fontSize="10.5px"
+                              color={route.enabled ? 'textSub' : 'textFaint'}
+                            >
+                              {stage.map}
+                            </Text>
+                            <Box flex="1" />
+                            <Flex width="64px" gap="8px" justify="flex-end">
+                              <Pencil
+                                size={11}
+                                color="var(--chakra-colors-text-sub)"
+                                cursor="pointer"
+                                onClick={() =>
+                                  setStageDialog({
+                                    mode: 'edit',
+                                    route,
+                                    routeIndex,
+                                    stage:
+                                      routes[routeIndex].stages[stageIndex],
+                                    stageIndex,
+                                  })
+                                }
+                              />
+                              <Trash2
+                                size={11}
+                                color="var(--chakra-colors-text-faint)"
+                                cursor="pointer"
+                                onClick={() => {
+                                  void run(
+                                    () =>
+                                      planApi.deleteStage(
+                                        plan.id,
+                                        routes[routeIndex].id,
+                                        routes[routeIndex].stages[stageIndex]
+                                          .id,
+                                      ),
+                                    '环节已删除',
+                                  );
+                                }}
+                              />
+                            </Flex>
                           </Flex>
-                        </Flex>
-                      ))}
-                </Box>
-              );
-            })}
+                        ))}
+                  </Box>
+                );
+              })
+            )}
             <chakra.button
               type="button"
               display="flex"
@@ -1519,16 +1897,67 @@ function RoutesSection({
           mode={routeDialog.mode}
           route={routeDialog.route}
           onClose={() => setRouteDialog(null)}
-          onConfirm={() => {
-            pushToast(routeDialog.mode === 'new' ? '路线已创建' : '路线已保存');
+          onConfirm={({ name, enabled, start, end }) => {
+            const hasWindow = Boolean(start.trim() || end.trim());
+            const timeWindow = parseTimeWindow(start, end);
+            if (hasWindow && !timeWindow) {
+              toastError('时段格式无效，请使用 HH:MM');
+              return;
+            }
+            const existing =
+              routeDialog.routeIndex !== undefined
+                ? routes[routeDialog.routeIndex]
+                : undefined;
+            const nextRoute: Route = existing
+              ? { ...existing, name, enabled, timeWindow }
+              : {
+                  id: `route-${Date.now().toString(36)}`,
+                  name,
+                  enabled,
+                  timeWindow,
+                  stages: [],
+                };
+            void run(
+              () => planApi.saveRoute(plan.id, nextRoute),
+              existing ? '路线已保存' : '路线已创建',
+            ).then((saved) => {
+              if (saved) setRouteDialog(null);
+            });
           }}
         />
       ) : null}
       {stageDialog ? (
         <StageDialog
           mode={stageDialog.mode}
+          stage={stageDialog.stage}
           onClose={() => setStageDialog(null)}
-          onConfirm={() => pushToast('环节已保存')}
+          onConfirm={({ name, kind, map, steps }) => {
+            const route = routes[stageDialog.routeIndex];
+            if (!route) return;
+            const existing = stageDialog.stage;
+            const nextStage: Stage = existing
+              ? {
+                  ...existing,
+                  name,
+                  kind,
+                  mapName: map,
+                  steps,
+                }
+              : {
+                  id: `stage-${Date.now().toString(36)}`,
+                  name,
+                  kind,
+                  mapName: map,
+                  templateId: null,
+                  steps,
+                };
+            void run(
+              () => planApi.saveStage(plan.id, route.id, nextStage),
+              existing ? '环节已保存' : '环节已创建',
+            ).then((saved) => {
+              if (saved) setStageDialog(null);
+            });
+          }}
         />
       ) : null}
     </>
@@ -1734,9 +2163,17 @@ function PurchaseSection({
 }: {
   onSectionChange: (section: PlanSection) => void;
 }) {
-  const { pushToast } = useToast();
-  const { data: purchaseData } = useQuery(purchaseRowsQuery);
-  const [rows, setRows] = useState<PurchaseRow[]>(purchaseData);
+  const { plan, run } = usePlanWorkspace();
+  const purchase = plan.purchaseItems;
+  const rows: PurchaseRow[] = purchase.items.map((item, index) => ({
+    id: String(index + 1).padStart(2, '0'),
+    name: item.name,
+    rule: item.rule === 'systemLinked' ? '系统联动' : '手动',
+    trigger: item.triggerBelow,
+    target: item.target,
+    stock: 0,
+    enabled: item.enabled,
+  }));
   const focusAdd = () => {
     document
       .getElementById('add-item-panel')
@@ -1748,23 +2185,30 @@ function PurchaseSection({
     target: number;
     rule: '系统联动' | '手动';
   }) => {
-    const next: PurchaseRow = {
-      id: String(rows.length + 1).padStart(2, '0'),
-      name: value.name || '未命名物品',
-      rule: value.rule,
-      trigger: value.trigger,
-      target: value.target,
-      stock: 0,
-      enabled: true,
-    };
-    setRows((items) => [...items, next]);
-    pushToast('物品已加入清单');
+    void run(
+      () =>
+        planApi.savePurchaseItems(plan.id, {
+          ...purchase,
+          items: [
+            ...purchase.items,
+            {
+              id: `item-${Date.now().toString(36)}`,
+              name: value.name || '未命名物品',
+              rule: value.rule === '手动' ? 'manual' : 'systemLinked',
+              triggerBelow: value.trigger,
+              target: value.target,
+              enabled: true,
+            },
+          ],
+        }),
+      '物品已加入清单',
+    );
   };
   return (
     <>
       <Flex minH="92px" justify="space-between" align="flex-end" flexShrink={0}>
         <Box>
-          <Eyebrow>方案 / 主号日常 / 购买物品 · PLAN</Eyebrow>
+          <Eyebrow>方案 / {plan.name} / 购买物品 · PLAN</Eyebrow>
           <Flex align="flex-end" gap="12px" mt="9px">
             <Text
               as="h1"
@@ -1777,15 +2221,23 @@ function PurchaseSection({
               购买物品
             </Text>
             <Text fontSize="10px" color="textFaint" pb="6px">
-              第 01 号窗口
+              方案级
             </Text>
           </Flex>
           <Text fontSize="12px" color="textSub" mt="9px">
-            方案 01 · 3 个实例共用补货规则
+            {plan.name} · {purchase.items.length} 项补货规则
           </Text>
         </Box>
         <Flex gap="9px" align="center" pb="3px">
-          <PlanSwitch />
+          <PlanSwitch
+            checked={plan.enabled}
+            onChange={(next) => {
+              void run(
+                () => planApi.updatePlanMeta(plan.id, plan.name, next),
+                '方案已更新',
+              );
+            }}
+          />
           <Box width="1px" height="22px" bg="line" />
           <KButton size="lg">
             <ScanLine size={12} />
@@ -1801,7 +2253,7 @@ function PurchaseSection({
         active="purchase"
         onChange={onSectionChange}
         includeTemplates={false}
-        hint="3 个实例 · 改动即时生效"
+        hint={`${purchase.items.length} 项 · 改动即时生效`}
       />
 
       <Flex direction="column" gap="16px" height="646px" flexShrink={0}>
@@ -1816,9 +2268,9 @@ function PurchaseSection({
           flexShrink={0}
         >
           {[
-            ['自动购买', '开启', 'jade'],
-            ['刷新周期', '30 s', 'main'],
-            ['补货阈值', '库存 < 2', 'gold'],
+            ['自动购买', purchase.autoPurchase ? '开启' : '关闭', 'jade'],
+            ['刷新周期', `${purchase.refreshIntervalSeconds} s`, 'main'],
+            ['补货阈值', `库存 < ${purchase.restockThreshold}`, 'gold'],
           ].map(([label, value, color]) => (
             <Flex key={label} direction="column" gap="3px">
               <Text fontSize="9px" color="textFaint">
@@ -1955,7 +2407,7 @@ function PurchaseSection({
                     color="textFaint"
                     whiteSpace="nowrap"
                   >
-                    {item.stock} / {item.target}
+                    — / {item.target}
                   </MonoText>
                 </Flex>
                 <Text
@@ -2007,16 +2459,16 @@ function SettingsSection({
 }: {
   onSectionChange: (section: PlanSection) => void;
 }) {
-  const [autoReturn, setAutoReturn] = useState(true);
-  const [cleanRed, setCleanRed] = useState(true);
-  const [detailLog, setDetailLog] = useState(true);
-  const [resumeAfterReconnect, setResumeAfterReconnect] = useState(true);
-  const [notifyRefillFail, setNotifyRefillFail] = useState(true);
+  const { plan, run } = usePlanWorkspace();
+  const settings = plan.otherSettings;
+  const saveSettings = (next: typeof settings) => {
+    void run(() => planApi.saveOtherSettings(plan.id, next), '设置已保存');
+  };
   return (
     <>
       <Flex minH="92px" justify="space-between" align="flex-end" flexShrink={0}>
         <Box>
-          <Eyebrow>方案 / 主号日常 / 其他设置 · PLAN</Eyebrow>
+          <Eyebrow>方案 / {plan.name} / 其他设置 · PLAN</Eyebrow>
           <Flex align="flex-end" gap="12px" mt="9px">
             <Text
               as="h1"
@@ -2029,15 +2481,23 @@ function SettingsSection({
               其他设置
             </Text>
             <Text fontSize="10px" color="textFaint" pb="6px">
-              方案级 · 3 个实例共用
+              方案级
             </Text>
           </Flex>
           <Text fontSize="12px" color="textSub" mt="9px">
-            方案 01 · 3 个实例共用回城与周期参数
+            {plan.name} · 回城与周期参数
           </Text>
         </Box>
         <Flex align="center" pb="3px">
-          <PlanSwitch />
+          <PlanSwitch
+            checked={plan.enabled}
+            onChange={(next) => {
+              void run(
+                () => planApi.updatePlanMeta(plan.id, plan.name, next),
+                '方案已更新',
+              );
+            }}
+          />
         </Flex>
       </Flex>
 
@@ -2045,7 +2505,7 @@ function SettingsSection({
         active="settings"
         onChange={onSectionChange}
         includeTemplates={false}
-        hint="3 个实例 · 改动即时生效"
+        hint="改动即时生效"
       />
 
       <Flex direction="column" gap="16px" height="646px" flexShrink={0}>
@@ -2073,9 +2533,15 @@ function SettingsSection({
                   </Text>
                 </Flex>
                 {[
-                  ['回城物品', '回城石'],
-                  ['随机传送', '随机传送石'],
-                  ['红名清洗', '红名清洗卡'],
+                  ['回城物品', settings.returnAndItems.itemNames.returnStone],
+                  [
+                    '随机传送',
+                    settings.returnAndItems.itemNames.randomTeleportStone,
+                  ],
+                  [
+                    '红名清洗',
+                    settings.returnAndItems.itemNames.redNameCleaner,
+                  ],
                 ].map(([label, value]) => (
                   <Flex
                     key={label}
@@ -2121,8 +2587,14 @@ function SettingsSection({
                   </Text>
                 </Flex>
                 {[
-                  ['连续无怪', '60 秒'],
-                  ['停留上限', '10 分钟'],
+                  [
+                    '连续无怪',
+                    `${settings.returnAndItems.trigger.noMonsterSeconds} 秒`,
+                  ],
+                  [
+                    '停留上限',
+                    `${settings.returnAndItems.trigger.stayLimitMinutes} 分钟`,
+                  ],
                 ].map(([label, value]) => (
                   <Flex
                     key={label}
@@ -2159,8 +2631,21 @@ function SettingsSection({
                     </Text>
                   </Box>
                   <Switch
-                    checked={autoReturn}
-                    onChange={setAutoReturn}
+                    checked={
+                      settings.returnAndItems.trigger.autoReturnOnStageFailure
+                    }
+                    onChange={(next) =>
+                      saveSettings({
+                        ...settings,
+                        returnAndItems: {
+                          ...settings.returnAndItems,
+                          trigger: {
+                            ...settings.returnAndItems.trigger,
+                            autoReturnOnStageFailure: next,
+                          },
+                        },
+                      })
+                    }
                     label="环节失败后自动回城"
                   />
                 </Flex>
@@ -2176,28 +2661,31 @@ function SettingsSection({
                   <Text fontSize="8.5px" color="goldDim">
                     触发顺序
                   </Text>
-                  {['无怪 60 秒', '回城', '补给', '返回挂机 ≤10min'].map(
-                    (step, index) => (
-                      <Fragment key={step}>
-                        <Flex
-                          px="8px"
-                          height="20px"
-                          align="center"
-                          borderWidth="1px"
-                          borderColor="line"
-                        >
-                          <Text fontSize="9.5px" color="textSub">
-                            {step}
-                          </Text>
-                        </Flex>
-                        {index < 3 ? (
-                          <Text fontSize="10px" color="goldDim">
-                            →
-                          </Text>
-                        ) : null}
-                      </Fragment>
-                    ),
-                  )}
+                  {[
+                    `无怪 ${settings.returnAndItems.trigger.noMonsterSeconds} 秒`,
+                    '回城',
+                    '补给',
+                    `返回挂机 ≤${settings.returnAndItems.trigger.stayLimitMinutes}min`,
+                  ].map((step, index) => (
+                    <Fragment key={step}>
+                      <Flex
+                        px="8px"
+                        height="20px"
+                        align="center"
+                        borderWidth="1px"
+                        borderColor="line"
+                      >
+                        <Text fontSize="9.5px" color="textSub">
+                          {step}
+                        </Text>
+                      </Flex>
+                      {index < 3 ? (
+                        <Text fontSize="10px" color="goldDim">
+                          →
+                        </Text>
+                      ) : null}
+                    </Fragment>
+                  ))}
                 </Flex>
               </Flex>
             </Panel>
@@ -2222,8 +2710,13 @@ function SettingsSection({
                     </Text>
                   </Box>
                   <Switch
-                    checked={cleanRed}
-                    onChange={setCleanRed}
+                    checked={settings.redName.detectAndClean}
+                    onChange={(next) =>
+                      saveSettings({
+                        ...settings,
+                        redName: { ...settings.redName, detectAndClean: next },
+                      })
+                    }
                     label="检测红名并使用清洗卡"
                   />
                 </Flex>
@@ -2242,7 +2735,7 @@ function SettingsSection({
                     gap="4px"
                   >
                     <MonoText fontSize="11px" color="textMain">
-                      1
+                      {settings.redName.waitAfterUseSeconds}
                     </MonoText>
                     <Text fontSize="9px" color="textFaint">
                       秒
@@ -2268,8 +2761,8 @@ function SettingsSection({
               />
               <Flex direction="column" px="14px" py="4px">
                 {[
-                  ['连续运行', '90', '分钟'],
-                  ['休息', '10', '分钟'],
+                  ['连续运行', String(settings.runCycle.runMinutes), '分钟'],
+                  ['休息', String(settings.runCycle.restMinutes), '分钟'],
                 ].map(([label, value, unit]) => (
                   <Flex key={label} align="center" height="37px">
                     <Text width="120px" fontSize="10.5px" color="textFaint">
@@ -2300,11 +2793,11 @@ function SettingsSection({
                   </Text>
                   <Box flex="1" />
                   <Text fontSize="12px" fontFamily="mono" color="gold">
-                    8h 12m
+                    —
                   </Text>
                 </Flex>
                 <Box mt="6px">
-                  <ProgressBar value={68} />
+                  <ProgressBar value={0} />
                 </Box>
               </Flex>
             </Panel>
@@ -2320,9 +2813,21 @@ function SettingsSection({
               />
               <Flex direction="column" px="14px" py="4px">
                 {[
-                  ['NPC 接近范围', '6 – 8', '格'],
-                  ['回城等待', '30 – 60', '秒'],
-                  ['中转地图等待', '3 – 8', '秒'],
+                  [
+                    'NPC 接近范围',
+                    `${settings.distanceAndWait.npcApproach.min} – ${settings.distanceAndWait.npcApproach.max}`,
+                    '格',
+                  ],
+                  [
+                    '回城等待',
+                    `${settings.distanceAndWait.returnWait.min} – ${settings.distanceAndWait.returnWait.max}`,
+                    '秒',
+                  ],
+                  [
+                    '中转地图等待',
+                    `${settings.distanceAndWait.transferWait.min} – ${settings.distanceAndWait.transferWait.max}`,
+                    '秒',
+                  ],
                 ].map(([label, value, unit]) => (
                   <Flex key={label} align="center" height="37px">
                     <Text width="150px" fontSize="10.5px" color="textFaint">
@@ -2370,34 +2875,52 @@ function SettingsSection({
                     </Text>
                   </Box>
                   <Switch
-                    checked={detailLog}
-                    onChange={setDetailLog}
+                    checked={settings.loggingAndAlerts.detailedOnError}
+                    onChange={(next) =>
+                      saveSettings({
+                        ...settings,
+                        loggingAndAlerts: {
+                          ...settings.loggingAndAlerts,
+                          detailedOnError: next,
+                        },
+                      })
+                    }
                     label="异常时记录详细日志"
                   />
                 </Flex>
                 {[
-                  [
-                    '断线重连后继续原环节',
-                    resumeAfterReconnect,
-                    setResumeAfterReconnect,
-                  ],
-                  ['补货失败时推送通知', notifyRefillFail, setNotifyRefillFail],
-                ].map(([label, checked, setter]) => (
+                  {
+                    label: '断线重连后继续原环节',
+                    checked: settings.loggingAndAlerts.resumeAfterReconnect,
+                    key: 'resumeAfterReconnect' as const,
+                  },
+                  {
+                    label: '补货失败时推送通知',
+                    checked: settings.loggingAndAlerts.notifyOnRestockFailure,
+                    key: 'notifyOnRestockFailure' as const,
+                  },
+                ].map((option) => (
                   <Flex
-                    key={String(label)}
+                    key={option.label}
                     align="center"
                     gap="10px"
                     height="32px"
                   >
                     <Text flex="1" fontSize="10.5px" color="textMain">
-                      {String(label)}
+                      {option.label}
                     </Text>
                     <Switch
-                      checked={Boolean(checked)}
+                      checked={option.checked}
                       onChange={(next) =>
-                        (setter as (value: boolean) => void)(next)
+                        saveSettings({
+                          ...settings,
+                          loggingAndAlerts: {
+                            ...settings.loggingAndAlerts,
+                            [option.key]: next,
+                          },
+                        })
                       }
-                      label={String(label)}
+                      label={option.label}
                     />
                   </Flex>
                 ))}
@@ -2416,7 +2939,7 @@ function SettingsSection({
                     gap="4px"
                   >
                     <MonoText fontSize="11px" color="textMain">
-                      7
+                      {settings.loggingAndAlerts.retentionDays}
                     </MonoText>
                     <Text fontSize="9px" color="textFaint">
                       天
@@ -2424,7 +2947,7 @@ function SettingsSection({
                   </Flex>
                 </Flex>
                 <Text fontSize="9.5px" color="textFaint" lineHeight="1.5">
-                  日志写入 logs/desk_01.log，单文件上限 20 MB。
+                  日志写入 logs/desk_*.log，单文件上限 20 MB。
                 </Text>
               </Flex>
             </Panel>
@@ -2440,7 +2963,7 @@ function SettingsSection({
           </Text>
           <Box flex="1" />
           <MonoText fontSize="10px" color="textFaint">
-            logs/desk_01.log
+            logs/desk_*.log
           </MonoText>
         </Flex>
       </Flex>
@@ -2533,8 +3056,15 @@ function PlanContextMenu({
   );
 }
 
+function newPlanId() {
+  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) {
+    return `plan-${crypto.randomUUID()}`;
+  }
+  return `plan-${Date.now().toString(36)}`;
+}
+
 export function PlanPage({
-  planId = '01',
+  planId = '',
   section,
   onSectionChange,
   onPlanSelect,
@@ -2545,12 +3075,15 @@ export function PlanPage({
   onPlanSelect?: (planId: string) => void;
 }) {
   const { pushToast } = useToast();
-  const { data: planData } = useQuery(planLibraryQuery);
-  const [plans, setPlans] = useState(planData);
+  const queryClient = useQueryClient();
+  const {
+    data: library = [],
+    isLoading,
+    isError,
+    error,
+  } = useQuery(planLibraryQuery);
+  const plans = library.map(toPlanDetail);
   const [selectedPlan, setSelectedPlan] = useState(planId);
-  useEffect(() => {
-    setSelectedPlan(planId);
-  }, [planId]);
   const [planMenu, setPlanMenu] = useState<{
     plan: PlanDetail;
     x: number;
@@ -2560,49 +3093,259 @@ export function PlanPage({
     mode: PlanDialogMode;
     plan?: PlanDetail;
   } | null>(null);
-  const selectedPlanInfo =
-    plans.find((plan) => plan.id === selectedPlan) ?? plans[0];
-  const baseMeta = sectionMeta[section];
-  const meta = selectedPlanInfo
-    ? {
-        ...baseMeta,
-        path: baseMeta.path
-          .replace('主号日常', selectedPlanInfo.name)
-          .replace('方案 01', `方案 ${selectedPlanInfo.id}`),
-        subtitle: baseMeta.subtitle
-          .replace('方案 01', `方案 ${selectedPlanInfo.id}`)
-          .replace('主号日常', selectedPlanInfo.name),
-      }
-    : baseMeta;
+
+  useEffect(() => {
+    setSelectedPlan(planId);
+  }, [planId]);
+  useEffect(() => {
+    if (plans.length > 0 && !plans.some((plan) => plan.id === selectedPlan)) {
+      setSelectedPlan(plans[0].id);
+    }
+  }, [plans, selectedPlan]);
+
+  const activePlanId = plans.some((plan) => plan.id === selectedPlan)
+    ? selectedPlan
+    : plans[0]?.id;
+  const { data: plan } = useQuery(planQuery(activePlanId));
+
+  const refresh = async () => {
+    await queryClient.invalidateQueries({ queryKey: ['plans'] });
+    if (activePlanId) {
+      await queryClient.invalidateQueries({
+        queryKey: ['plans', activePlanId],
+      });
+    }
+  };
+  const run = async (
+    action: () => Promise<unknown>,
+    success: string,
+  ): Promise<boolean> => {
+    try {
+      pushToast(success);
+      await action();
+      await refresh();
+      return true;
+    } catch (cause) {
+      pushToast(cause instanceof Error ? cause.message : String(cause), {
+        tone: 'red',
+      });
+      return false;
+    }
+  };
+  const toastError = (message: string) => pushToast(message, { tone: 'red' });
+
   const rules = section === 'rules';
 
   const handlePlanAction = (type: 'rename' | 'copy' | 'export' | 'delete') => {
-    const plan = planMenu?.plan;
+    const target = planMenu?.plan;
     setPlanMenu(null);
-    if (!plan) return;
+    if (!target) return;
     if (type === 'export') {
-      pushToast(`方案「${plan.name}」已导出（示例）`);
+      pushToast('方案导出接口尚未接入');
       return;
     }
-    setPlanDialog({ mode: type, plan });
+    setPlanDialog({ mode: type, plan: target });
+  };
+
+  const handlePlanDialogConfirm = async (name: string) => {
+    const mode = planDialog?.mode;
+    const target = planDialog?.plan;
+    setPlanDialog(null);
+    if (!mode) return;
+    if (mode === 'new') {
+      const id = newPlanId();
+      const created = await run(
+        () => planApi.createPlan(id, name),
+        '方案已创建',
+      );
+      if (created) {
+        setSelectedPlan(id);
+        onPlanSelect?.(id);
+      }
+      return;
+    }
+    if (!target) return;
+    if (mode === 'rename') {
+      const current = library.find((item) => item.id === target.id);
+      await run(
+        () =>
+          planApi.updatePlanMeta(
+            target.id,
+            name,
+            current?.enabled ?? target.enabled,
+          ),
+        '方案已重命名',
+      );
+      return;
+    }
+    if (mode === 'copy') {
+      try {
+        const source = await planApi.loadPlan(target.id);
+        if (!source) throw new Error('源方案不存在');
+        const id = newPlanId();
+        const now = Date.now();
+        await planApi.savePlan({
+          ...source,
+          id,
+          name,
+          createdAt: now,
+          updatedAt: now,
+        });
+        await refresh();
+        pushToast('方案已复制');
+        setSelectedPlan(id);
+        onPlanSelect?.(id);
+      } catch (cause) {
+        toastError(cause instanceof Error ? cause.message : String(cause));
+      }
+      return;
+    }
+    if (mode === 'delete') {
+      const deleted = await run(
+        () => planApi.deletePlan(target.id),
+        '方案已删除',
+      );
+      if (deleted) {
+        const remaining = plans.filter((item) => item.id !== target.id);
+        const next = remaining[0]?.id;
+        setSelectedPlan(next ?? '');
+        if (next) onPlanSelect?.(next);
+      }
+    }
+  };
+
+  if (isLoading) {
+    return (
+      <Flex flex="1" align="center" justify="center">
+        <Text fontSize="12px" color="textSub">
+          正在加载方案库…
+        </Text>
+      </Flex>
+    );
+  }
+  if (isError) {
+    return (
+      <Flex
+        flex="1"
+        align="center"
+        justify="center"
+        direction="column"
+        gap="10px"
+      >
+        <Text fontSize="12px" color="red">
+          方案库加载失败：
+          {error instanceof Error ? error.message : String(error)}
+        </Text>
+        <KButton size="sm" onClick={() => void refresh()}>
+          重试
+        </KButton>
+      </Flex>
+    );
+  }
+  if (plans.length === 0) {
+    return (
+      <>
+        <Flex
+          flex="1"
+          align="center"
+          justify="center"
+          direction="column"
+          gap="14px"
+        >
+          <Text fontSize="16px" color="textMain">
+            还没有方案
+          </Text>
+          <Text fontSize="10px" color="textFaint">
+            新建方案后先绑定窗口，再添加进图路线。
+          </Text>
+          <KButton
+            variant="primary"
+            onClick={() => setPlanDialog({ mode: 'new' })}
+          >
+            新建方案
+          </KButton>
+        </Flex>
+        {planDialog ? (
+          <PlanDialog
+            mode={planDialog.mode}
+            planName={planDialog.plan?.name}
+            onClose={() => setPlanDialog(null)}
+            onConfirm={handlePlanDialogConfirm}
+          />
+        ) : null}
+      </>
+    );
+  }
+  if (!plan) {
+    return (
+      <Flex flex="1" align="center" justify="center">
+        <Text fontSize="12px" color="textSub">
+          正在加载方案…
+        </Text>
+      </Flex>
+    );
+  }
+
+  const baseMeta = sectionMeta[section];
+  const groups = plan.windowBinding.matchRules.groups;
+  const conditionCount = groups.reduce(
+    (total, group) => total + group.conditions.length,
+    0,
+  );
+  const defaultTemplate = plan.mapTemplates.find((item) => item.isDefault);
+  const overrideCount = plan.mapTemplates.reduce(
+    (total, template) => total + template.recognitionItems.length,
+    0,
+  );
+  const routeNames = plan.routePlan.routes
+    .map((route) => `${route.name}${route.enabled ? '' : '（关闭）'}`)
+    .join(' → ');
+  const subtitleBySection: Record<PlanSection, string> = {
+    binding: `方案 ${plan.id} · ${groups.length} 组匹配规则 · ${conditionCount} 条条件 · ${plan.routePlan.routes.length} 条路线`,
+    rules: `方案 ${plan.id} · ${groups.length} 组 · ${conditionCount} 条条件 · 规则变化实时重算`,
+    templates: `${plan.mapTemplates.length} 个模板 · 默认「${defaultTemplate?.name ?? '未设置'}」 · 共 ${overrideCount} 项覆盖`,
+    routes: `方案 ${plan.id} · ${routeNames || '尚未添加路线'} · 线内环节固定顺序`,
+    purchase: `方案 ${plan.id} · ${plan.purchaseItems.items.length} 项补货规则 · 自动购买${plan.purchaseItems.autoPurchase ? '开启' : '关闭'}`,
+    settings: `方案 ${plan.id} · 回城与周期参数 · 运行 ${plan.otherSettings.runCycle.runMinutes} 分 / 休息 ${plan.otherSettings.runCycle.restMinutes} 分`,
+  };
+  const hintBySection: Record<PlanSection, string> = {
+    binding: `${groups.length} 组规则 · 改动即时生效`,
+    rules: `${groups.length} 组规则 · 改动即时生效`,
+    templates: `${plan.mapTemplates.length} 个模板 · 改动即时生效`,
+    routes: `${plan.routePlan.routes.length} 条路线 · 改动即时生效`,
+    purchase: `${plan.purchaseItems.items.length} 项 · 改动即时生效`,
+    settings: '改动即时生效',
+  };
+  const meta = {
+    ...baseMeta,
+    path: baseMeta.path.replace('{plan}', plan.name),
+    subtitle: subtitleBySection[section],
+    hint: hintBySection[section],
+  };
+
+  const workspace: PlanWorkspaceValue = {
+    plan,
+    planId: plan.id,
+    refresh,
+    run,
+    toastError,
   };
 
   return (
-    <>
+    <PlanWorkspaceContext.Provider value={workspace}>
       <Flex flex="1" minW="0" minH="0">
         <PlanSidebar
           plans={plans}
-          selectedId={selectedPlan}
+          selectedId={plan.id}
           onSelect={(next) => {
             setSelectedPlan(next);
             onPlanSelect?.(next);
           }}
           onNew={() => setPlanDialog({ mode: 'new' })}
-          onContextMenu={(plan, x, y) => setPlanMenu({ plan, x, y })}
-          scopeLabel="5 个实例"
+          onContextMenu={(target, x, y) => setPlanMenu({ plan: target, x, y })}
           description={
             section === 'binding'
-              ? '一个实例只绑定一个方案；方案内的 3 条路线按顺序轮转。'
+              ? `一个实例只绑定一个方案；方案内的 ${plan.routePlan.routes.length} 条路线按顺序轮转。`
               : section === 'templates'
                 ? '模板按名称区分（如「比奇省 · GOM」）；默认模板作基准，其余只覆盖不同项。'
                 : '所有实例共用一套参数，无需逐个配置。'
@@ -2638,9 +3381,17 @@ export function PlanPage({
                   <>
                     <PlanSwitch
                       compact={section !== 'binding' && section !== 'templates'}
+                      checked={plan.enabled}
+                      onChange={(next) => {
+                        void run(
+                          () =>
+                            planApi.updatePlanMeta(plan.id, plan.name, next),
+                          '方案已更新',
+                        );
+                      }}
                       hint={
                         section === 'templates'
-                          ? '名称自定 · 现有 4 个模板，按「地图 + 客户端」区分即可'
+                          ? '名称自定 · 按「地图 + 客户端」区分即可'
                           : '默认开启 · 关闭后不参与运行'
                       }
                     />
@@ -2659,7 +3410,11 @@ export function PlanPage({
                         >
                           进图路线 →
                         </KButton>
-                        <KButton size="lg" variant="primary">
+                        <KButton
+                          size="lg"
+                          variant="primary"
+                          onClick={() => toastError('窗口扫描接口尚未接入')}
+                        >
                           重新扫描
                         </KButton>
                       </>
@@ -2692,62 +3447,9 @@ export function PlanPage({
           mode={planDialog.mode}
           planName={planDialog.plan?.name}
           onClose={() => setPlanDialog(null)}
-          onConfirm={(name) => {
-            if (planDialog.mode === 'new') {
-              const id = String(plans.length + 1).padStart(2, '0');
-              setPlans((rows) => [
-                ...rows,
-                {
-                  id,
-                  name,
-                  instances: 0,
-                  routes: 1,
-                  enabled: true,
-                  updatedAt: '刚刚',
-                },
-              ]);
-              setSelectedPlan(id);
-              onPlanSelect?.(id);
-              pushToast('方案已创建');
-            } else if (planDialog.mode === 'rename') {
-              setPlans((rows) =>
-                rows.map((row) =>
-                  row.id === planDialog.plan?.id ? { ...row, name } : row,
-                ),
-              );
-              pushToast('方案已重命名');
-            } else if (planDialog.mode === 'copy') {
-              const id = String(plans.length + 1).padStart(2, '0');
-              setPlans((rows) => [
-                ...rows,
-                {
-                  ...(planDialog.plan as PlanDetail),
-                  id,
-                  name,
-                  updatedAt: '刚刚',
-                },
-              ]);
-              pushToast('方案已复制');
-            } else {
-              const remaining = plans.filter(
-                (row) => row.id !== planDialog.plan?.id,
-              );
-              if (!remaining.length) {
-                pushToast('至少保留一个方案', { tone: 'red' });
-                setPlanDialog(null);
-                return;
-              }
-              setPlans(remaining);
-              if (planDialog.plan?.id === selectedPlan) {
-                setSelectedPlan(remaining[0].id);
-                onPlanSelect?.(remaining[0].id);
-              }
-              pushToast('方案已删除');
-            }
-            setPlanDialog(null);
-          }}
+          onConfirm={(name) => void handlePlanDialogConfirm(name)}
         />
       ) : null}
-    </>
+    </PlanWorkspaceContext.Provider>
   );
 }

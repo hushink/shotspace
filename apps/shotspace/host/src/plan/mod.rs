@@ -559,6 +559,7 @@ mod tests {
                     groups: vec![RuleGroup {
                         id: RuleGroupId::from("rule-1"),
                         name: "主窗口".into(),
+                        logic: RuleLogic::And,
                         conditions: vec![MatchCondition {
                             field: MatchField::ProcessName,
                             operator: MatchOperator::Prefix,
@@ -1345,6 +1346,29 @@ mod tests {
 
         let decoded: Plan = serde_json::from_value(json).expect("反序列化");
         assert_eq!(decoded, plan);
+    }
+
+    #[test]
+    fn rule_group_logic_defaults_to_and_and_round_trips_or() {
+        let mut plan = sample_plan();
+        let json = serde_json::to_value(&plan).expect("序列化");
+        assert_eq!(
+            json["windowBinding"]["matchRules"]["groups"][0]["logic"],
+            "and"
+        );
+
+        plan.window_binding.match_rules.groups[0].logic = RuleLogic::Or;
+        let json = serde_json::to_value(&plan).expect("序列化");
+        assert_eq!(
+            json["windowBinding"]["matchRules"]["groups"][0]["logic"],
+            "or"
+        );
+
+        let decoded: Plan = serde_json::from_value(json).expect("反序列化");
+        assert_eq!(
+            decoded.window_binding.match_rules.groups[0].logic,
+            RuleLogic::Or
+        );
     }
 
     #[test]

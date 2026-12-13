@@ -1,3 +1,5 @@
+import type { RecognitionConfig } from './planTypes';
+
 export type View = 'workbench' | 'plans' | 'authorization';
 
 export type PlanSection =
@@ -148,6 +150,7 @@ export interface RecognitionItemRow {
   parse: string;
   roi: string;
   status: string;
+  config?: RecognitionConfig;
 }
 
 export interface ToastExample {
