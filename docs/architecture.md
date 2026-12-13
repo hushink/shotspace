@@ -53,15 +53,17 @@
 | shotspace host  | ✅ `plan/` 域模型、`runtime/` 运行态、`db.rs` 方案持久化、`tray.rs` 托盘；命令层含方案 CRUD；未依赖 `license-core`                                                                                                               |
 | keygen host     | ✅ SeaORM 2 + sqlx-sqlite + 8 个业务命令 + 签发/导入导出/验签                                                                                                                                                                    |
 | license-core    | ✅ HMAC-SHA256 + 机器码 + 套餐（待换 Ed25519）                                                                                                                                                                                   |
-| 测试            | 197 个默认运行的 Rust（shotspace 144：plan 54 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 3 / recognition 7 / commands 6 / ocr_pipeline 8；legend-coords 33；license-core 10；keygen 10）；前端 21 keygen + 97 shotspace |
+| 测试            | 198 个默认运行的 Rust（shotspace 145：plan 54 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 4 / recognition 7 / commands 6 / ocr_pipeline 8；legend-coords 33；license-core 10；keygen 10）；前端 21 keygen + 98 shotspace |
 
 ### 3.2 已声明但未落地
 
-`xcap`、`image`、`rusto-rs` 已用于**方案页配置期链路**：坐标录制识别人物坐标锚点；地图模板页圈选后 OCR 填入测试值，再按解析规则求值。`capture` 负责截图与 ROI 裁剪，`ocr::OcrPool` 负责 OCR；人物坐标由模板「人物坐标」识别项的解析规则先得到 `X:Y` 文本，`PlayerCoordinateProcessor` 只做坐标转换。该链路不参与运行时识别调度。仅声明未引用的能力：`rustautogui` / `enigo` / `playact`（输入与行为树）、`winit`（叠加层）。Tauri 插件中 `clipboard-manager` / `dialog` / `fs` / `store` / `log` 已初始化并写入 capability；`updater` / `autostart` 待接入。
+`xcap`、`image`、`rusto-rs` 已用于**方案页配置期链路**：坐标录制识别人物坐标锚点；地图模板页圈选后 OCR 填入测试值，再按解析规则求值。`capture` 负责整窗截图与区域编码，`ocr::OcrPool` 负责 OCR；人物坐标由模板「人物坐标」识别项的解析规则先得到 `X:Y` 文本，`PlayerCoordinateProcessor` 只做坐标转换。该链路不参与运行时识别调度。仅声明未引用的能力：`rustautogui` / `enigo` / `playact`（输入与行为树）、`winit`（叠加层）。Tauri 插件中 `clipboard-manager` / `dialog` / `fs` / `store` / `log` 已初始化并写入 capability；`updater` / `autostart` 待接入。
 
 OCR 模型资源已就位并已接入配置期识别：`apps/shotspace/host/resources/ocr/ppocrv6_*.rten`。
 
 识别管线 `ocr_pipeline` 固定为：一次整窗截图 → 整图灰度化 + 对比度拉伸 → 按 ROI 基准矩形切分并放大 2× → 各 ROI 小图并行 OCR（引擎由 `OcrPool` 分配）→ 等全部完成后返回 `Map<ROI 标识, OCR 原始文本>`。`recognize_template_rois` 按所选模板的有效配置生成 ROI 列表；任一 ROI 失败时整批返回带标识的错误。管线只产出原始文本，解析与类型转换仍由 `recognition` / `plan` 完成。
+
+PP-OCRv6 检测配置固定为 `limit_type = "max"`、`limit_side_len = 960`：小 ROI 不再被放大到短边 960 再检测（默认 `min` 会把 236×46 的小图放大到约 4930×960）。本机 debug 构建实测人物坐标单 ROI：截图 ≈52 ms、预处理 ≈81 ms、切分 ≈15 ms、OCR ≈16 ms，热态合计 ≈166 ms；同窗口 2 个 ROI 并行批量 ≈194 ms。预处理的 80 ms 主要由 debug 构建的逐像素循环造成，release 会显著降低。
 
 ### 3.3 系统上下文
 
