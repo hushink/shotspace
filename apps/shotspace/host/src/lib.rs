@@ -3,6 +3,7 @@ pub mod db;
 pub mod entity;
 pub mod ocr;
 pub mod plan;
+pub mod recognition;
 pub mod runtime;
 pub mod tray;
 pub mod window_scan;
@@ -45,7 +46,7 @@ pub fn run() {
                 .map(|dir| dir.join("resources").join("ocr"))
                 .filter(|dir| dir.join("ppocrv6_tiny_det.rten").exists())
                 .unwrap_or(manifest_ocr);
-            app.manage(ocr::OcrService::new(
+            app.manage(recognition::RecognitionService::new(
                 ocr_dir.join("ppocrv6_tiny_det.rten"),
                 ocr_dir.join("ppocrv6_tiny_rec.rten"),
                 ocr_dir.join("ppocrv6_dict.txt"),

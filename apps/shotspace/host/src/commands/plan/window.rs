@@ -4,7 +4,7 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::db::Database;
-use crate::ocr::OcrService;
+use crate::recognition::RecognitionService;
 use crate::window_scan::{self, WindowScanResult, WindowTarget};
 
 #[derive(Debug, Clone, Serialize)]
@@ -52,7 +52,7 @@ pub async fn focus_matched_window(
 #[tauri::command]
 pub async fn resolve_step_coordinate(
     db: State<'_, Database>,
-    ocr: State<'_, OcrService>,
+    recognition: State<'_, RecognitionService>,
     id: String,
     x_ratio: f64,
     y_ratio: f64,
@@ -67,9 +67,9 @@ pub async fn resolve_step_coordinate(
         .ok_or_else(|| "方案不存在".to_string())?;
     let window = window_scan::first_matched_window(&plan.window_binding)
         .ok_or_else(|| "未找到匹配窗口，请先启动游戏并检查匹配规则".to_string())?;
-    let service = (*ocr).clone();
+    let service = (*recognition).clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<StepCoordinateResult, String> {
-        let anchor = service.read_player_anchor(&window.handle)?;
+        let anchor = service.player_coordinate().recognize(&window.handle)?;
         let map = window_scan::map_point_from_ratio(anchor.point, x_ratio, y_ratio);
         Ok(StepCoordinateResult {
             x: map.x,

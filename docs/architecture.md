@@ -53,13 +53,13 @@
 | shotspace host  | ✅ `plan/` 域模型、`runtime/` 运行态、`db.rs` 方案持久化、`tray.rs` 托盘；命令层含方案 CRUD；未依赖 `license-core`                                                                 |
 | keygen host     | ✅ SeaORM 2 + sqlx-sqlite + 8 个业务命令 + 签发/导入导出/验签                                                                                                                      |
 | license-core    | ✅ HMAC-SHA256 + 机器码 + 套餐（待换 Ed25519）                                                                                                                                     |
-| 测试            | 170 个默认运行的 Rust（shotspace 118：plan 49 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 3；legend-coords 32；license-core 10；keygen 10）；前端 21 keygen + 85 shotspace |
+| 测试            | 172 个默认运行的 Rust（shotspace 120：plan 49 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 3 / recognition 2；legend-coords 32；license-core 10；keygen 10）；前端 21 keygen + 85 shotspace |
 
 ### 3.2 已声明但未落地
 
-`xcap`、`image`、`rusto-rs` 已用于**方案页坐标录制的临时链路**：截取命中窗口 → 裁剪人物坐标 ROI → OCR 识别锚点；不参与运行时识别调度。仅声明未引用的能力：`rustautogui` / `enigo` / `playact`（输入与行为树）、`winit`（叠加层）。Tauri 插件中 `clipboard-manager` / `dialog` / `fs` / `store` / `log` 已初始化并写入 capability；`updater` / `autostart` 待接入。
+`xcap`、`image`、`rusto-rs` 已用于**方案页配置期链路**：坐标录制识别人物坐标锚点，地图模板页测试识别；OCR 引擎由 `ocr::OcrPool` 池化管理，截图 / ROI / 解析由 `recognition` 处理器完成。该链路不参与运行时识别调度。仅声明未引用的能力：`rustautogui` / `enigo` / `playact`（输入与行为树）、`winit`（叠加层）。Tauri 插件中 `clipboard-manager` / `dialog` / `fs` / `store` / `log` 已初始化并写入 capability；`updater` / `autostart` 待接入。
 
-OCR 模型资源已就位并已接入临时坐标识别：`apps/shotspace/host/resources/ocr/ppocrv6_*.rten`。
+OCR 模型资源已就位并已接入配置期识别：`apps/shotspace/host/resources/ocr/ppocrv6_*.rten`。
 
 ### 3.3 系统上下文
 
@@ -152,7 +152,9 @@ OCR 模型资源已就位并已接入临时坐标识别：`apps/shotspace/host/r
   - **Screen（桌面像素）**：`ViewContext.origin` 为客户区左上角屏幕坐标，可为负（多屏）。
   - **换算对**：Map ↔ Internal（人物坐标 + 瓦片）、Internal ↔ Client（客户区宽高）、Client ↔ Screen（origin）、Map ↔ Client、Map ↔ Screen、Screen ↔ Map；Internal ↔ Screen 也要显式提供（组合 client）。
   - **录制**：模板 ROI 以叠层视口比例 → 1024×768 `Internal` 矩形保存；步骤点击以叠层视口比例 → `Internal` → OCR 人物坐标锚点 → `internal_to_map`，落库为 `MapPoint`。**执行**：`map_to_screen`，目标不在可视区 → 小地图 / 分段。
-  - **临时 OCR**：仅坐标录制使用 `xcap` 抓窗口 + `rusto-rs` 识别人物坐标 ROI；引擎首次调用初始化并复用，失败时提示确认坐标条可见。该链路不进入 `runtime/`。
+  - **临时 OCR**：坐标录制与配置页测试使用 `xcap` 抓窗口 + `rusto-rs`；该链路不进入 `runtime/`。
+  - **OCR 资源层**：`ocr::OcrPool` 只负责模型初始化、引擎分配与回收（默认容量 2，超出容量时等待归还）；不感知窗口、ROI、识别项或解析规则。
+  - **识别处理器**：`recognition::PlayerCoordinateProcessor` 处理人物坐标锚点；`recognition::ConfiguredItemProcessor` 按配置 ROI + 识别方式 + 解析规则处理测试识别。窗口截图与 ROI 裁剪在 `recognition::capture`，不在 OCR 池内。
   - **ROI**：`CaptureGeometry::roi_to_region` 把 1024×768 基准矩形映射到截图像素；`CaptureGeometry::detect` 每实例自动检测 internal + DPI + canvas_top（Q37 B，不做模板配置）。
   - **转换矩阵**：
 
@@ -333,7 +335,7 @@ struct RuntimeStatus {            // 给 UI 的可序列化快照
 | 坐标层 `crates/legend-coords` | ✅ 已建（参考 `host_src/game-layout` 重写；32 tests）                                          | 四套坐标双向转换 + `CaptureGeometry` + `UiRoi`    |
 | 窗口扫描 / 匹配               | ✅ 方案页临时扫描（Win32 枚举 + 规则引擎 + 指纹；不改动 `runtime/`）                           | 运行时扫描 / 自动接管                             |
 | 截图                          | 🟡 `xcap` 已用于坐标录制抓取命中窗口                                                           | 每窗口 WGC 抓帧                                   |
-| 识别                          | 🟡 坐标录制 + 配置页测试 OCR（`xcap` + `rusto-rs` + 解析规则）                                 | 运行时 16 项识别 + 模板匹配 + 颜色兜底 + 并行 ROI |
+| 识别                          | 🟡 OCR 引擎池 + 人物坐标 / 配置测试处理器（`xcap` + `rusto-rs` + 解析规则）                     | 运行时 16 项识别 + 模板匹配 + 颜色兜底 + 并行 ROI |
 | 调度                          | 🚧                                                                                             | 前台租约 + 队列 + 看门狗                          |
 | 执行                          | 🚧 `playact` 依赖已声明                                                                        | 行为树编译 / 执行 + 键鼠注入                      |
 | 叠加层                        | 🚧 `winit` 依赖已声明                                                                          | 透明置顶圈选 / 十字标                             |
