@@ -23,7 +23,6 @@ anyhow = "1"
 thiserror = "2"
 tracing = "0.1"
 rusto-rs = "0.4.1"
-winit = "0.31.0-beta.5"
 sea-orm = { version = "2.0.4", features = ["sqlx-sqlite", "runtime-tokio", "macros", "schema-sync"] }
 #tauri-plugin-background = { git = "https://github.com/hushink/tauri-plugin-background.git", branch = "main" }
 #tauri-plugin-larder = {  git = "https://github.com/hushink/tauri-plugin-larder.git", branch = "main" }
