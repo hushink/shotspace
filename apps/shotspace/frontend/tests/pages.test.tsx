@@ -11,6 +11,7 @@ import {
 import App from '../src/App';
 import {
   createMockInvoke,
+  defaultPlans,
   installMockInvoke,
   PRIMARY_PLAN_ID,
 } from './fixtures/plans';
@@ -178,6 +179,53 @@ describe('plan pages', () => {
     ).toBeInTheDocument();
     expect(within(dialog).queryByText('起点')).toBeNull();
     expect(within(dialog).queryByLabelText('分配窗口')).toBeNull();
+  });
+
+  test('navigates to routes from the binding tab', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('planBinding');
+
+    fireEvent.click(screen.getByRole('button', { name: '进图路线' }));
+    await settle();
+
+    expect(
+      screen.getByRole('heading', { name: '进图路线' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('白天刷图')).toBeInTheDocument();
+  });
+
+  test('opens an empty routes tab without crashing', async () => {
+    const plans = defaultPlans();
+    plans[0].routePlan.routes = [];
+    const restore = installMockInvoke(createMockInvoke(plans));
+    try {
+      await renderApp();
+      await activate();
+      await selectScenario('planBinding');
+
+      fireEvent.click(screen.getByRole('button', { name: '进图路线' }));
+      await settle();
+
+      expect(
+        screen.getByRole('heading', { name: '进图路线' }),
+      ).toBeInTheDocument();
+      expect(screen.getByText('还没有创建进图路线')).toBeInTheDocument();
+    } finally {
+      restore();
+    }
+  });
+
+  test('selects and auto-saves the game directory', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('planBinding');
+
+    fireEvent.click(screen.getByText('选择目录'));
+    await settle();
+
+    expect(screen.getByText('游戏目录已保存')).toBeInTheDocument();
+    expect(await screen.findByText('D:/Games/Mir2')).toBeInTheDocument();
   });
 
   test('renders live-scanned candidates in the binding table', async () => {

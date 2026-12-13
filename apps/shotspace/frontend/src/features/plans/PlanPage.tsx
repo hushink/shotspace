@@ -8,6 +8,7 @@ import {
   Text,
 } from '@chakra-ui/react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { open as openDialog } from '@tauri-apps/plugin-dialog';
 import {
   AppWindow,
   Check,
@@ -624,7 +625,12 @@ function BindingSection({
     0,
   );
   const matched = scanData?.matched ?? [];
-  const rotation = plan.routePlan.rotation;
+  const rotation = plan.routePlan?.rotation ?? {
+    mode: 'sequential' as const,
+    loopForever: true,
+    retries: 2,
+    allowSlotOverride: true,
+  };
   const rotationLabel =
     rotation.mode === 'random'
       ? '随机抽取'
@@ -681,6 +687,27 @@ function BindingSection({
         }),
       '已加入排除名单',
     );
+  };
+  const chooseGameRoot = async () => {
+    try {
+      const selected = await openDialog({
+        directory: true,
+        multiple: false,
+        title: '选择游戏根目录',
+        defaultPath: plan.windowBinding.gameRoot ?? undefined,
+      });
+      if (typeof selected !== 'string' || !selected) return;
+      await run(
+        () =>
+          planApi.saveWindowBinding(plan.id, {
+            ...plan.windowBinding,
+            gameRoot: selected,
+          }),
+        '游戏目录已保存',
+      );
+    } catch (cause) {
+      toastError(cause instanceof Error ? cause.message : String(cause));
+    }
   };
 
   return (
@@ -1043,7 +1070,7 @@ function BindingSection({
               fontSize="11px"
               color="gold"
               cursor="pointer"
-              onClick={() => toastError('目录选择接口尚未接入')}
+              onClick={() => void chooseGameRoot()}
             >
               选择目录
             </Text>
@@ -1812,22 +1839,28 @@ function RoutesSection({
   onSectionChange: (section: PlanSection) => void;
 }) {
   const { plan, run, toastError } = usePlanWorkspace();
-  const routes = plan.routePlan.routes;
+  const routes = plan.routePlan?.routes ?? [];
+  const rotation = plan.routePlan?.rotation ?? {
+    mode: 'sequential' as const,
+    loopForever: true,
+    retries: 2,
+    allowSlotOverride: true,
+  };
   const routeRows: RouteRow[] = routes.map((route, index) => ({
     id: String(index + 1).padStart(2, '0'),
-    name: route.name,
+    name: route.name ?? '',
     enabled: route.enabled,
     time: formatTimeWindow(route.timeWindow),
-    stages: route.stages.map((stage, stageIndex) => ({
+    stages: (route.stages ?? []).map((stage, stageIndex) => ({
       id: String(stageIndex + 1).padStart(2, '0'),
-      kind: stageKindLabels[stage.kind],
-      name: stage.name,
-      steps: stage.steps.length,
-      map: stage.mapName,
+      kind: stageKindLabels[stage.kind] ?? stage.kind ?? '—',
+      name: stage.name ?? '',
+      steps: stage.steps?.length ?? 0,
+      map: stage.mapName ?? '',
     })),
   }));
   const stageCount = routes.reduce(
-    (total, route) => total + route.stages.length,
+    (total, route) => total + (route.stages?.length ?? 0),
     0,
   );
   const [collapsedRoutes, setCollapsedRoutes] = useState<Set<string>>(
@@ -1841,7 +1874,7 @@ function RoutesSection({
       return next;
     });
   };
-  const routeMode = rotationModeLabel(plan.routePlan.rotation.mode);
+  const routeMode = rotationModeLabel(rotation.mode);
   const [routeDialog, setRouteDialog] = useState<{
     mode: 'new' | 'edit';
     route?: RouteRow;
@@ -1938,7 +1971,7 @@ function RoutesSection({
                   void run(
                     () =>
                       planApi.saveRotation(plan.id, {
-                        ...plan.routePlan.rotation,
+                        ...rotation,
                         mode: rotationModeFromLabel(mode),
                       }),
                     '轮转策略已保存',

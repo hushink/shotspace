@@ -560,6 +560,8 @@ export function createMockInvoke(initialPlans: Plan[] = defaultPlans()) {
         plan.updatedAt = Date.now();
         return null;
       }
+      case 'plugin:dialog|open':
+        return 'D:/Games/Mir2';
       default:
         if (command.startsWith('plugin:') || command === 'sync_tray_state') {
           return null;
