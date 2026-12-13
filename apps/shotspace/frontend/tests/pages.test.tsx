@@ -186,6 +186,8 @@ describe('plan pages', () => {
     await activate();
     await selectScenario('planBinding');
 
+    fireEvent.click(screen.getByText('主号日常'));
+    await settle();
     fireEvent.click(screen.getByRole('button', { name: '进图路线' }));
     await settle();
 
@@ -193,6 +195,30 @@ describe('plan pages', () => {
       screen.getByRole('heading', { name: '进图路线' }),
     ).toBeInTheDocument();
     expect(screen.getByText('白天刷图')).toBeInTheDocument();
+  });
+
+  test('handles templates without disabledItems when switching tabs', async () => {
+    const plans = defaultPlans();
+    for (const template of plans[0].mapTemplates) {
+      delete (template as { disabledItems?: string[] }).disabledItems;
+    }
+    const restore = installMockInvoke(createMockInvoke(plans));
+    try {
+      await renderApp();
+      await activate();
+      await selectScenario('planTemplates');
+
+      expect(
+        screen.getByRole('heading', { name: '地图模板' }),
+      ).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: '进图路线' }));
+      await settle();
+      expect(
+        screen.getByRole('heading', { name: '进图路线' }),
+      ).toBeInTheDocument();
+    } finally {
+      restore();
+    }
   });
 
   test('opens an empty routes tab without crashing', async () => {
@@ -429,6 +455,27 @@ describe('map templates', () => {
     expect(
       screen.getByText('请在游戏实例窗口中拖动圈选（F2 完成 · Esc 取消）'),
     ).toBeInTheDocument();
+  });
+
+  test('prompts when no window matches the rules before roi selection', async () => {
+    const plans = defaultPlans();
+    plans[0].windowBinding.matchRules.groups = [];
+    const restore = installMockInvoke(createMockInvoke(plans));
+    try {
+      await renderApp();
+      await activate();
+      await selectScenario('planTemplates');
+
+      fireEvent.click(screen.getByRole('button', { name: '在实例窗口圈选' }));
+      await settle();
+
+      expect(
+        screen.getByRole('dialog', { name: '没有匹配的窗口' }),
+      ).toBeInTheDocument();
+      expect(screen.getByText(/请先启动游戏客户端/)).toBeInTheDocument();
+    } finally {
+      restore();
+    }
   });
 
   test('renames a template from the context menu', async () => {

@@ -31,7 +31,7 @@ pub struct MapTemplate {
     /// 本模板覆盖的识别项。
     pub recognition_items: Vec<RecognitionItemConfig>,
     /// 本模板显式禁用的识别项；仅非默认模板可设置。
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub disabled_items: Vec<RecognitionItemId>,
 }
 

@@ -1331,6 +1331,16 @@ mod tests {
     }
 
     #[test]
+    fn empty_disabled_items_are_serialized_for_templates() {
+        let plan = sample_plan();
+        let json = serde_json::to_value(&plan).expect("序列化");
+        assert_eq!(
+            json["mapTemplates"][0]["disabledItems"],
+            serde_json::json!([])
+        );
+    }
+
+    #[test]
     fn disabled_items_round_trip_through_json() {
         let mut plan = sample_plan();
         let gom = TemplateId::from("tpl-gom");

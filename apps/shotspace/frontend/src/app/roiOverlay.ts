@@ -104,10 +104,18 @@ export function buildCoordinateOverlayUrl(
   return `index.html?${params.toString()}`;
 }
 
+export interface OverlayBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 async function openGameOverlay(
   label: string,
   title: string,
   url: string,
+  bounds?: OverlayBounds,
 ): Promise<boolean> {
   if (!isTauriWindow()) return false;
 
@@ -116,7 +124,6 @@ async function openGameOverlay(
       import('@tauri-apps/api/webviewWindow'),
       import('@tauri-apps/api/window'),
     ]);
-    const main = windowApi.getCurrentWindow();
     const existing = await WebviewWindow.getByLabel(label);
     if (existing) await existing.close();
 
@@ -139,31 +146,47 @@ async function openGameOverlay(
       void overlay.once('tauri://error', (event) => reject(event.payload));
     });
 
-    const monitor =
-      (await windowApi.currentMonitor()) ?? (await windowApi.primaryMonitor());
-    if (monitor) {
+    if (bounds) {
       await overlay.setPosition(
-        new windowApi.PhysicalPosition(monitor.position.x, monitor.position.y),
+        new windowApi.PhysicalPosition(bounds.x, bounds.y),
       );
       await overlay.setSize(
-        new windowApi.PhysicalSize(monitor.size.width, monitor.size.height),
+        new windowApi.PhysicalSize(bounds.width, bounds.height),
       );
+    } else {
+      const monitor =
+        (await windowApi.currentMonitor()) ??
+        (await windowApi.primaryMonitor());
+      if (monitor) {
+        await overlay.setPosition(
+          new windowApi.PhysicalPosition(
+            monitor.position.x,
+            monitor.position.y,
+          ),
+        );
+        await overlay.setSize(
+          new windowApi.PhysicalSize(monitor.size.width, monitor.size.height),
+        );
+      }
     }
 
     await overlay.show();
     await overlay.setFocus();
-    await main.hide();
     return true;
   } catch {
     return false;
   }
 }
 
-export function openRoiOverlay(request: RoiOverlayRequest): Promise<boolean> {
+export function openRoiOverlay(
+  request: RoiOverlayRequest,
+  bounds?: OverlayBounds,
+): Promise<boolean> {
   return openGameOverlay(
     ROI_OVERLAY_LABEL,
     '圈选识别区域',
     buildRoiOverlayUrl(request),
+    bounds,
   );
 }
 

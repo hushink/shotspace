@@ -73,6 +73,16 @@ export interface WindowScanResult {
   elapsedMs: number;
 }
 
+export interface WindowTarget {
+  handle: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  title: string;
+  processName: string;
+}
+
 export interface Rect {
   x: number;
   y: number;

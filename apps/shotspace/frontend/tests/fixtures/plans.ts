@@ -404,6 +404,19 @@ export function createMockInvoke(initialPlans: Plan[] = defaultPlans()) {
         plan.windowBinding = clone(args.binding as WindowBinding);
         plan.updatedAt = Date.now();
         return null;
+      case 'focus_matched_window': {
+        if (!plan) throw new Error('方案不存在');
+        if (plan.windowBinding.matchRules.groups.length === 0) return null;
+        return {
+          handle: '0xB013',
+          x: 120,
+          y: 80,
+          width: 1280,
+          height: 720,
+          title: '地狱杀神 · 0729-0730区',
+          processName: 'game.exe',
+        };
+      }
       case 'scan_plan_windows': {
         if (!plan) throw new Error('方案不存在');
         if (plan.windowBinding.matchRules.groups.length === 0) {

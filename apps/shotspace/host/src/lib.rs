@@ -75,7 +75,8 @@ pub fn run() {
             commands::plan::stage::delete_stage,
             commands::plan::stage::save_step,
             commands::plan::stage::delete_step,
-            commands::plan::window::scan_plan_windows
+            commands::plan::window::scan_plan_windows,
+            commands::plan::window::focus_matched_window
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

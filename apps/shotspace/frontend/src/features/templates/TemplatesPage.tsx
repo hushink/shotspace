@@ -164,7 +164,7 @@ function buildRecognitionRows(
     const inherited = defaultTemplate?.recognitionItems.find(
       (config) => config.item === item,
     );
-    const disabled = template?.disabledItems.includes(item) ?? false;
+    const disabled = (template?.disabledItems ?? []).includes(item);
     const config = own?.config ?? inherited?.config;
     const type = recognitionTypes[item];
     return {
@@ -1216,21 +1216,24 @@ export function TemplatesSection() {
   const defaultTemplate = plan.mapTemplates.find(
     (template) => template.isDefault,
   );
-  const templates: TemplateRow[] = plan.mapTemplates.map((template) => ({
-    id: template.id,
-    name: template.name,
-    isDefault: template.isDefault,
-    overrideCount: template.recognitionItems.length,
-    inheritedCount: template.isDefault
-      ? 0
-      : Math.max(
-          0,
-          recognitionItemOrder.length -
-            template.recognitionItems.length -
-            template.disabledItems.length,
-        ),
-    ready: `${template.recognitionItems.length} / ${recognitionItemOrder.length} 项`,
-  }));
+  const templates: TemplateRow[] = plan.mapTemplates.map((template) => {
+    const disabledCount = (template.disabledItems ?? []).length;
+    return {
+      id: template.id,
+      name: template.name,
+      isDefault: template.isDefault,
+      overrideCount: template.recognitionItems.length,
+      inheritedCount: template.isDefault
+        ? 0
+        : Math.max(
+            0,
+            recognitionItemOrder.length -
+              template.recognitionItems.length -
+              disabledCount,
+          ),
+      ready: `${template.recognitionItems.length} / ${recognitionItemOrder.length} 项`,
+    };
+  });
   const [selectedTemplate, setSelectedTemplate] = useState(
     plan.mapTemplates[0]?.id ?? '',
   );
@@ -1247,6 +1250,7 @@ export function TemplatesSection() {
     plan.mapTemplates[0];
   const recognitionItems = buildRecognitionRows(selectedModel, defaultTemplate);
   const [selectedItemId, setSelectedItemId] = useState('currentMap');
+  const [noWindowOpen, setNoWindowOpen] = useState(false);
   useEffect(() => {
     if (
       recognitionItems.length > 0 &&
@@ -1344,15 +1348,36 @@ export function TemplatesSection() {
   }, [defaultTemplate, plan, pushToast, run, selectedTemplate]);
 
   const requestRoi = async (item: RecognitionItemRow) => {
+    let target: Awaited<ReturnType<typeof planApi.focusMatchedWindow>>;
+    try {
+      target = await planApi.focusMatchedWindow(plan.id);
+    } catch (cause) {
+      pushToast(cause instanceof Error ? cause.message : String(cause), {
+        tone: 'red',
+      });
+      return;
+    }
+    if (!target) {
+      setNoWindowOpen(true);
+      return;
+    }
     const template =
       templates.find((row) => row.id === selectedTemplate)?.name ?? '';
-    const opened = await openRoiOverlay({
-      itemId: item.id,
-      label: item.label,
-      template,
-      method: item.type === 'boolean' ? item.method : 'OCR',
-      roi: item.roi,
-    });
+    const opened = await openRoiOverlay(
+      {
+        itemId: item.id,
+        label: item.label,
+        template,
+        method: item.type === 'boolean' ? item.method : 'OCR',
+        roi: item.roi,
+      },
+      {
+        x: target.x,
+        y: target.y,
+        width: target.width,
+        height: target.height,
+      },
+    );
     if (!opened) {
       pushToast('请在游戏实例窗口中拖动圈选（F2 完成 · Esc 取消）');
     }
@@ -1715,6 +1740,26 @@ export function TemplatesSection() {
           }
         }}
       />
+      {noWindowOpen ? (
+        <Modal
+          title="没有匹配的窗口"
+          eyebrow="NO MATCHED WINDOW"
+          onClose={() => setNoWindowOpen(false)}
+          footer={
+            <KButton
+              size="md"
+              variant="primary"
+              onClick={() => setNoWindowOpen(false)}
+            >
+              知道了
+            </KButton>
+          }
+        >
+          <Text fontSize="11px" color="textSub" lineHeight="1.8">
+            请先启动游戏客户端，并确认匹配规则中的进程名、窗口标题或路径正确。匹配成功后再点击「在实例窗口圈选」。
+          </Text>
+        </Modal>
+      ) : null}
     </Flex>
   );
 }

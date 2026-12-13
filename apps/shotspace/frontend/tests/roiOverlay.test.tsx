@@ -206,12 +206,31 @@ describe('roi overlay helpers', () => {
       'size',
       'show',
       'focus',
-      'hide-main',
     ]);
     expect(calls().find((call) => call.kind === 'size')).toMatchObject({
       width: 1920,
       height: 1080,
     });
+  });
+
+  test('positions the overlay over the matched game window', async () => {
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      value: {},
+      configurable: true,
+    });
+    const bounds = { x: 120, y: 80, width: 1280, height: 720 };
+
+    expect(await openRoiOverlay(request, bounds)).toBe(true);
+
+    expect(calls().find((call) => call.kind === 'position')).toMatchObject({
+      x: 120,
+      y: 80,
+    });
+    expect(calls().find((call) => call.kind === 'size')).toMatchObject({
+      width: 1280,
+      height: 720,
+    });
+    expect(calls().map((call) => call.kind)).not.toContain('hide-main');
   });
 
   test('builds a coordinate overlay url', () => {
@@ -238,7 +257,7 @@ describe('roi overlay helpers', () => {
       | undefined;
     expect(created?.label).toBe('coordinate-overlay');
     expect(String(created?.options.url)).toContain('coordinate=1');
-    expect(calls().map((call) => call.kind)).toContain('hide-main');
+    expect(calls().map((call) => call.kind)).not.toContain('hide-main');
   });
 });
 

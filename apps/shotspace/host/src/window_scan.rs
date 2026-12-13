@@ -40,6 +40,26 @@ pub struct WindowCandidate {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
+/// 已激活并定位到屏幕坐标的匹配窗口。
+pub struct WindowTarget {
+    /// 窗口句柄（十六进制）。
+    pub handle: String,
+    /// 客户区屏幕 X。
+    pub x: i32,
+    /// 客户区屏幕 Y。
+    pub y: i32,
+    /// 客户区宽度。
+    pub width: u32,
+    /// 客户区高度。
+    pub height: u32,
+    /// 窗口标题。
+    pub title: String,
+    /// 进程名。
+    pub process_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 /// 一次窗口扫描的结果。
 pub struct WindowScanResult {
     /// 枚举到的候选窗口总数。
@@ -77,6 +97,66 @@ pub fn scan(binding: &WindowBinding) -> WindowScanResult {
         matched,
         elapsed_ms: started.elapsed().as_millis() as u64,
     }
+}
+
+/// 激活第一个命中规则的窗口，并返回其客户区屏幕坐标。
+///
+/// 该操作只服务于圈选预览，不加入运行态实例，也不改变运行中的窗口绑定。
+pub fn focus_first_matched(binding: &WindowBinding) -> Option<WindowTarget> {
+    let windows = enumerate_windows();
+    let candidate = match_windows(binding, &windows).into_iter().next()?;
+    #[cfg(target_os = "windows")]
+    let bounds = unsafe { activate_window(&candidate.handle)? };
+    #[cfg(not(target_os = "windows"))]
+    let _ = &candidate;
+    #[cfg(not(target_os = "windows"))]
+    return None;
+    #[cfg(target_os = "windows")]
+    Some(WindowTarget {
+        handle: candidate.handle,
+        x: bounds.0,
+        y: bounds.1,
+        width: bounds.2,
+        height: bounds.3,
+        title: candidate.title,
+        process_name: candidate.process_name,
+    })
+}
+
+#[cfg(target_os = "windows")]
+unsafe fn activate_window(handle: &str) -> Option<(i32, i32, u32, u32)> {
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::{HWND, POINT, RECT};
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, GetClientRect, IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOW,
+        SetForegroundWindow, ShowWindow,
+    };
+
+    let address = usize::from_str_radix(handle.trim_start_matches("0x"), 16).ok()?;
+    let hwnd = HWND(address as *mut c_void);
+    unsafe {
+        if IsIconic(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+        } else if !IsWindowVisible(hwnd).as_bool() {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+        }
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+    }
+
+    let mut rect = RECT::default();
+    unsafe { GetClientRect(hwnd, &mut rect) }.ok()?;
+    let width = (rect.right - rect.left).max(0) as u32;
+    let height = (rect.bottom - rect.top).max(0) as u32;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let mut origin = POINT { x: 0, y: 0 };
+    if !unsafe { ClientToScreen(hwnd, &mut origin) }.as_bool() {
+        return None;
+    }
+    Some((origin.x, origin.y, width, height))
 }
 
 /// 纯匹配函数；便于在不依赖桌面环境的情况下验证规则语义。
