@@ -9,10 +9,12 @@ import {
   within,
 } from '@testing-library/react';
 import App from '../src/App';
+import { templateWithRoi } from '../src/features/templates/TemplatesPage';
 import {
   createMockInvoke,
   defaultPlans,
   installMockInvoke,
+  makePlanFixture,
   PRIMARY_PLAN_ID,
 } from './fixtures/plans';
 
@@ -440,6 +442,92 @@ describe('plan pages', () => {
 });
 
 describe('map templates', () => {
+  test('creates default recognition configs for unconfigured items', () => {
+    const plan = makePlanFixture();
+    const defaultTemplate = plan.mapTemplates.find(
+      (template) => template.isDefault,
+    );
+    const target = plan.mapTemplates[0];
+    const rect = { x: 18, y: 812, width: 100, height: 28 };
+
+    const next = templateWithRoi(
+      target,
+      defaultTemplate,
+      'characterPosition',
+      rect,
+    );
+    expect(
+      next.recognitionItems.find((item) => item.item === 'characterPosition')
+        ?.config,
+    ).toEqual({
+      dataType: 'text',
+      roi: rect,
+      parse: {
+        method: 'whole',
+        trim: true,
+        stripWrapper: null,
+        maxChars: null,
+      },
+    });
+  });
+
+  test('uses type-appropriate defaults for number and boolean items', () => {
+    const plan = makePlanFixture();
+    const defaultTemplate = plan.mapTemplates.find(
+      (template) => template.isDefault,
+    );
+    const target = plan.mapTemplates[0];
+    const rect = { x: 18, y: 812, width: 100, height: 28 };
+
+    const number = templateWithRoi(target, defaultTemplate, 'mp', rect);
+    expect(
+      number.recognitionItems.find((item) => item.item === 'mp')?.config,
+    ).toEqual({
+      dataType: 'number',
+      roi: rect,
+      parse: {
+        method: 'wholeText',
+        digitsOnly: true,
+        decimals: 0,
+        keepLastOnEmpty: false,
+      },
+    });
+
+    const boolean = templateWithRoi(
+      target,
+      defaultTemplate,
+      'reviveAvailable',
+      rect,
+    );
+    expect(
+      boolean.recognitionItems.find((item) => item.item === 'reviveAvailable')
+        ?.config,
+    ).toEqual({
+      dataType: 'boolean',
+      roi: rect,
+      method: { kind: 'ocr', parse: { condition: 'notEmpty' } },
+    });
+  });
+
+  test('keeps an existing parse rule when only the ROI changes', () => {
+    const plan = makePlanFixture();
+    const defaultTemplate = plan.mapTemplates.find(
+      (template) => template.isDefault,
+    );
+    const target = defaultTemplate ?? plan.mapTemplates[0];
+    const rect = { x: 40, y: 820, width: 120, height: 30 };
+
+    const next = templateWithRoi(target, defaultTemplate, 'hp', rect);
+    const config = next.recognitionItems.find(
+      (item) => item.item === 'hp',
+    )?.config;
+    expect(config).toMatchObject({
+      dataType: 'number',
+      roi: rect,
+      parse: { method: 'segment', segment: 1 },
+    });
+  });
+
   test('requests ROI selection on the game window without an in-app overlay', async () => {
     await renderApp();
     await activate();

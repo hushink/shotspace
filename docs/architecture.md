@@ -53,7 +53,7 @@
 | shotspace host  | ✅ `plan/` 域模型、`runtime/` 运行态、`db.rs` 方案持久化、`tray.rs` 托盘；命令层含方案 CRUD；未依赖 `license-core`                                                                 |
 | keygen host     | ✅ SeaORM 2 + sqlx-sqlite + 8 个业务命令 + 签发/导入导出/验签                                                                                                                      |
 | license-core    | ✅ HMAC-SHA256 + 机器码 + 套餐（待换 Ed25519）                                                                                                                                     |
-| 测试            | 160 个默认运行的 Rust（shotspace 108：plan 39 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 3；legend-coords 32；license-core 10；keygen 10）；前端 21 keygen + 73 shotspace |
+| 测试            | 160 个默认运行的 Rust（shotspace 108：plan 39 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 3；legend-coords 32；license-core 10；keygen 10）；前端 21 keygen + 76 shotspace |
 
 ### 3.2 已声明但未落地
 
@@ -169,6 +169,7 @@ OCR 模型资源已就位并已接入临时坐标识别：`apps/shotspace/host/r
 - **三态** 🧭：布尔结果 真 / 假 / 无法判定；无法判定按失败重试，绝不当作假。
 - **识别失败兜底** 🧭：解析失败 / 布尔无法判定 → 重试 2 次（默认）→ 按项 `FailureFallback` 配置「沿用上次有效值 / 置 `Unknown`」；默认 `Unknown`，沿用上次需显式勾选；`Unknown` 触发步骤失败。不设数值有效范围：上限会随等级变化，无法预先感知。
 - **模板继承** 🧭：默认模板作基准；其余模板每项可为 继承 / 覆盖 / 显式禁用；必录项未就绪不可启动。
+- **ROI 录制** 🧭：未配置项在圈选完成后按数据类型补默认配置（数值 → 整段数字、文本 → 整段、布尔 → OCR 非空），随 ROI 一并保存；已有配置只更新 ROI，不改解析规则。
 - **模板绑定** 🧭：环节显式绑定模板 ID，运行期不自动切换；编辑器在读取到地图名时给建议。
 - **默认模板** 🧭：一项一块 1024×768 基准 ROI；内置默认模板可用 `UiRoi` 预填必录 4 项（MapName / Coordinate / AutoFarm / AutoPick）与 Revive / HpMp / AttributeText / Panel，其余由用户圈选。
 

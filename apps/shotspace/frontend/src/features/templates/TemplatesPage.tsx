@@ -153,6 +153,79 @@ function roiLabel(roi: Rect) {
   return `X ${roi.x} · Y ${roi.y} · W ${roi.width} · H ${roi.height}`;
 }
 
+function defaultRecognitionConfig(
+  itemId: RecognitionItemId,
+  roi: Rect,
+): RecognitionConfig {
+  const type = recognitionTypes[itemId];
+  if (type === 'number') {
+    return {
+      dataType: 'number',
+      roi,
+      parse: {
+        method: 'wholeText',
+        digitsOnly: true,
+        decimals: 0,
+        keepLastOnEmpty: false,
+      },
+    };
+  }
+  if (type === 'text') {
+    return {
+      dataType: 'text',
+      roi,
+      parse: {
+        method: 'whole',
+        trim: true,
+        stripWrapper: null,
+        maxChars: null,
+      },
+    };
+  }
+  return {
+    dataType: 'boolean',
+    roi,
+    method: { kind: 'ocr', parse: { condition: 'notEmpty' } },
+  };
+}
+
+/** 将圈选结果写入模板；未配置的识别项按数据类型补一份默认配置。 */
+export function templateWithRoi(
+  template: MapTemplate,
+  defaultTemplate: MapTemplate | undefined,
+  itemId: RecognitionItemId,
+  rect: Rect,
+): MapTemplate {
+  const own = template.recognitionItems.find((item) => item.item === itemId);
+  if (own) {
+    return {
+      ...template,
+      recognitionItems: template.recognitionItems.map((item) =>
+        item.item === itemId
+          ? { ...item, config: { ...item.config, roi: rect } }
+          : item,
+      ),
+    };
+  }
+  const inherited = defaultTemplate?.recognitionItems.find(
+    (item) => item.item === itemId,
+  );
+  const config = inherited
+    ? { ...inherited.config, roi: rect }
+    : defaultRecognitionConfig(itemId, rect);
+  return {
+    ...template,
+    recognitionItems: [
+      ...template.recognitionItems,
+      {
+        item: itemId,
+        config,
+        fallback: { retries: 2, onExhausted: 'unknown' },
+      },
+    ],
+  };
+}
+
 function buildRecognitionRows(
   template: MapTemplate | undefined,
   defaultTemplate: MapTemplate | undefined,
@@ -1288,34 +1361,12 @@ export function TemplatesSection() {
                 (item) => item.id === selectedTemplate,
               );
               if (!template) return;
-              const own = template.recognitionItems.find(
-                (config) => config.item === itemId,
+              const nextTemplate = templateWithRoi(
+                template,
+                defaultTemplate,
+                itemId as RecognitionItemId,
+                rect,
               );
-              const inherited = defaultTemplate?.recognitionItems.find(
-                (config) => config.item === itemId,
-              );
-              const config = own?.config ?? inherited?.config;
-              if (!config) {
-                pushToast('该项尚未配置识别方式，无法保存 ROI');
-                return;
-              }
-              const nextTemplate: MapTemplate = {
-                ...template,
-                recognitionItems: own
-                  ? template.recognitionItems.map((item) =>
-                      item.item === itemId
-                        ? { ...item, config: { ...item.config, roi: rect } }
-                        : item,
-                    )
-                  : [
-                      ...template.recognitionItems,
-                      {
-                        item: itemId as RecognitionItemId,
-                        config: { ...config, roi: rect },
-                        fallback: { retries: 2, onExhausted: 'unknown' },
-                      },
-                    ],
-              };
               void run(
                 () => planApi.saveTemplate(plan.id, nextTemplate),
                 '识别区域已保存',
