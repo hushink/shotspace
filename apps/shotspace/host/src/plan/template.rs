@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 
 use super::error::PlanError;
@@ -34,6 +36,45 @@ pub struct MapTemplate {
 }
 
 impl MapTemplate {
+    /// 校验模板名称、识别项与禁用项。
+    pub fn validate(&self) -> Result<(), PlanError> {
+        if self.id.0.trim().is_empty() {
+            return Err(PlanError::EmptyId("地图模板"));
+        }
+        if self.name.chars().count() > super::TEMPLATE_NAME_MAX_CHARS {
+            return Err(PlanError::NameTooLong {
+                field: "地图模板",
+                max: super::TEMPLATE_NAME_MAX_CHARS,
+            });
+        }
+
+        let mut items = HashSet::new();
+        for config in &self.recognition_items {
+            if !items.insert(config.item) {
+                return Err(PlanError::DuplicateRecognitionItem { item: config.item });
+            }
+            config.validate()?;
+        }
+
+        let mut disabled_items = HashSet::new();
+        for item in &self.disabled_items {
+            if !disabled_items.insert(*item) {
+                return Err(PlanError::DuplicateDisabledItem(*item));
+            }
+            if item.required() {
+                return Err(PlanError::CannotDisableRequiredItem(*item));
+            }
+            if self.is_default {
+                return Err(PlanError::DefaultTemplateCannotDisable);
+            }
+            if self.config(*item).is_some() {
+                return Err(PlanError::ItemBothOverriddenAndDisabled(*item));
+            }
+        }
+
+        Ok(())
+    }
+
     /// 查找本模板覆盖的指定识别项。
     pub fn config(&self, item: RecognitionItemId) -> Option<&RecognitionItemConfig> {
         self.recognition_items

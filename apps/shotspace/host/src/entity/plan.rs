@@ -1,4 +1,4 @@
-//! 方案记录实体；方案本体以 JSON 保存，元数据用于列表与排序。
+//! 方案元数据实体。
 
 use sea_orm::entity::prelude::*;
 
@@ -17,8 +17,6 @@ pub struct Model {
     /// 方案库中的位置。
     #[sea_orm(indexed)]
     pub position: i64,
-    /// 方案完整 JSON。
-    pub plan_json: String,
     /// 创建时间（Unix 毫秒）。
     pub created_at: i64,
     /// 最近修改时间（Unix 毫秒）。

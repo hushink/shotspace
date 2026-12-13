@@ -16,9 +16,6 @@ pub use lease::*;
 pub use recognition::*;
 pub use state::*;
 
-use self::instance::{Instance, InstanceId, RuntimeStatus};
-use self::state::RuntimeState;
-
 /// 运行时管理器：总开关、生命周期与实例集合。
 ///
 /// 本阶段只管理状态与实例集合；窗口扫描、前台租约、识别与执行由后续模块接入。

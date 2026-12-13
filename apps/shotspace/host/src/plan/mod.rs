@@ -102,6 +102,10 @@ impl Plan {
 
     /// 校验方案结构、命名与引用关系；不检查必录项是否已配置。
     pub fn validate(&self) -> Result<(), PlanError> {
+        if self.id.0.trim().is_empty() {
+            return Err(PlanError::EmptyId("方案"));
+        }
+
         let name_chars = self.name.chars().count();
         if !(PLAN_NAME_MIN_CHARS..=PLAN_NAME_MAX_CHARS).contains(&name_chars) {
             return Err(PlanError::PlanNameLength);
@@ -117,120 +121,34 @@ impl Plan {
             return Err(PlanError::MultipleDefaultTemplates);
         }
 
+        let mut template_ids = HashSet::new();
         let mut template_names = HashSet::new();
         for template in &self.map_templates {
-            if template.name.chars().count() > TEMPLATE_NAME_MAX_CHARS {
-                return Err(PlanError::NameTooLong {
-                    field: "地图模板",
-                    max: TEMPLATE_NAME_MAX_CHARS,
-                });
+            template.validate()?;
+            if !template_ids.insert(&template.id) {
+                return Err(PlanError::DuplicateTemplateId(template.id.0.clone()));
             }
             if !template_names.insert(template.name.as_str()) {
                 return Err(PlanError::DuplicateTemplateName(template.name.clone()));
             }
-
-            let mut items = HashSet::new();
-            for config in &template.recognition_items {
-                if !items.insert(config.item) {
-                    return Err(PlanError::DuplicateRecognitionItem { item: config.item });
-                }
-                config.validate()?;
-            }
-
-            let mut disabled_items = HashSet::new();
-            for item in &template.disabled_items {
-                if !disabled_items.insert(*item) {
-                    return Err(PlanError::DuplicateDisabledItem(*item));
-                }
-                if item.required() {
-                    return Err(PlanError::CannotDisableRequiredItem(*item));
-                }
-                if template.is_default {
-                    return Err(PlanError::DefaultTemplateCannotDisable);
-                }
-                if template.config(*item).is_some() {
-                    return Err(PlanError::ItemBothOverriddenAndDisabled(*item));
-                }
-            }
         }
 
+        let known_templates: HashSet<TemplateId> = self
+            .map_templates
+            .iter()
+            .map(|template| template.id.clone())
+            .collect();
+        let mut route_ids = HashSet::new();
         for route in &self.route_plan.routes {
-            if route.name.chars().count() > ROUTE_NAME_MAX_CHARS {
-                return Err(PlanError::NameTooLong {
-                    field: "路线",
-                    max: ROUTE_NAME_MAX_CHARS,
-                });
+            if !route_ids.insert(&route.id) {
+                return Err(PlanError::DuplicateRouteId(route.id.0.clone()));
             }
-
-            let mut stage_ids = HashSet::new();
-            for stage in &route.stages {
-                if !stage_ids.insert(&stage.id) {
-                    return Err(PlanError::DuplicateStageId {
-                        route: route.id.0.clone(),
-                        stage: stage.id.0.clone(),
-                    });
-                }
-                if stage.name.chars().count() > STAGE_NAME_MAX_CHARS {
-                    return Err(PlanError::NameTooLong {
-                        field: "环节",
-                        max: STAGE_NAME_MAX_CHARS,
-                    });
-                }
-                if stage.steps.is_empty() {
-                    return Err(PlanError::EmptyStage(stage.id.0.clone()));
-                }
-                for step in &stage.steps {
-                    if !step.has_recording() {
-                        return Err(PlanError::StepWithoutAction(step.id.0.clone()));
-                    }
-                }
-                if let Some(template_id) = &stage.template_id
-                    && !self
-                        .map_templates
-                        .iter()
-                        .any(|template| &template.id == template_id)
-                {
-                    return Err(PlanError::UnknownStageTemplate {
-                        stage: stage.id.0.clone(),
-                        template: template_id.0.clone(),
-                    });
-                }
-            }
+            route.validate(&known_templates)?;
         }
 
-        if self.purchase_items.items.len() > MAX_PURCHASE_ITEMS {
-            return Err(PlanError::PurchaseItemLimit);
-        }
-        for item in &self.purchase_items.items {
-            if item.trigger_below >= item.target {
-                return Err(PlanError::InvalidPurchaseTarget(item.name.clone()));
-            }
-        }
-
-        for group in &self.window_binding.match_rules.groups {
-            if group.conditions.is_empty() {
-                return Err(PlanError::EmptyRuleGroup(group.name.clone()));
-            }
-        }
-
-        for (label, range) in [
-            (
-                "NPC 接近范围",
-                self.other_settings.distance_and_wait.npc_approach,
-            ),
-            (
-                "回城等待",
-                self.other_settings.distance_and_wait.return_wait,
-            ),
-            (
-                "中转地图等待",
-                self.other_settings.distance_and_wait.transfer_wait,
-            ),
-        ] {
-            if range.min > range.max {
-                return Err(PlanError::InvalidRange(label));
-            }
-        }
+        self.purchase_items.validate()?;
+        self.window_binding.validate()?;
+        self.other_settings.validate()?;
 
         Ok(())
     }
@@ -525,7 +443,7 @@ impl PlanLibrary {
     }
 }
 
-fn validate_plan_name(name: &str) -> Result<(), PlanError> {
+pub(crate) fn validate_plan_name(name: &str) -> Result<(), PlanError> {
     let length = name.chars().count();
     if (PLAN_NAME_MIN_CHARS..=PLAN_NAME_MAX_CHARS).contains(&length) {
         Ok(())
@@ -1476,5 +1394,50 @@ mod tests {
 
         let decoded: RecognitionItemConfig = serde_json::from_value(json).expect("反序列化");
         assert_eq!(decoded, config);
+    }
+
+    #[test]
+    fn validate_rejects_an_empty_plan_id() {
+        let mut plan = sample_plan();
+        plan.id = PlanId::from("");
+
+        assert_eq!(plan.validate(), Err(PlanError::EmptyId("方案")));
+    }
+
+    #[test]
+    fn validate_rejects_duplicate_template_ids() {
+        let mut plan = sample_plan();
+        let duplicate = plan.map_templates[0].id.clone();
+        plan.map_templates[1].id = duplicate.clone();
+
+        assert_eq!(
+            plan.validate(),
+            Err(PlanError::DuplicateTemplateId(duplicate.0))
+        );
+    }
+
+    #[test]
+    fn validate_rejects_duplicate_route_ids() {
+        let mut plan = sample_plan();
+        let duplicate = plan.route_plan.routes[0].clone();
+        plan.route_plan.routes.push(duplicate);
+
+        assert_eq!(
+            plan.validate(),
+            Err(PlanError::DuplicateRouteId("route-1".into()))
+        );
+    }
+
+    #[test]
+    fn validate_rejects_duplicate_step_ids() {
+        let mut plan = sample_plan();
+        let stage = &mut plan.route_plan.routes[0].stages[0];
+        let duplicate = stage.steps[0].id.clone();
+        stage.steps[1].id = duplicate.clone();
+
+        assert_eq!(
+            plan.validate(),
+            Err(PlanError::DuplicateStepId(duplicate.0))
+        );
     }
 }

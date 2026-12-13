@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use super::error::PlanError;
 use super::ids::RuleGroupId;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,6 +112,18 @@ impl Default for WindowBinding {
             scan_interval_seconds: 60,
             game_root: None,
         }
+    }
+}
+
+impl WindowBinding {
+    /// 校验规则组与扫描周期。
+    pub fn validate(&self) -> Result<(), PlanError> {
+        for group in &self.match_rules.groups {
+            if group.conditions.is_empty() {
+                return Err(PlanError::EmptyRuleGroup(group.name.clone()));
+            }
+        }
+        Ok(())
     }
 }
 

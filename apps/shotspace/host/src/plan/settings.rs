@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use super::error::PlanError;
 use super::ids::PurchaseItemId;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,6 +53,21 @@ impl Default for PurchaseItems {
             restock_threshold: 2,
             items: Vec::new(),
         }
+    }
+}
+
+impl PurchaseItems {
+    /// 校验补货条目数量与目标值。
+    pub fn validate(&self) -> Result<(), PlanError> {
+        if self.items.len() > super::MAX_PURCHASE_ITEMS {
+            return Err(PlanError::PurchaseItemLimit);
+        }
+        for item in &self.items {
+            if item.trigger_below >= item.target {
+                return Err(PlanError::InvalidPurchaseTarget(item.name.clone()));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -208,6 +224,22 @@ pub struct OtherSettings {
     pub distance_and_wait: DistanceAndWait,
     /// 日志与提醒
     pub logging_and_alerts: LoggingAndAlerts,
+}
+
+impl OtherSettings {
+    /// 校验各取值范围。
+    pub fn validate(&self) -> Result<(), PlanError> {
+        for (label, range) in [
+            ("NPC 接近范围", self.distance_and_wait.npc_approach),
+            ("回城等待", self.distance_and_wait.return_wait),
+            ("中转地图等待", self.distance_and_wait.transfer_wait),
+        ] {
+            if range.min > range.max {
+                return Err(PlanError::InvalidRange(label));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// 回城与物品。

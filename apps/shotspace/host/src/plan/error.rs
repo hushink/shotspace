@@ -13,8 +13,16 @@ pub enum PlanError {
     PlanNotFound(String),
     #[error("{field}名称超过 {max} 个字符")]
     NameTooLong { field: &'static str, max: usize },
+    #[error("{0} ID 不能为空")]
+    EmptyId(&'static str),
     #[error("地图模板名称「{0}」重复")]
     DuplicateTemplateName(String),
+    #[error("地图模板 ID「{0}」重复")]
+    DuplicateTemplateId(String),
+    #[error("路线 ID「{0}」重复")]
+    DuplicateRouteId(String),
+    #[error("步骤 ID「{0}」重复")]
+    DuplicateStepId(String),
     #[error("必录项 {0:?} 不可禁用")]
     CannotDisableRequiredItem(RecognitionItemId),
     #[error("识别项 {0:?} 同时被覆盖和禁用")]

@@ -1,15 +1,26 @@
-//! 方案持久化：SeaORM 实体 + SQLite。
+//! 方案持久化：按领域拆表，SeaORM + SQLite。
 
+use std::collections::HashSet;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use sea_orm::{
-    ActiveModelTrait, ConnectOptions, Database as SeaDatabase, DatabaseConnection, DbErr,
-    EntityTrait, PaginatorTrait, QueryOrder, Set, SqlErr,
+    ActiveModelTrait, ConnectOptions, ConnectionTrait, Database as SeaDatabase, DatabaseConnection,
+    DbErr, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, Set, SqlErr, TransactionTrait,
 };
 use thiserror::Error;
 
-use crate::entity::plan as plan_entity;
-use crate::plan::{MAX_PLANS, Plan, PlanError, PlanLibrary};
+use crate::entity::{
+    map_template, plan as plan_entity, plan_settings, purchase_item, route, stage, step,
+};
+use crate::plan::{
+    DistanceAndWait, InputEvent, LoggingAndAlerts, MAX_PLANS, MapTemplate, OtherSettings, Plan,
+    PlanError, PlanId, PlanLibrary, Point, PurchaseItem, PurchaseItemId, PurchaseItems,
+    PurchaseRule, RecognitionItemConfig, RecognitionItemId, RedNameHandling, ReturnAndItems,
+    ReturnItemNames, ReturnTrigger, RotationStrategy, Route, RouteId, RoutePlan, RouteRotationMode,
+    RunCycle, Stage, StageId, StageKind, Step, StepId, TemplateId, TimeOfDay, TimeWindow,
+    ValueRange, WindowBinding, validate_plan_name,
+};
 
 /// 方案存储错误。
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -29,6 +40,24 @@ pub enum StoreError {
     /// 方案名称重复。
     #[error("方案名称「{0}」已存在")]
     DuplicatePlanName(String),
+    /// 方案不存在。
+    #[error("方案不存在：{0}")]
+    MissingPlan(String),
+    /// 方案设置行缺失。
+    #[error("方案设置缺失：{0}")]
+    MissingSettings(String),
+    /// 路线不存在。
+    #[error("路线不存在：{0}")]
+    MissingRoute(String),
+    /// 环节不存在。
+    #[error("环节不存在：{0}")]
+    MissingStage(String),
+    /// 模板仍被环节引用。
+    #[error("地图模板仍被环节引用，不能删除：{0}")]
+    TemplateInUse(String),
+    /// 存储中的字段无法还原。
+    #[error("方案数据无效：{0}")]
+    InvalidData(String),
 }
 
 impl From<DbErr> for StoreError {
@@ -45,6 +74,12 @@ pub struct Database {
 async fn ensure_schema(db: &DatabaseConnection) -> Result<(), DbErr> {
     db.get_schema_builder()
         .register(plan_entity::Entity)
+        .register(plan_settings::Entity)
+        .register(map_template::Entity)
+        .register(route::Entity)
+        .register(stage::Entity)
+        .register(step::Entity)
+        .register(purchase_item::Entity)
         .sync(db)
         .await?;
     Ok(())
@@ -63,8 +98,119 @@ fn connect_options(url: impl Into<String>) -> ConnectOptions {
     options
 }
 
-fn decode(row: plan_entity::Model) -> Result<Plan, StoreError> {
-    serde_json::from_str(&row.plan_json).map_err(|error| StoreError::Json(error.to_string()))
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_millis() as i64)
+}
+
+fn json_error(error: serde_json::Error) -> StoreError {
+    StoreError::Json(error.to_string())
+}
+
+fn to_json<T: serde::Serialize>(value: &T) -> Result<String, StoreError> {
+    serde_json::to_string(value).map_err(json_error)
+}
+
+fn from_json<T: serde::de::DeserializeOwned>(value: &str) -> Result<T, StoreError> {
+    serde_json::from_str(value).map_err(json_error)
+}
+
+fn to_u32(value: i64, field: &'static str) -> Result<u32, StoreError> {
+    u32::try_from(value).map_err(|_| StoreError::InvalidData(format!("{field} 超出范围")))
+}
+
+fn to_u8(value: i64, field: &'static str) -> Result<u8, StoreError> {
+    u8::try_from(value).map_err(|_| StoreError::InvalidData(format!("{field} 超出范围")))
+}
+
+fn rotation_mode_to_str(mode: RouteRotationMode) -> &'static str {
+    match mode {
+        RouteRotationMode::Sequential => "sequential",
+        RouteRotationMode::Random => "random",
+        RouteRotationMode::Ai => "ai",
+    }
+}
+
+fn rotation_mode_from_str(value: &str) -> Result<RouteRotationMode, StoreError> {
+    match value {
+        "sequential" => Ok(RouteRotationMode::Sequential),
+        "random" => Ok(RouteRotationMode::Random),
+        "ai" => Ok(RouteRotationMode::Ai),
+        _ => Err(StoreError::InvalidData(format!("未知轮转模式：{value}"))),
+    }
+}
+
+fn stage_kind_to_str(kind: StageKind) -> &'static str {
+    match kind {
+        StageKind::Transfer => "transfer",
+        StageKind::Grind => "grind",
+        StageKind::Purchase => "purchase",
+        StageKind::Loot => "loot",
+        StageKind::Return => "return",
+        StageKind::Other => "other",
+    }
+}
+
+fn stage_kind_from_str(value: &str) -> Result<StageKind, StoreError> {
+    match value {
+        "transfer" => Ok(StageKind::Transfer),
+        "grind" => Ok(StageKind::Grind),
+        "purchase" => Ok(StageKind::Purchase),
+        "loot" => Ok(StageKind::Loot),
+        "return" => Ok(StageKind::Return),
+        "other" => Ok(StageKind::Other),
+        _ => Err(StoreError::InvalidData(format!("未知环节类型：{value}"))),
+    }
+}
+
+fn purchase_rule_to_str(rule: &PurchaseRule) -> &'static str {
+    match rule {
+        PurchaseRule::SystemLinked => "systemLinked",
+        PurchaseRule::Manual => "manual",
+    }
+}
+
+fn purchase_rule_from_str(value: &str) -> Result<PurchaseRule, StoreError> {
+    match value {
+        "systemLinked" => Ok(PurchaseRule::SystemLinked),
+        "manual" => Ok(PurchaseRule::Manual),
+        _ => Err(StoreError::InvalidData(format!("未知补货规则：{value}"))),
+    }
+}
+
+fn time_window_minutes(window: Option<&TimeWindow>) -> (Option<i64>, Option<i64>) {
+    match window {
+        Some(window) => (
+            Some(i64::from(window.start.hour) * 60 + i64::from(window.start.minute)),
+            Some(i64::from(window.end.hour) * 60 + i64::from(window.end.minute)),
+        ),
+        None => (None, None),
+    }
+}
+
+fn minute_to_time(value: i64) -> Result<TimeOfDay, StoreError> {
+    if !(0..24 * 60).contains(&value) {
+        return Err(StoreError::InvalidData(format!("时段分钟数越界：{value}")));
+    }
+    Ok(TimeOfDay {
+        hour: (value / 60) as u8,
+        minute: (value % 60) as u8,
+    })
+}
+
+fn time_window_from_row(
+    start: Option<i64>,
+    end: Option<i64>,
+) -> Result<Option<TimeWindow>, StoreError> {
+    match (start, end) {
+        (None, None) => Ok(None),
+        (Some(start), Some(end)) => Ok(Some(TimeWindow {
+            start: minute_to_time(start)?,
+            end: minute_to_time(end)?,
+        })),
+        _ => Err(StoreError::InvalidData("路线时段不完整".into())),
+    }
 }
 
 fn is_unique_violation(error: &DbErr) -> bool {
@@ -79,6 +225,296 @@ fn map_write_error(plan: &Plan, error: DbErr) -> StoreError {
     } else {
         StoreError::Database(error.to_string())
     }
+}
+
+async fn ensure_plan<C: ConnectionTrait>(db: &C, plan_id: &str) -> Result<(), StoreError> {
+    plan_entity::Entity::find_by_id(plan_id.to_owned())
+        .one(db)
+        .await?
+        .ok_or_else(|| StoreError::MissingPlan(plan_id.to_owned()))?;
+    Ok(())
+}
+
+async fn touch_plan<C: ConnectionTrait>(db: &C, plan_id: &str) -> Result<(), StoreError> {
+    let row = plan_entity::Entity::find_by_id(plan_id.to_owned())
+        .one(db)
+        .await?
+        .ok_or_else(|| StoreError::MissingPlan(plan_id.to_owned()))?;
+    let mut active: plan_entity::ActiveModel = row.into();
+    active.updated_at = Set(now_ms());
+    active.update(db).await?;
+    Ok(())
+}
+
+async fn settings_row<C: ConnectionTrait>(
+    db: &C,
+    plan_id: &str,
+) -> Result<plan_settings::Model, StoreError> {
+    plan_settings::Entity::find_by_id(plan_id.to_owned())
+        .one(db)
+        .await?
+        .ok_or_else(|| StoreError::MissingSettings(plan_id.to_owned()))
+}
+
+async fn template_ids<C: ConnectionTrait>(
+    db: &C,
+    plan_id: &str,
+) -> Result<HashSet<TemplateId>, StoreError> {
+    let rows = map_template::Entity::find()
+        .filter(map_template::COLUMN.plan_id.eq(plan_id))
+        .all(db)
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| TemplateId::from(row.template_id))
+        .collect())
+}
+
+fn settings_active_model(plan: &Plan) -> Result<plan_settings::ActiveModel, StoreError> {
+    Ok(plan_settings::ActiveModel {
+        plan_id: Set(plan.id.0.clone()),
+        scan_interval_seconds: Set(i64::from(plan.window_binding.scan_interval_seconds)),
+        game_root: Set(plan.window_binding.game_root.clone()),
+        match_rules_json: Set(to_json(&plan.window_binding.match_rules)?),
+        excluded_fingerprints_json: Set(to_json(
+            &plan.window_binding.excluded_window_fingerprints,
+        )?),
+        rotation_mode: Set(rotation_mode_to_str(plan.route_plan.rotation.mode).into()),
+        loop_forever: Set(plan.route_plan.rotation.loop_forever),
+        route_retries: Set(i64::from(plan.route_plan.rotation.retries)),
+        allow_slot_override: Set(plan.route_plan.rotation.allow_slot_override),
+        purchase_auto: Set(plan.purchase_items.auto_purchase),
+        purchase_refresh_interval_seconds: Set(i64::from(
+            plan.purchase_items.refresh_interval_seconds,
+        )),
+        restock_threshold: Set(i64::from(plan.purchase_items.restock_threshold)),
+        return_stone: Set(plan
+            .other_settings
+            .return_and_items
+            .item_names
+            .return_stone
+            .clone()),
+        random_teleport_stone: Set(plan
+            .other_settings
+            .return_and_items
+            .item_names
+            .random_teleport_stone
+            .clone()),
+        red_name_cleaner: Set(plan
+            .other_settings
+            .return_and_items
+            .item_names
+            .red_name_cleaner
+            .clone()),
+        no_monster_seconds: Set(i64::from(
+            plan.other_settings
+                .return_and_items
+                .trigger
+                .no_monster_seconds,
+        )),
+        stay_limit_minutes: Set(i64::from(
+            plan.other_settings
+                .return_and_items
+                .trigger
+                .stay_limit_minutes,
+        )),
+        auto_return_on_stage_failure: Set(plan
+            .other_settings
+            .return_and_items
+            .trigger
+            .auto_return_on_stage_failure),
+        red_detect_and_clean: Set(plan.other_settings.red_name.detect_and_clean),
+        red_wait_after_use_seconds: Set(i64::from(
+            plan.other_settings.red_name.wait_after_use_seconds,
+        )),
+        run_minutes: Set(i64::from(plan.other_settings.run_cycle.run_minutes)),
+        rest_minutes: Set(i64::from(plan.other_settings.run_cycle.rest_minutes)),
+        npc_approach_min: Set(i64::from(
+            plan.other_settings.distance_and_wait.npc_approach.min,
+        )),
+        npc_approach_max: Set(i64::from(
+            plan.other_settings.distance_and_wait.npc_approach.max,
+        )),
+        return_wait_min: Set(i64::from(
+            plan.other_settings.distance_and_wait.return_wait.min,
+        )),
+        return_wait_max: Set(i64::from(
+            plan.other_settings.distance_and_wait.return_wait.max,
+        )),
+        transfer_wait_min: Set(i64::from(
+            plan.other_settings.distance_and_wait.transfer_wait.min,
+        )),
+        transfer_wait_max: Set(i64::from(
+            plan.other_settings.distance_and_wait.transfer_wait.max,
+        )),
+        log_detailed_on_error: Set(plan.other_settings.logging_and_alerts.detailed_on_error),
+        log_resume_after_reconnect: Set(plan
+            .other_settings
+            .logging_and_alerts
+            .resume_after_reconnect),
+        log_notify_on_restock_failure: Set(plan
+            .other_settings
+            .logging_and_alerts
+            .notify_on_restock_failure),
+        log_retention_days: Set(i64::from(
+            plan.other_settings.logging_and_alerts.retention_days,
+        )),
+        ..Default::default()
+    })
+}
+
+async fn insert_steps<C: ConnectionTrait>(
+    db: &C,
+    stage_ref: i64,
+    steps: &[Step],
+) -> Result<(), StoreError> {
+    for (position, step) in steps.iter().enumerate() {
+        let (coordinate_x, coordinate_y) = match &step.coordinate {
+            Some(point) => (Some(i64::from(point.x)), Some(i64::from(point.y))),
+            None => (None, None),
+        };
+        let input_json = step.input.as_ref().map(to_json).transpose()?;
+        step::ActiveModel {
+            stage_ref: Set(stage_ref),
+            step_id: Set(step.id.0.clone()),
+            name: Set(step.name.clone()),
+            position: Set(position as i64),
+            coordinate_x: Set(coordinate_x),
+            coordinate_y: Set(coordinate_y),
+            input_json: Set(input_json),
+            ..Default::default()
+        }
+        .insert(db)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn insert_stages<C: ConnectionTrait>(
+    db: &C,
+    route_ref: i64,
+    stages: &[Stage],
+) -> Result<(), StoreError> {
+    for (position, stage) in stages.iter().enumerate() {
+        let row = stage::ActiveModel {
+            route_ref: Set(route_ref),
+            stage_id: Set(stage.id.0.clone()),
+            name: Set(stage.name.clone()),
+            kind: Set(stage_kind_to_str(stage.kind).into()),
+            map_name: Set(stage.map_name.clone()),
+            template_id: Set(stage.template_id.as_ref().map(|id| id.0.clone())),
+            position: Set(position as i64),
+            ..Default::default()
+        }
+        .insert(db)
+        .await?;
+        insert_steps(db, row.id, &stage.steps).await?;
+    }
+    Ok(())
+}
+
+async fn insert_purchase_item<C: ConnectionTrait>(
+    db: &C,
+    plan_id: &str,
+    item: &PurchaseItem,
+    position: i64,
+) -> Result<(), StoreError> {
+    purchase_item::ActiveModel {
+        plan_id: Set(plan_id.to_owned()),
+        item_id: Set(item.id.0.clone()),
+        name: Set(item.name.clone()),
+        rule: Set(purchase_rule_to_str(&item.rule).into()),
+        trigger_below: Set(i64::from(item.trigger_below)),
+        target: Set(i64::from(item.target)),
+        enabled: Set(item.enabled),
+        position: Set(position),
+        ..Default::default()
+    }
+    .insert(db)
+    .await?;
+    Ok(())
+}
+
+async fn delete_plan_children<C: ConnectionTrait>(db: &C, plan_id: &str) -> Result<(), StoreError> {
+    let routes = route::Entity::find()
+        .filter(route::COLUMN.plan_id.eq(plan_id))
+        .all(db)
+        .await?;
+    for route_row in routes {
+        let stages = stage::Entity::find()
+            .filter(stage::COLUMN.route_ref.eq(route_row.id))
+            .all(db)
+            .await?;
+        for stage_row in stages {
+            step::Entity::delete_many()
+                .filter(step::COLUMN.stage_ref.eq(stage_row.id))
+                .exec(db)
+                .await?;
+        }
+        stage::Entity::delete_many()
+            .filter(stage::COLUMN.route_ref.eq(route_row.id))
+            .exec(db)
+            .await?;
+    }
+    route::Entity::delete_many()
+        .filter(route::COLUMN.plan_id.eq(plan_id))
+        .exec(db)
+        .await?;
+    map_template::Entity::delete_many()
+        .filter(map_template::COLUMN.plan_id.eq(plan_id))
+        .exec(db)
+        .await?;
+    purchase_item::Entity::delete_many()
+        .filter(purchase_item::COLUMN.plan_id.eq(plan_id))
+        .exec(db)
+        .await?;
+    Ok(())
+}
+
+fn stage_from_row(row: stage::Model, steps: Vec<step::Model>) -> Result<Stage, StoreError> {
+    Ok(Stage {
+        id: StageId::from(row.stage_id),
+        name: row.name,
+        kind: stage_kind_from_str(&row.kind)?,
+        map_name: row.map_name,
+        template_id: row.template_id.map(TemplateId::from),
+        steps: steps
+            .into_iter()
+            .map(step_from_row)
+            .collect::<Result<_, _>>()?,
+    })
+}
+
+fn step_from_row(row: step::Model) -> Result<Step, StoreError> {
+    let coordinate = match (row.coordinate_x, row.coordinate_y) {
+        (Some(x), Some(y)) => Some(Point {
+            x: to_u32(x, "步骤坐标 X")?,
+            y: to_u32(y, "步骤坐标 Y")?,
+        }),
+        (None, None) => None,
+        _ => return Err(StoreError::InvalidData("步骤坐标不完整".into())),
+    };
+    let input = row
+        .input_json
+        .map(|json| from_json::<Vec<InputEvent>>(&json))
+        .transpose()?;
+    Ok(Step {
+        id: StepId::from(row.step_id),
+        name: row.name,
+        coordinate,
+        input,
+    })
+}
+
+fn purchase_item_from_row(model: purchase_item::Model) -> Result<PurchaseItem, StoreError> {
+    Ok(PurchaseItem {
+        id: PurchaseItemId::from(model.item_id),
+        name: model.name,
+        rule: purchase_rule_from_str(&model.rule)?,
+        trigger_below: to_u32(model.trigger_below, "补货阈值")?,
+        target: to_u32(model.target, "补货目标")?,
+        enabled: model.enabled,
+    })
 }
 
 impl Database {
@@ -106,82 +542,796 @@ impl Database {
             .order_by_asc(plan_entity::COLUMN.position)
             .all(&self.db)
             .await?;
-        let plans = rows
-            .into_iter()
-            .map(decode)
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut plans = Vec::with_capacity(rows.len());
+        for row in rows {
+            plans.push(self.load_plan_from_row(row).await?);
+        }
         Ok(PlanLibrary { plans })
     }
 
     /// 读取单个方案。
     pub async fn load_plan(&self, id: &str) -> Result<Option<Plan>, StoreError> {
-        plan_entity::Entity::find_by_id(id.to_owned())
-            .one(&self.db)
-            .await?
-            .map(decode)
-            .transpose()
-    }
-
-    /// 新增或更新方案；新方案追加到方案库末尾。
-    pub async fn save_plan(&self, plan: &Plan) -> Result<(), StoreError> {
-        plan.validate()?;
-        let json =
-            serde_json::to_string(plan).map_err(|error| StoreError::Json(error.to_string()))?;
-
-        if let Some(row) = plan_entity::Entity::find_by_id(plan.id.0.clone())
+        match plan_entity::Entity::find_by_id(id.to_owned())
             .one(&self.db)
             .await?
         {
-            let mut active: plan_entity::ActiveModel = row.into();
-            active.name = Set(plan.name.clone());
-            active.enabled = Set(plan.enabled);
-            active.plan_json = Set(json);
-            active.updated_at = Set(plan.updated_at);
-            active
-                .update(&self.db)
-                .await
-                .map_err(|error| map_write_error(plan, error))?;
-            return Ok(());
+            Some(row) => Ok(Some(self.load_plan_from_row(row).await?)),
+            None => Ok(None),
+        }
+    }
+
+    async fn load_plan_from_row(&self, row: plan_entity::Model) -> Result<Plan, StoreError> {
+        let settings = settings_row(&self.db, &row.id).await?;
+        let templates = map_template::Entity::find()
+            .filter(map_template::COLUMN.plan_id.eq(&row.id))
+            .order_by_asc(map_template::COLUMN.position)
+            .all(&self.db)
+            .await?;
+        let routes = route::Entity::find()
+            .filter(route::COLUMN.plan_id.eq(&row.id))
+            .order_by_asc(route::COLUMN.position)
+            .all(&self.db)
+            .await?;
+        let purchase_items = purchase_item::Entity::find()
+            .filter(purchase_item::COLUMN.plan_id.eq(&row.id))
+            .order_by_asc(purchase_item::COLUMN.position)
+            .all(&self.db)
+            .await?;
+
+        let mut map_templates = Vec::with_capacity(templates.len());
+        for template in templates {
+            map_templates.push(MapTemplate {
+                id: TemplateId::from(template.template_id),
+                name: template.name,
+                is_default: template.is_default,
+                recognition_items: from_json::<Vec<RecognitionItemConfig>>(
+                    &template.recognition_items_json,
+                )?,
+                disabled_items: from_json::<Vec<RecognitionItemId>>(&template.disabled_items_json)?,
+            });
         }
 
-        let count = plan_entity::Entity::find().count(&self.db).await?;
-        if count as usize >= MAX_PLANS {
-            return Err(StoreError::PlanLimit(MAX_PLANS));
+        let mut plan_routes = Vec::with_capacity(routes.len());
+        for route_row in routes {
+            let stages = stage::Entity::find()
+                .filter(stage::COLUMN.route_ref.eq(route_row.id))
+                .order_by_asc(stage::COLUMN.position)
+                .all(&self.db)
+                .await?;
+            let mut plan_stages = Vec::with_capacity(stages.len());
+            for stage_row in stages {
+                let steps = step::Entity::find()
+                    .filter(step::COLUMN.stage_ref.eq(stage_row.id))
+                    .order_by_asc(step::COLUMN.position)
+                    .all(&self.db)
+                    .await?;
+                plan_stages.push(stage_from_row(stage_row, steps)?);
+            }
+            plan_routes.push(Route {
+                id: RouteId::from(route_row.route_id),
+                name: route_row.name,
+                enabled: route_row.enabled,
+                time_window: time_window_from_row(
+                    route_row.time_start_minute,
+                    route_row.time_end_minute,
+                )?,
+                stages: plan_stages,
+            });
         }
-        let position = plan_entity::Entity::find()
-            .order_by_desc(plan_entity::COLUMN.position)
-            .one(&self.db)
-            .await?
-            .map_or(0, |row| row.position + 1);
 
-        plan_entity::ActiveModel {
+        Ok(Plan {
+            id: PlanId::from(row.id),
+            name: row.name,
+            enabled: row.enabled,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+            window_binding: WindowBinding {
+                match_rules: from_json(&settings.match_rules_json)?,
+                excluded_window_fingerprints: from_json(&settings.excluded_fingerprints_json)?,
+                scan_interval_seconds: to_u32(settings.scan_interval_seconds, "扫描周期")?,
+                game_root: settings.game_root,
+            },
+            map_templates,
+            route_plan: RoutePlan {
+                rotation: RotationStrategy {
+                    mode: rotation_mode_from_str(&settings.rotation_mode)?,
+                    loop_forever: settings.loop_forever,
+                    retries: to_u8(settings.route_retries, "失败重试次数")?,
+                    allow_slot_override: settings.allow_slot_override,
+                },
+                routes: plan_routes,
+            },
+            purchase_items: PurchaseItems {
+                auto_purchase: settings.purchase_auto,
+                refresh_interval_seconds: to_u32(
+                    settings.purchase_refresh_interval_seconds,
+                    "补货刷新周期",
+                )?,
+                restock_threshold: to_u32(settings.restock_threshold, "补货阈值")?,
+                items: purchase_items
+                    .into_iter()
+                    .map(purchase_item_from_row)
+                    .collect::<Result<_, _>>()?,
+            },
+            other_settings: OtherSettings {
+                return_and_items: ReturnAndItems {
+                    item_names: ReturnItemNames {
+                        return_stone: settings.return_stone,
+                        random_teleport_stone: settings.random_teleport_stone,
+                        red_name_cleaner: settings.red_name_cleaner,
+                    },
+                    trigger: ReturnTrigger {
+                        no_monster_seconds: to_u32(settings.no_monster_seconds, "无怪秒数")?,
+                        stay_limit_minutes: to_u32(settings.stay_limit_minutes, "停留上限")?,
+                        auto_return_on_stage_failure: settings.auto_return_on_stage_failure,
+                    },
+                },
+                red_name: RedNameHandling {
+                    detect_and_clean: settings.red_detect_and_clean,
+                    wait_after_use_seconds: to_u32(
+                        settings.red_wait_after_use_seconds,
+                        "红名清洗等待",
+                    )?,
+                },
+                run_cycle: RunCycle {
+                    run_minutes: to_u32(settings.run_minutes, "运行分钟数")?,
+                    rest_minutes: to_u32(settings.rest_minutes, "休息分钟数")?,
+                },
+                distance_and_wait: DistanceAndWait {
+                    npc_approach: ValueRange {
+                        min: to_u32(settings.npc_approach_min, "NPC 接近范围")?,
+                        max: to_u32(settings.npc_approach_max, "NPC 接近范围")?,
+                    },
+                    return_wait: ValueRange {
+                        min: to_u32(settings.return_wait_min, "回城等待")?,
+                        max: to_u32(settings.return_wait_max, "回城等待")?,
+                    },
+                    transfer_wait: ValueRange {
+                        min: to_u32(settings.transfer_wait_min, "中转地图等待")?,
+                        max: to_u32(settings.transfer_wait_max, "中转地图等待")?,
+                    },
+                },
+                logging_and_alerts: LoggingAndAlerts {
+                    detailed_on_error: settings.log_detailed_on_error,
+                    resume_after_reconnect: settings.log_resume_after_reconnect,
+                    notify_on_restock_failure: settings.log_notify_on_restock_failure,
+                    retention_days: to_u32(settings.log_retention_days, "日志保留天数")?,
+                },
+            },
+        })
+    }
+
+    /// 新增或完整覆盖一个方案。
+    pub async fn save_plan(&self, plan: &Plan) -> Result<(), StoreError> {
+        plan.validate()?;
+        let settings = settings_active_model(plan)?;
+        let templates = plan
+            .map_templates
+            .iter()
+            .map(|template| {
+                Ok((
+                    to_json(&template.recognition_items)?,
+                    to_json(&template.disabled_items)?,
+                ))
+            })
+            .collect::<Result<Vec<_>, StoreError>>()?;
+
+        let transaction = self
+            .db
+            .begin()
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        let existing = plan_entity::Entity::find_by_id(plan.id.0.clone())
+            .one(&transaction)
+            .await?;
+        let position = match &existing {
+            Some(row) => row.position,
+            None => {
+                let count = plan_entity::Entity::find().count(&transaction).await?;
+                if count as usize >= MAX_PLANS {
+                    return Err(StoreError::PlanLimit(MAX_PLANS));
+                }
+                plan_entity::Entity::find()
+                    .order_by_desc(plan_entity::COLUMN.position)
+                    .one(&transaction)
+                    .await?
+                    .map_or(0, |row| row.position + 1)
+            }
+        };
+
+        let active = plan_entity::ActiveModel {
             id: Set(plan.id.0.clone()),
             name: Set(plan.name.clone()),
             enabled: Set(plan.enabled),
             position: Set(position),
-            plan_json: Set(json),
             created_at: Set(plan.created_at),
             updated_at: Set(plan.updated_at),
             ..Default::default()
+        };
+        if existing.is_some() {
+            active
+                .update(&transaction)
+                .await
+                .map_err(|error| map_write_error(plan, error))?;
+        } else {
+            active
+                .insert(&transaction)
+                .await
+                .map_err(|error| map_write_error(plan, error))?;
         }
-        .insert(&self.db)
-        .await
-        .map_err(|error| map_write_error(plan, error))?;
+
+        plan_settings::Entity::delete_by_id(plan.id.0.clone())
+            .exec(&transaction)
+            .await?;
+        settings.insert(&transaction).await?;
+        delete_plan_children(&transaction, &plan.id.0).await?;
+
+        for (index, (template, (recognition_items, disabled_items))) in
+            plan.map_templates.iter().zip(templates).enumerate()
+        {
+            map_template::ActiveModel {
+                plan_id: Set(plan.id.0.clone()),
+                template_id: Set(template.id.0.clone()),
+                name: Set(template.name.clone()),
+                is_default: Set(template.is_default),
+                position: Set(index as i64),
+                recognition_items_json: Set(recognition_items),
+                disabled_items_json: Set(disabled_items),
+                ..Default::default()
+            }
+            .insert(&transaction)
+            .await?;
+        }
+
+        for (position, route_domain) in plan.route_plan.routes.iter().enumerate() {
+            let (time_start_minute, time_end_minute) =
+                time_window_minutes(route_domain.time_window.as_ref());
+            let route_row = route::ActiveModel {
+                plan_id: Set(plan.id.0.clone()),
+                route_id: Set(route_domain.id.0.clone()),
+                name: Set(route_domain.name.clone()),
+                enabled: Set(route_domain.enabled),
+                position: Set(position as i64),
+                time_start_minute: Set(time_start_minute),
+                time_end_minute: Set(time_end_minute),
+                ..Default::default()
+            }
+            .insert(&transaction)
+            .await?;
+            insert_stages(&transaction, route_row.id, &route_domain.stages).await?;
+        }
+
+        for (position, item) in plan.purchase_items.items.iter().enumerate() {
+            insert_purchase_item(&transaction, &plan.id.0, item, position as i64).await?;
+        }
+
+        transaction.commit().await?;
         Ok(())
     }
 
-    /// 删除方案；返回是否真的删除了记录。
-    pub async fn delete_plan(&self, id: &str) -> Result<bool, StoreError> {
-        let result = plan_entity::Entity::delete_by_id(id.to_owned())
-            .exec(&self.db)
+    /// 只更新方案名称与启用状态。
+    pub async fn update_plan_meta(
+        &self,
+        id: &str,
+        name: &str,
+        enabled: bool,
+    ) -> Result<(), StoreError> {
+        validate_plan_name(name)?;
+        let row = plan_entity::Entity::find_by_id(id.to_owned())
+            .one(&self.db)
+            .await?
+            .ok_or_else(|| StoreError::MissingPlan(id.to_owned()))?;
+        let mut active: plan_entity::ActiveModel = row.into();
+        active.name = Set(name.to_owned());
+        active.enabled = Set(enabled);
+        active.updated_at = Set(now_ms());
+        active.update(&self.db).await.map_err(|error| {
+            if is_unique_violation(&error) {
+                StoreError::DuplicatePlanName(name.to_owned())
+            } else {
+                StoreError::Database(error.to_string())
+            }
+        })?;
+        Ok(())
+    }
+
+    /// 只更新窗口绑定。
+    pub async fn save_window_binding(
+        &self,
+        plan_id: &str,
+        binding: &WindowBinding,
+    ) -> Result<(), StoreError> {
+        binding.validate()?;
+        let transaction = self
+            .db
+            .begin()
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        let row = settings_row(&transaction, plan_id).await?;
+        let mut active: plan_settings::ActiveModel = row.into();
+        active.scan_interval_seconds = Set(i64::from(binding.scan_interval_seconds));
+        active.game_root = Set(binding.game_root.clone());
+        active.match_rules_json = Set(to_json(&binding.match_rules)?);
+        active.excluded_fingerprints_json = Set(to_json(&binding.excluded_window_fingerprints)?);
+        active.update(&transaction).await?;
+        touch_plan(&transaction, plan_id).await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// 只更新轮转策略。
+    pub async fn save_rotation(
+        &self,
+        plan_id: &str,
+        rotation: &RotationStrategy,
+    ) -> Result<(), StoreError> {
+        let transaction = self
+            .db
+            .begin()
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        let row = settings_row(&transaction, plan_id).await?;
+        let mut active: plan_settings::ActiveModel = row.into();
+        active.rotation_mode = Set(rotation_mode_to_str(rotation.mode).into());
+        active.loop_forever = Set(rotation.loop_forever);
+        active.route_retries = Set(i64::from(rotation.retries));
+        active.allow_slot_override = Set(rotation.allow_slot_override);
+        active.update(&transaction).await?;
+        touch_plan(&transaction, plan_id).await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// 只更新补货设置与条目。
+    pub async fn save_purchase_items(
+        &self,
+        plan_id: &str,
+        items: &PurchaseItems,
+    ) -> Result<(), StoreError> {
+        items.validate()?;
+        let transaction = self
+            .db
+            .begin()
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        let row = settings_row(&transaction, plan_id).await?;
+        let mut active: plan_settings::ActiveModel = row.into();
+        active.purchase_auto = Set(items.auto_purchase);
+        active.purchase_refresh_interval_seconds = Set(i64::from(items.refresh_interval_seconds));
+        active.restock_threshold = Set(i64::from(items.restock_threshold));
+        active.update(&transaction).await?;
+
+        purchase_item::Entity::delete_many()
+            .filter(purchase_item::COLUMN.plan_id.eq(plan_id))
+            .exec(&transaction)
             .await?;
-        Ok(result.rows_affected > 0)
+        for (position, item) in items.items.iter().enumerate() {
+            insert_purchase_item(&transaction, plan_id, item, position as i64).await?;
+        }
+        touch_plan(&transaction, plan_id).await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// 只更新其他设置。
+    pub async fn save_other_settings(
+        &self,
+        plan_id: &str,
+        settings: &OtherSettings,
+    ) -> Result<(), StoreError> {
+        settings.validate()?;
+        let transaction = self
+            .db
+            .begin()
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        let row = settings_row(&transaction, plan_id).await?;
+        let mut active: plan_settings::ActiveModel = row.into();
+        active.return_stone = Set(settings.return_and_items.item_names.return_stone.clone());
+        active.random_teleport_stone = Set(settings
+            .return_and_items
+            .item_names
+            .random_teleport_stone
+            .clone());
+        active.red_name_cleaner = Set(settings
+            .return_and_items
+            .item_names
+            .red_name_cleaner
+            .clone());
+        active.no_monster_seconds = Set(i64::from(
+            settings.return_and_items.trigger.no_monster_seconds,
+        ));
+        active.stay_limit_minutes = Set(i64::from(
+            settings.return_and_items.trigger.stay_limit_minutes,
+        ));
+        active.auto_return_on_stage_failure = Set(settings
+            .return_and_items
+            .trigger
+            .auto_return_on_stage_failure);
+        active.red_detect_and_clean = Set(settings.red_name.detect_and_clean);
+        active.red_wait_after_use_seconds =
+            Set(i64::from(settings.red_name.wait_after_use_seconds));
+        active.run_minutes = Set(i64::from(settings.run_cycle.run_minutes));
+        active.rest_minutes = Set(i64::from(settings.run_cycle.rest_minutes));
+        active.npc_approach_min = Set(i64::from(settings.distance_and_wait.npc_approach.min));
+        active.npc_approach_max = Set(i64::from(settings.distance_and_wait.npc_approach.max));
+        active.return_wait_min = Set(i64::from(settings.distance_and_wait.return_wait.min));
+        active.return_wait_max = Set(i64::from(settings.distance_and_wait.return_wait.max));
+        active.transfer_wait_min = Set(i64::from(settings.distance_and_wait.transfer_wait.min));
+        active.transfer_wait_max = Set(i64::from(settings.distance_and_wait.transfer_wait.max));
+        active.log_detailed_on_error = Set(settings.logging_and_alerts.detailed_on_error);
+        active.log_resume_after_reconnect = Set(settings.logging_and_alerts.resume_after_reconnect);
+        active.log_notify_on_restock_failure =
+            Set(settings.logging_and_alerts.notify_on_restock_failure);
+        active.log_retention_days = Set(i64::from(settings.logging_and_alerts.retention_days));
+        active.update(&transaction).await?;
+        touch_plan(&transaction, plan_id).await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// 新增或更新单个地图模板。
+    pub async fn save_template(
+        &self,
+        plan_id: &str,
+        template: &MapTemplate,
+    ) -> Result<(), StoreError> {
+        template.validate()?;
+        let transaction = self
+            .db
+            .begin()
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        ensure_plan(&transaction, plan_id).await?;
+        let templates = map_template::Entity::find()
+            .filter(map_template::COLUMN.plan_id.eq(plan_id))
+            .order_by_asc(map_template::COLUMN.position)
+            .all(&transaction)
+            .await?;
+
+        for row in &templates {
+            if row.template_id != template.id.0 && row.name == template.name {
+                return Err(StoreError::Plan(PlanError::DuplicateTemplateName(
+                    template.name.clone(),
+                )));
+            }
+        }
+
+        let recognition_items_json = to_json(&template.recognition_items)?;
+        let disabled_items_json = to_json(&template.disabled_items)?;
+        if template.is_default {
+            for row in &templates {
+                if row.template_id != template.id.0 && row.is_default {
+                    let mut active: map_template::ActiveModel = row.clone().into();
+                    active.is_default = Set(false);
+                    active.update(&transaction).await?;
+                }
+            }
+        }
+
+        if let Some(row) = templates
+            .iter()
+            .find(|row| row.template_id == template.id.0)
+        {
+            let mut active: map_template::ActiveModel = row.clone().into();
+            active.name = Set(template.name.clone());
+            active.is_default = Set(template.is_default);
+            active.recognition_items_json = Set(recognition_items_json);
+            active.disabled_items_json = Set(disabled_items_json);
+            active.update(&transaction).await?;
+        } else {
+            let position = templates
+                .iter()
+                .map(|row| row.position)
+                .max()
+                .map_or(0, |position| position + 1);
+            map_template::ActiveModel {
+                plan_id: Set(plan_id.to_owned()),
+                template_id: Set(template.id.0.clone()),
+                name: Set(template.name.clone()),
+                is_default: Set(template.is_default),
+                position: Set(position),
+                recognition_items_json: Set(recognition_items_json),
+                disabled_items_json: Set(disabled_items_json),
+                ..Default::default()
+            }
+            .insert(&transaction)
+            .await?;
+        }
+
+        touch_plan(&transaction, plan_id).await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// 删除地图模板；仍被环节引用时拒绝。
+    pub async fn delete_template(
+        &self,
+        plan_id: &str,
+        template_id: &str,
+    ) -> Result<(), StoreError> {
+        let transaction = self
+            .db
+            .begin()
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        ensure_plan(&transaction, plan_id).await?;
+        let template = map_template::Entity::find()
+            .filter(map_template::COLUMN.plan_id.eq(plan_id))
+            .filter(map_template::COLUMN.template_id.eq(template_id))
+            .one(&transaction)
+            .await?
+            .ok_or_else(|| PlanError::TemplateNotFound(template_id.to_owned()))?;
+        if template.is_default {
+            return Err(StoreError::Plan(PlanError::CannotDeleteDefaultTemplate));
+        }
+
+        let routes = route::Entity::find()
+            .filter(route::COLUMN.plan_id.eq(plan_id))
+            .all(&transaction)
+            .await?;
+        for route_row in routes {
+            let in_use = stage::Entity::find()
+                .filter(stage::COLUMN.route_ref.eq(route_row.id))
+                .filter(stage::COLUMN.template_id.eq(template_id))
+                .one(&transaction)
+                .await?
+                .is_some();
+            if in_use {
+                return Err(StoreError::TemplateInUse(template_id.to_owned()));
+            }
+        }
+
+        map_template::Entity::delete_by_id(template.id)
+            .exec(&transaction)
+            .await?;
+        touch_plan(&transaction, plan_id).await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// 新增或更新单条路线，并整体替换其环节与步骤。
+    pub async fn save_route(&self, plan_id: &str, route: &Route) -> Result<(), StoreError> {
+        let transaction = self
+            .db
+            .begin()
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        ensure_plan(&transaction, plan_id).await?;
+        let known_templates = template_ids(&transaction, plan_id).await?;
+        route.validate(&known_templates)?;
+
+        let routes = route::Entity::find()
+            .filter(route::COLUMN.plan_id.eq(plan_id))
+            .order_by_asc(route::COLUMN.position)
+            .all(&transaction)
+            .await?;
+        let (time_start_minute, time_end_minute) = time_window_minutes(route.time_window.as_ref());
+        let route_ref = if let Some(row) = routes.iter().find(|row| row.route_id == route.id.0) {
+            let mut active: route::ActiveModel = row.clone().into();
+            active.name = Set(route.name.clone());
+            active.enabled = Set(route.enabled);
+            active.time_start_minute = Set(time_start_minute);
+            active.time_end_minute = Set(time_end_minute);
+            active.update(&transaction).await?;
+            row.id
+        } else {
+            let position = routes
+                .iter()
+                .map(|row| row.position)
+                .max()
+                .map_or(0, |position| position + 1);
+            route::ActiveModel {
+                plan_id: Set(plan_id.to_owned()),
+                route_id: Set(route.id.0.clone()),
+                name: Set(route.name.clone()),
+                enabled: Set(route.enabled),
+                position: Set(position),
+                time_start_minute: Set(time_start_minute),
+                time_end_minute: Set(time_end_minute),
+                ..Default::default()
+            }
+            .insert(&transaction)
+            .await?
+            .id
+        };
+
+        let stages = stage::Entity::find()
+            .filter(stage::COLUMN.route_ref.eq(route_ref))
+            .all(&transaction)
+            .await?;
+        for stage_row in stages {
+            step::Entity::delete_many()
+                .filter(step::COLUMN.stage_ref.eq(stage_row.id))
+                .exec(&transaction)
+                .await?;
+        }
+        stage::Entity::delete_many()
+            .filter(stage::COLUMN.route_ref.eq(route_ref))
+            .exec(&transaction)
+            .await?;
+        insert_stages(&transaction, route_ref, &route.stages).await?;
+
+        touch_plan(&transaction, plan_id).await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// 删除路线及其环节与步骤。
+    pub async fn delete_route(&self, plan_id: &str, route_id: &str) -> Result<(), StoreError> {
+        let transaction = self
+            .db
+            .begin()
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        ensure_plan(&transaction, plan_id).await?;
+        let route = route::Entity::find()
+            .filter(route::COLUMN.plan_id.eq(plan_id))
+            .filter(route::COLUMN.route_id.eq(route_id))
+            .one(&transaction)
+            .await?
+            .ok_or_else(|| StoreError::MissingRoute(route_id.to_owned()))?;
+
+        let stages = stage::Entity::find()
+            .filter(stage::COLUMN.route_ref.eq(route.id))
+            .all(&transaction)
+            .await?;
+        for stage_row in stages {
+            step::Entity::delete_many()
+                .filter(step::COLUMN.stage_ref.eq(stage_row.id))
+                .exec(&transaction)
+                .await?;
+        }
+        stage::Entity::delete_many()
+            .filter(stage::COLUMN.route_ref.eq(route.id))
+            .exec(&transaction)
+            .await?;
+        route::Entity::delete_by_id(route.id)
+            .exec(&transaction)
+            .await?;
+
+        touch_plan(&transaction, plan_id).await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// 新增或更新单个环节，并整体替换其步骤。
+    pub async fn save_stage(
+        &self,
+        plan_id: &str,
+        route_id: &str,
+        stage: &Stage,
+    ) -> Result<(), StoreError> {
+        let transaction = self
+            .db
+            .begin()
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        ensure_plan(&transaction, plan_id).await?;
+        let known_templates = template_ids(&transaction, plan_id).await?;
+        stage.validate(&known_templates)?;
+        let route_row = route::Entity::find()
+            .filter(route::COLUMN.plan_id.eq(plan_id))
+            .filter(route::COLUMN.route_id.eq(route_id))
+            .one(&transaction)
+            .await?
+            .ok_or_else(|| StoreError::MissingRoute(route_id.to_owned()))?;
+
+        let stages = stage::Entity::find()
+            .filter(stage::COLUMN.route_ref.eq(route_row.id))
+            .order_by_asc(stage::COLUMN.position)
+            .all(&transaction)
+            .await?;
+        let stage_ref = if let Some(row) = stages.iter().find(|row| row.stage_id == stage.id.0) {
+            let mut active: stage::ActiveModel = row.clone().into();
+            active.name = Set(stage.name.clone());
+            active.kind = Set(stage_kind_to_str(stage.kind).into());
+            active.map_name = Set(stage.map_name.clone());
+            active.template_id = Set(stage.template_id.as_ref().map(|id| id.0.clone()));
+            active.update(&transaction).await?;
+            row.id
+        } else {
+            let position = stages
+                .iter()
+                .map(|row| row.position)
+                .max()
+                .map_or(0, |position| position + 1);
+            stage::ActiveModel {
+                route_ref: Set(route_row.id),
+                stage_id: Set(stage.id.0.clone()),
+                name: Set(stage.name.clone()),
+                kind: Set(stage_kind_to_str(stage.kind).into()),
+                map_name: Set(stage.map_name.clone()),
+                template_id: Set(stage.template_id.as_ref().map(|id| id.0.clone())),
+                position: Set(position),
+                ..Default::default()
+            }
+            .insert(&transaction)
+            .await?
+            .id
+        };
+
+        step::Entity::delete_many()
+            .filter(step::COLUMN.stage_ref.eq(stage_ref))
+            .exec(&transaction)
+            .await?;
+        insert_steps(&transaction, stage_ref, &stage.steps).await?;
+
+        touch_plan(&transaction, plan_id).await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// 删除环节及其步骤。
+    pub async fn delete_stage(
+        &self,
+        plan_id: &str,
+        route_id: &str,
+        stage_id: &str,
+    ) -> Result<(), StoreError> {
+        let transaction = self
+            .db
+            .begin()
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        ensure_plan(&transaction, plan_id).await?;
+        let route_row = route::Entity::find()
+            .filter(route::COLUMN.plan_id.eq(plan_id))
+            .filter(route::COLUMN.route_id.eq(route_id))
+            .one(&transaction)
+            .await?
+            .ok_or_else(|| StoreError::MissingRoute(route_id.to_owned()))?;
+        let stage_row = stage::Entity::find()
+            .filter(stage::COLUMN.route_ref.eq(route_row.id))
+            .filter(stage::COLUMN.stage_id.eq(stage_id))
+            .one(&transaction)
+            .await?
+            .ok_or_else(|| StoreError::MissingStage(stage_id.to_owned()))?;
+
+        step::Entity::delete_many()
+            .filter(step::COLUMN.stage_ref.eq(stage_row.id))
+            .exec(&transaction)
+            .await?;
+        stage::Entity::delete_by_id(stage_row.id)
+            .exec(&transaction)
+            .await?;
+        touch_plan(&transaction, plan_id).await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// 删除方案及其全部子表。
+    pub async fn delete_plan(&self, id: &str) -> Result<bool, StoreError> {
+        let transaction = self
+            .db
+            .begin()
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        let Some(row) = plan_entity::Entity::find_by_id(id.to_owned())
+            .one(&transaction)
+            .await?
+        else {
+            return Ok(false);
+        };
+        delete_plan_children(&transaction, &row.id).await?;
+        plan_settings::Entity::delete_by_id(row.id.clone())
+            .exec(&transaction)
+            .await?;
+        plan_entity::Entity::delete_by_id(row.id)
+            .exec(&transaction)
+            .await?;
+        transaction.commit().await?;
+        Ok(true)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plan::{
+        InputEvent, MatchCondition, MatchField, MatchOperator, Point, RuleGroup, RuleGroupId,
+        Stage, StageKind, Step, StepId,
+    };
 
     async fn open() -> Database {
         Database::open_in_memory().await.unwrap()
@@ -191,31 +1341,85 @@ mod tests {
         let mut plan = Plan::new(id, name);
         plan.created_at = 1_000;
         plan.updated_at = 2_000;
+        plan.window_binding.scan_interval_seconds = 75;
+        plan.window_binding.game_root = Some("D:/Games/Mir2".into());
+        plan.window_binding.excluded_window_fingerprints = vec!["fp-excluded".into()];
+        plan.window_binding.match_rules.groups.push(RuleGroup {
+            id: RuleGroupId::from("group-1"),
+            name: "主窗口".into(),
+            conditions: vec![MatchCondition {
+                field: MatchField::ProcessName,
+                operator: MatchOperator::Prefix,
+                value: "Mir2".into(),
+            }],
+        });
+        plan.route_plan.rotation = RotationStrategy {
+            mode: RouteRotationMode::Random,
+            loop_forever: false,
+            retries: 3,
+            allow_slot_override: false,
+        };
+        plan.other_settings.run_cycle.run_minutes = 120;
+        plan.other_settings.distance_and_wait.npc_approach = ValueRange { min: 5, max: 9 };
+        plan.purchase_items.items.push(PurchaseItem {
+            id: PurchaseItemId::from("item-1"),
+            name: "金创药".into(),
+            rule: PurchaseRule::Manual,
+            trigger_below: 2,
+            target: 5,
+            enabled: true,
+        });
+        plan.route_plan.routes[0].stages.push(Stage {
+            id: StageId::from("stage-1"),
+            name: "地图循环".into(),
+            kind: StageKind::Grind,
+            map_name: "元素王座".into(),
+            template_id: None,
+            steps: vec![
+                Step {
+                    id: StepId::from("step-1"),
+                    name: "点击".into(),
+                    coordinate: Some(Point { x: 10, y: 20 }),
+                    input: None,
+                },
+                Step {
+                    id: StepId::from("step-2"),
+                    name: "按键".into(),
+                    coordinate: None,
+                    input: Some(vec![
+                        InputEvent::Key {
+                            key: "F2".into(),
+                            pressed: true,
+                        },
+                        InputEvent::Delay { milliseconds: 100 },
+                    ]),
+                },
+            ],
+        });
         plan
     }
 
     #[tokio::test]
-    async fn saves_and_reloads_a_plan() {
-        let store = open().await;
+    async fn saves_and_reloads_every_section() {
+        let db = open().await;
         let plan = sample_plan("plan-1", "方案一");
 
-        store.save_plan(&plan).await.unwrap();
-        let loaded = store.load_plan("plan-1").await.unwrap();
+        db.save_plan(&plan).await.unwrap();
 
-        assert_eq!(loaded, Some(plan));
+        assert_eq!(db.load_plan("plan-1").await.unwrap(), Some(plan));
     }
 
     #[tokio::test]
     async fn updates_an_existing_plan_without_duplicating_it() {
-        let store = open().await;
+        let db = open().await;
         let mut plan = sample_plan("plan-1", "方案一");
-        store.save_plan(&plan).await.unwrap();
+        db.save_plan(&plan).await.unwrap();
 
         plan.name = "方案改".into();
         plan.updated_at = 3_000;
-        store.save_plan(&plan).await.unwrap();
+        db.save_plan(&plan).await.unwrap();
 
-        let library = store.load_library().await.unwrap();
+        let library = db.load_library().await.unwrap();
         assert_eq!(library.plans.len(), 1);
         assert_eq!(library.plans[0].name, "方案改");
         assert_eq!(library.plans[0].updated_at, 3_000);
@@ -223,17 +1427,15 @@ mod tests {
 
     #[tokio::test]
     async fn lists_plans_in_creation_order() {
-        let store = open().await;
-        store
-            .save_plan(&sample_plan("plan-1", "方案一"))
+        let db = open().await;
+        db.save_plan(&sample_plan("plan-1", "方案一"))
             .await
             .unwrap();
-        store
-            .save_plan(&sample_plan("plan-2", "方案二"))
+        db.save_plan(&sample_plan("plan-2", "方案二"))
             .await
             .unwrap();
 
-        let library = store.load_library().await.unwrap();
+        let library = db.load_library().await.unwrap();
 
         assert_eq!(
             library
@@ -246,27 +1448,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn deletes_a_plan() {
-        let store = open().await;
-        store
-            .save_plan(&sample_plan("plan-1", "方案一"))
+    async fn deletes_a_plan_and_all_of_its_rows() {
+        let db = open().await;
+        db.save_plan(&sample_plan("plan-1", "方案一"))
             .await
             .unwrap();
 
-        assert!(store.delete_plan("plan-1").await.unwrap());
-        assert_eq!(store.load_plan("plan-1").await.unwrap(), None);
-        assert!(!store.delete_plan("plan-1").await.unwrap());
+        assert!(db.delete_plan("plan-1").await.unwrap());
+        assert_eq!(db.load_plan("plan-1").await.unwrap(), None);
+        assert!(!db.delete_plan("plan-1").await.unwrap());
     }
 
     #[tokio::test]
     async fn rejects_duplicate_plan_names() {
-        let store = open().await;
-        store
-            .save_plan(&sample_plan("plan-1", "方案一"))
+        let db = open().await;
+        db.save_plan(&sample_plan("plan-1", "方案一"))
             .await
             .unwrap();
 
-        let error = store
+        let error = db
             .save_plan(&sample_plan("plan-2", "方案一"))
             .await
             .unwrap_err();
@@ -276,18 +1476,17 @@ mod tests {
 
     #[tokio::test]
     async fn enforces_the_twenty_plan_limit() {
-        let store = open().await;
+        let db = open().await;
         for index in 0..MAX_PLANS {
-            store
-                .save_plan(&sample_plan(
-                    &format!("plan-{index}"),
-                    &format!("方案{index:02}"),
-                ))
-                .await
-                .unwrap();
+            db.save_plan(&sample_plan(
+                &format!("plan-{index}"),
+                &format!("方案{index:02}"),
+            ))
+            .await
+            .unwrap();
         }
 
-        let error = store
+        let error = db
             .save_plan(&sample_plan("plan-overflow", "溢出方案"))
             .await
             .unwrap_err();
@@ -296,15 +1495,172 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rejects_an_invalid_plan() {
-        let store = open().await;
+    async fn rejects_an_invalid_plan_before_writing() {
+        let db = open().await;
+        let mut plan = sample_plan("plan-1", "方案一");
+        plan.route_plan
+            .routes
+            .push(plan.route_plan.routes[0].clone());
 
-        let error = store
-            .save_plan(&sample_plan("plan-short", "短"))
+        let error = db.save_plan(&plan).await.unwrap_err();
+
+        assert_eq!(
+            error,
+            StoreError::Plan(PlanError::DuplicateRouteId("route-1".into()))
+        );
+        assert!(db.load_library().await.unwrap().plans.is_empty());
+    }
+
+    #[tokio::test]
+    async fn updates_plan_meta_without_touching_sections() {
+        let db = open().await;
+        let plan = sample_plan("plan-1", "方案一");
+        db.save_plan(&plan).await.unwrap();
+
+        db.update_plan_meta("plan-1", "方案二", false)
             .await
-            .unwrap_err();
+            .unwrap();
+        let loaded = db.load_plan("plan-1").await.unwrap().unwrap();
 
-        assert_eq!(error, StoreError::Plan(PlanError::PlanNameLength));
+        assert_eq!(loaded.name, "方案二");
+        assert!(!loaded.enabled);
+        assert_eq!(loaded.map_templates, plan.map_templates);
+        assert_eq!(loaded.route_plan, plan.route_plan);
+        assert_eq!(loaded.window_binding, plan.window_binding);
+        assert_eq!(loaded.purchase_items, plan.purchase_items);
+        assert_eq!(loaded.other_settings, plan.other_settings);
+        assert!(loaded.updated_at >= plan.updated_at);
+    }
+
+    #[tokio::test]
+    async fn saves_only_the_window_binding() {
+        let db = open().await;
+        let plan = sample_plan("plan-1", "方案一");
+        db.save_plan(&plan).await.unwrap();
+
+        let mut binding = plan.window_binding.clone();
+        binding.scan_interval_seconds = 99;
+        binding.game_root = None;
+        db.save_window_binding("plan-1", &binding).await.unwrap();
+
+        let loaded = db.load_plan("plan-1").await.unwrap().unwrap();
+        assert_eq!(loaded.window_binding, binding);
+        assert_eq!(loaded.route_plan, plan.route_plan);
+        assert_eq!(loaded.map_templates, plan.map_templates);
+    }
+
+    #[tokio::test]
+    async fn saves_a_template_and_clears_the_previous_default() {
+        let db = open().await;
+        let plan = sample_plan("plan-1", "方案一");
+        db.save_plan(&plan).await.unwrap();
+
+        let template = MapTemplate {
+            id: TemplateId::from("tpl-backup"),
+            name: "备用".into(),
+            is_default: true,
+            recognition_items: Vec::new(),
+            disabled_items: Vec::new(),
+        };
+        db.save_template("plan-1", &template).await.unwrap();
+
+        let loaded = db.load_plan("plan-1").await.unwrap().unwrap();
+        assert_eq!(loaded.map_templates.len(), 2);
+        assert!(
+            loaded
+                .map_templates
+                .iter()
+                .find(|item| item.id.as_str() == "tpl-backup")
+                .unwrap()
+                .is_default
+        );
+        assert!(
+            !loaded
+                .map_templates
+                .iter()
+                .find(|item| item.id.as_str() == "default")
+                .unwrap()
+                .is_default
+        );
+    }
+
+    #[tokio::test]
+    async fn saves_a_route_and_then_a_stage_without_touching_siblings() {
+        let db = open().await;
+        let plan = sample_plan("plan-1", "方案一");
+        db.save_plan(&plan).await.unwrap();
+
+        let mut route = plan.route_plan.routes[0].clone();
+        route.name = "夜间路线".into();
+        route.stages[0].steps.pop();
+        db.save_route("plan-1", &route).await.unwrap();
+
+        let loaded = db.load_plan("plan-1").await.unwrap().unwrap();
+        assert_eq!(loaded.route_plan.routes[0].name, "夜间路线");
+        assert_eq!(loaded.route_plan.routes[0].stages[0].steps.len(), 1);
+        assert_eq!(loaded.purchase_items, plan.purchase_items);
+
+        let mut stage = route.stages[0].clone();
+        stage.name = "新环节".into();
+        stage.steps[0].coordinate = Some(Point { x: 99, y: 88 });
+        db.save_stage("plan-1", "route-1", &stage).await.unwrap();
+
+        let loaded = db.load_plan("plan-1").await.unwrap().unwrap();
+        assert_eq!(loaded.route_plan.routes[0].stages[0].name, "新环节");
+        assert_eq!(
+            loaded.route_plan.routes[0].stages[0].steps[0].coordinate,
+            Some(Point { x: 99, y: 88 })
+        );
+    }
+
+    #[tokio::test]
+    async fn saves_purchase_items_and_other_settings() {
+        let db = open().await;
+        let plan = sample_plan("plan-1", "方案一");
+        db.save_plan(&plan).await.unwrap();
+
+        let mut items = plan.purchase_items.clone();
+        items.items[0].target = 8;
+        db.save_purchase_items("plan-1", &items).await.unwrap();
+
+        let mut settings = plan.other_settings.clone();
+        settings.run_cycle.rest_minutes = 15;
+        db.save_other_settings("plan-1", &settings).await.unwrap();
+
+        let loaded = db.load_plan("plan-1").await.unwrap().unwrap();
+        assert_eq!(loaded.purchase_items, items);
+        assert_eq!(loaded.other_settings, settings);
+        assert_eq!(loaded.route_plan, plan.route_plan);
+    }
+
+    #[tokio::test]
+    async fn deletes_a_stage_route_and_template() {
+        let db = open().await;
+        let plan = sample_plan("plan-1", "方案一");
+        db.save_plan(&plan).await.unwrap();
+
+        let template = MapTemplate {
+            id: TemplateId::from("tpl-backup"),
+            name: "备用".into(),
+            is_default: false,
+            recognition_items: Vec::new(),
+            disabled_items: Vec::new(),
+        };
+        db.save_template("plan-1", &template).await.unwrap();
+
+        db.delete_stage("plan-1", "route-1", "stage-1")
+            .await
+            .unwrap();
+        let loaded = db.load_plan("plan-1").await.unwrap().unwrap();
+        assert!(loaded.route_plan.routes[0].stages.is_empty());
+
+        db.delete_route("plan-1", "route-1").await.unwrap();
+        let loaded = db.load_plan("plan-1").await.unwrap().unwrap();
+        assert!(loaded.route_plan.routes.is_empty());
+
+        db.delete_template("plan-1", "tpl-backup").await.unwrap();
+        let loaded = db.load_plan("plan-1").await.unwrap().unwrap();
+        assert_eq!(loaded.map_templates.len(), 1);
     }
 
     #[tokio::test]

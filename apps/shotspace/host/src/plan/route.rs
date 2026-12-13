@@ -1,5 +1,8 @@
+use std::collections::HashSet;
+
 use serde::{Deserialize, Serialize};
 
+use super::error::PlanError;
 use super::ids::{RouteId, StageId, StepId, TemplateId};
 use super::time::TimeWindow;
 
@@ -56,6 +59,34 @@ pub struct Route {
     pub stages: Vec<Stage>,
 }
 
+impl Route {
+    /// 校验路线名称、环节 ID 唯一性与模板引用。
+    pub fn validate(&self, known_templates: &HashSet<TemplateId>) -> Result<(), PlanError> {
+        if self.id.0.trim().is_empty() {
+            return Err(PlanError::EmptyId("路线"));
+        }
+        if self.name.chars().count() > super::ROUTE_NAME_MAX_CHARS {
+            return Err(PlanError::NameTooLong {
+                field: "路线",
+                max: super::ROUTE_NAME_MAX_CHARS,
+            });
+        }
+
+        let mut stage_ids = HashSet::new();
+        for stage in &self.stages {
+            if !stage_ids.insert(&stage.id) {
+                return Err(PlanError::DuplicateStageId {
+                    route: self.id.0.clone(),
+                    stage: stage.id.0.clone(),
+                });
+            }
+            stage.validate(known_templates)?;
+        }
+
+        Ok(())
+    }
+}
+
 /// 进图路线：路线间轮转策略 + 路线列表。
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -100,6 +131,48 @@ pub struct Stage {
     pub template_id: Option<TemplateId>,
     /// 步骤列表；至少 1 条，顺序即执行顺序。
     pub steps: Vec<Step>,
+}
+
+impl Stage {
+    /// 校验环节名称、步骤与模板引用。
+    pub fn validate(&self, known_templates: &HashSet<TemplateId>) -> Result<(), PlanError> {
+        if self.id.0.trim().is_empty() {
+            return Err(PlanError::EmptyId("环节"));
+        }
+        if self.name.chars().count() > super::STAGE_NAME_MAX_CHARS {
+            return Err(PlanError::NameTooLong {
+                field: "环节",
+                max: super::STAGE_NAME_MAX_CHARS,
+            });
+        }
+        if self.steps.is_empty() {
+            return Err(PlanError::EmptyStage(self.id.0.clone()));
+        }
+
+        let mut step_ids = HashSet::new();
+        for step in &self.steps {
+            if step.id.0.trim().is_empty() {
+                return Err(PlanError::EmptyId("步骤"));
+            }
+            if !step_ids.insert(&step.id) {
+                return Err(PlanError::DuplicateStepId(step.id.0.clone()));
+            }
+            if !step.has_recording() {
+                return Err(PlanError::StepWithoutAction(step.id.0.clone()));
+            }
+        }
+
+        if let Some(template_id) = &self.template_id
+            && !known_templates.contains(template_id)
+        {
+            return Err(PlanError::UnknownStageTemplate {
+                stage: self.id.0.clone(),
+                template: template_id.0.clone(),
+            });
+        }
+
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
