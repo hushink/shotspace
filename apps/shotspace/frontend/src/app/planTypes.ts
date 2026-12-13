@@ -199,6 +199,8 @@ export interface TemplateImageInfo {
 export interface TemplateMatchTestResult {
   matched: boolean;
   similarity: number;
+  colorRatio?: number | null;
+  matchedBy: 'similarity' | 'color' | 'none';
 }
 
 export type BooleanRecognitionMethod =

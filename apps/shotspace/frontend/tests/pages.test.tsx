@@ -642,6 +642,40 @@ describe('map templates', () => {
     expect(screen.getByText('模板匹配命中 · 相似度 0.970')).toBeInTheDocument();
   });
 
+  test('shows the color fallback ratio when the template is below threshold', async () => {
+    const backend = createMockInvoke();
+    const restore = installMockInvoke(async (command, args) => {
+      if (command === 'test_template_match') {
+        return {
+          matched: true,
+          similarity: 0.42,
+          colorRatio: 0.12,
+          matchedBy: 'color',
+        };
+      }
+      return backend(command, args);
+    });
+    try {
+      await renderApp();
+      await activate();
+      await selectScenario('planTemplates');
+
+      fireEvent.click(screen.getByRole('button', { name: /自动挂机/ }));
+      fireEvent.click(screen.getByRole('button', { name: '测试识别' }));
+
+      await waitFor(() =>
+        expect(
+          screen.getByText('颜色占比 12.0% · 阈值 0.85'),
+        ).toBeInTheDocument(),
+      );
+      expect(
+        screen.getByText('模板匹配命中 · 颜色占比 12.0%'),
+      ).toBeInTheDocument();
+    } finally {
+      restore();
+    }
+  });
+
   test('saves the parse rule currently entered in the form', async () => {
     const calls: { command: string; args?: Record<string, unknown> }[] = [];
     const backend = createMockInvoke();

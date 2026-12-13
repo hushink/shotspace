@@ -179,20 +179,84 @@ impl TemplateMatchRecognizer {
     pub fn similarity(&self, crop: &RgbaImage) -> f32 {
         template_similarity(crop, &self.template)
     }
+
+    /// 完整评估：模板相似度 + 颜色兜底，并给出命中来源。
+    pub fn evaluate(&self, crop: &RgbaImage) -> TemplateMatchEvaluation {
+        let similarity = template_similarity(crop, &self.template);
+        if similarity >= self.similarity_threshold {
+            return TemplateMatchEvaluation {
+                matched: true,
+                similarity,
+                color_ratio: None,
+                source: MatchSource::Similarity,
+            };
+        }
+        if let Some(fallback) = &self.color_fallback {
+            let ratio = color_ratio(crop, fallback);
+            if ratio >= fallback.min_pixel_ratio {
+                return TemplateMatchEvaluation {
+                    matched: true,
+                    similarity,
+                    color_ratio: Some(ratio),
+                    source: MatchSource::Color,
+                };
+            }
+            return TemplateMatchEvaluation {
+                matched: false,
+                similarity,
+                color_ratio: Some(ratio),
+                source: MatchSource::None,
+            };
+        }
+        TemplateMatchEvaluation {
+            matched: false,
+            similarity,
+            color_ratio: None,
+            source: MatchSource::None,
+        }
+    }
+}
+
+/// 模板匹配的命中来源。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatchSource {
+    /// 模板相似度达到阈值。
+    Similarity,
+    /// 相似度不足，但颜色兜底命中。
+    Color,
+    /// 两者都未命中。
+    None,
+}
+
+impl MatchSource {
+    /// 稳定的字符串标识。
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Similarity => "similarity",
+            Self::Color => "color",
+            Self::None => "none",
+        }
+    }
+}
+
+/// 模板匹配的完整评估结果。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TemplateMatchEvaluation {
+    /// 最终是否命中。
+    pub matched: bool,
+    /// 模板相似度（0–1）。
+    pub similarity: f32,
+    /// 颜色命中占比；未启用颜色兜底时为 `None`。
+    pub color_ratio: Option<f32>,
+    /// 命中来源。
+    pub source: MatchSource,
 }
 
 impl RoiRecognizer for TemplateMatchRecognizer {
     fn recognize(&self, crop: &RgbaImage) -> Result<RawRecognition, String> {
-        let similarity = template_similarity(crop, &self.template);
-        if similarity >= self.similarity_threshold {
-            return Ok(RawRecognition::Boolean { matched: true });
-        }
-        if let Some(fallback) = &self.color_fallback
-            && color_ratio(crop, fallback) >= fallback.min_pixel_ratio
-        {
-            return Ok(RawRecognition::Boolean { matched: true });
-        }
-        Ok(RawRecognition::Boolean { matched: false })
+        Ok(RawRecognition::Boolean {
+            matched: self.evaluate(crop).matched,
+        })
     }
 }
 
@@ -749,6 +813,10 @@ mod tests {
             recognizer.recognize(&template),
             Ok(RawRecognition::Boolean { matched: true })
         );
+        let evaluation = recognizer.evaluate(&template);
+        assert!(evaluation.matched);
+        assert_eq!(evaluation.source, MatchSource::Similarity);
+        assert_eq!(evaluation.color_ratio, None);
     }
 
     #[test]
@@ -760,6 +828,10 @@ mod tests {
             recognizer.recognize(&solid_image([255, 255, 255, 255])),
             Ok(RawRecognition::Boolean { matched: false })
         );
+        let evaluation = recognizer.evaluate(&solid_image([255, 255, 255, 255]));
+        assert!(!evaluation.matched);
+        assert_eq!(evaluation.source, MatchSource::None);
+        assert_eq!(evaluation.color_ratio, None);
     }
 
     #[test]
@@ -774,10 +846,15 @@ mod tests {
             }),
         )
         .expect("模板配置有效");
+        let crop = solid_image([200, 10, 10, 255]);
 
         assert_eq!(
-            recognizer.recognize(&solid_image([200, 10, 10, 255])),
+            recognizer.recognize(&crop),
             Ok(RawRecognition::Boolean { matched: true })
         );
+        let evaluation = recognizer.evaluate(&crop);
+        assert!(evaluation.matched);
+        assert_eq!(evaluation.source, MatchSource::Color);
+        assert_eq!(evaluation.color_ratio, Some(1.0));
     }
 }

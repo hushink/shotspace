@@ -1349,7 +1349,7 @@ function TemplateMatchCard({
               : testResult
                 ? {
                     value: testResult.value || '未命中',
-                    note: `相似度 ${testResult.parsedText || '—'} · 阈值 ${threshold}`,
+                    note: `${testResult.parsedText || '—'} · 阈值 ${threshold}`,
                     tone: testResult.matched ? 'jade' : 'amber',
                   }
                 : method.templateImage
@@ -2348,11 +2348,21 @@ export function TemplatesSection() {
           draft.roi,
           draft.method,
         );
+        const colorText =
+          result.colorRatio == null
+            ? '颜色未启用'
+            : `颜色占比 ${(result.colorRatio * 100).toFixed(1)}%`;
+        const note =
+          result.matchedBy === 'similarity'
+            ? `相似度 ${result.similarity.toFixed(3)}`
+            : result.matchedBy === 'color'
+              ? colorText
+              : `相似度 ${result.similarity.toFixed(3)} · ${colorText}`;
         setTestResults((previous) => ({
           ...previous,
           [id]: {
             rawText: '',
-            parsedText: result.similarity.toFixed(3),
+            parsedText: note,
             value: result.matched ? '命中' : '未命中',
             matched: result.matched,
           },
@@ -2363,7 +2373,7 @@ export function TemplatesSection() {
           return updated;
         });
         pushToast(
-          `模板匹配${result.matched ? '命中' : '未命中'} · 相似度 ${result.similarity.toFixed(3)}`,
+          `模板匹配${result.matched ? '命中' : '未命中'} · ${note}`,
           result.matched ? undefined : { tone: 'red' },
         );
       } catch (cause) {

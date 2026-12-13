@@ -560,7 +560,12 @@ export function createMockInvoke(initialPlans: Plan[] = defaultPlans()) {
       case 'read_template_image':
         return [];
       case 'test_template_match':
-        return { matched: true, similarity: 0.97 };
+        return {
+          matched: true,
+          similarity: 0.97,
+          colorRatio: null,
+          matchedBy: 'similarity',
+        };
       case 'save_route': {
         if (!plan) throw new Error('方案不存在');
         const route = clone(args.route as Route);

@@ -13,7 +13,7 @@ use crate::plan::{
 };
 use crate::recognition::{ConfiguredItemProcessor, RecognitionOutcome};
 use crate::roi_pipeline::{
-    self, OcrRecognizer, Recognitions, RoiRecognizer, RoiSpec, RoiTask, TemplateMatchRecognizer,
+    self, OcrRecognizer, Recognitions, RoiSpec, RoiTask, TemplateMatchRecognizer,
 };
 use crate::template_store::{self, TemplateImageInfo};
 use crate::window_scan;
@@ -193,6 +193,10 @@ pub struct TemplateMatchTestResult {
     pub matched: bool,
     /// 与模板图的相似度（0–1）。
     pub similarity: f32,
+    /// 颜色命中占比；未启用颜色兜底时为 `None`。
+    pub color_ratio: Option<f32>,
+    /// 命中来源：`similarity` / `color` / `none`。
+    pub matched_by: &'static str,
 }
 
 /// 在当前匹配窗口的 ROI 上测试模板匹配。
@@ -218,11 +222,12 @@ pub async fn test_template_match(
     tauri::async_runtime::spawn_blocking(move || {
         let crop = roi_pipeline::capture_roi(&window.handle, base_rect(roi))?;
         let recognizer = TemplateMatchRecognizer::from_config(template, &method)?;
-        let similarity = recognizer.similarity(&crop);
-        let matched = recognizer.recognize(&crop)?.matched().unwrap_or(false);
+        let evaluation = recognizer.evaluate(&crop);
         Ok(TemplateMatchTestResult {
-            matched,
-            similarity,
+            matched: evaluation.matched,
+            similarity: evaluation.similarity,
+            color_ratio: evaluation.color_ratio,
+            matched_by: evaluation.source.as_str(),
         })
     })
     .await
