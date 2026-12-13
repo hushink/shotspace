@@ -239,6 +239,64 @@ describe('plan pages', () => {
     ).toBeInTheDocument();
   });
 
+  test('selects a condition field, operator and value', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('planRules');
+
+    fireEvent.click(
+      screen.getByRole('button', { name: '主窗口条件 1 字段：进程名' }),
+    );
+    await settle();
+    const fieldMenu = screen.getByRole('listbox', { name: '匹配字段' });
+    for (const label of [
+      '进程名',
+      '窗口标题',
+      '进程路径',
+      '应用名',
+      '窗口类名',
+      '窗口句柄',
+      '窗口尺寸',
+    ]) {
+      expect(
+        within(fieldMenu).getByRole('option', { name: label }),
+      ).toBeInTheDocument();
+    }
+    fireEvent.click(
+      within(fieldMenu).getByRole('option', { name: '窗口标题' }),
+    );
+
+    fireEvent.click(
+      screen.getByRole('button', { name: '主窗口条件 1 操作符：前缀' }),
+    );
+    await settle();
+    const operatorMenu = screen.getByRole('listbox', {
+      name: '匹配操作符',
+    });
+    for (const label of ['前缀', '包含', '正则']) {
+      expect(
+        within(operatorMenu).getByRole('option', { name: label }),
+      ).toBeInTheDocument();
+    }
+    fireEvent.click(within(operatorMenu).getByRole('option', { name: '包含' }));
+
+    fireEvent.change(screen.getByLabelText('主窗口条件 1 匹配值'), {
+      target: { value: '传奇' },
+    });
+
+    expect(
+      screen.getByRole('button', { name: '主窗口条件 1 字段：窗口标题' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: '主窗口条件 1 操作符：包含' }),
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText('主窗口条件 1 匹配值')).toHaveValue('传奇');
+    expect(screen.getByText(/窗口标题 包含 "传奇"/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '保存并应用' }));
+    expect(screen.getByText('匹配规则已保存')).toBeInTheDocument();
+  });
+
   test('opens the purchase item dialog', async () => {
     await renderApp();
     await activate();

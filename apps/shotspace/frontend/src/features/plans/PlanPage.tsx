@@ -30,6 +30,9 @@ import { Fragment, useEffect, useState } from 'react';
 import { planApi } from '../../app/planApi';
 import { planLibraryQuery, planQuery } from '../../app/planQueries';
 import type {
+  MatchCondition,
+  MatchField,
+  MatchOperator,
   Plan,
   Route,
   RouteRotationMode,
@@ -930,6 +933,22 @@ const matchOperatorLabels: Record<string, string> = {
   regex: '正则',
 };
 
+const matchFieldOptions: { value: MatchField; label: string }[] = [
+  { value: 'processName', label: '进程名' },
+  { value: 'windowTitle', label: '窗口标题' },
+  { value: 'processPath', label: '进程路径' },
+  { value: 'appName', label: '应用名' },
+  { value: 'windowClass', label: '窗口类名' },
+  { value: 'windowHandle', label: '窗口句柄' },
+  { value: 'windowSize', label: '窗口尺寸' },
+];
+
+const matchOperatorOptions: { value: MatchOperator; label: string }[] = [
+  { value: 'prefix', label: '前缀' },
+  { value: 'contains', label: '包含' },
+  { value: 'regex', label: '正则' },
+];
+
 function secondaryCheckLabels(secondary: SecondaryCheck) {
   return [
     `分辨率 ≥ ${secondary.minWidth} × ${secondary.minHeight}`,
@@ -1040,6 +1059,121 @@ function LogicPicker({
   );
 }
 
+function RuleSelect<T extends string>({
+  ariaLabel,
+  listLabel,
+  width,
+  menuWidth,
+  value,
+  options,
+  onChange,
+}: {
+  ariaLabel: string;
+  listLabel: string;
+  width: string;
+  menuWidth: string;
+  value: T;
+  options: readonly { value: T; label: string }[];
+  onChange: (value: T) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const selectedLabel =
+    options.find((option) => option.value === value)?.label ?? value;
+  return (
+    <Popover.Root
+      open={open}
+      onOpenChange={(details) => setOpen(details.open)}
+      positioning={{
+        placement: 'bottom-start',
+        offset: { mainAxis: 7, crossAxis: 0 },
+      }}
+    >
+      <Popover.Trigger asChild>
+        <chakra.button
+          type="button"
+          aria-label={ariaLabel}
+          width={width}
+          height="30px"
+          bg="ink"
+          borderWidth="1px"
+          borderColor="line"
+          px="10px"
+          display="flex"
+          alignItems="center"
+          gap="6px"
+          cursor="pointer"
+          flexShrink={0}
+        >
+          <Text
+            fontSize="10.5px"
+            color="textSub"
+            flex="1"
+            truncate
+            textAlign="left"
+          >
+            {selectedLabel}
+          </Text>
+          <ChevronDown size={10} color="var(--chakra-colors-text-faint)" />
+        </chakra.button>
+      </Popover.Trigger>
+      <Portal>
+        <Popover.Positioner>
+          <Popover.Content
+            width={menuWidth}
+            p="4px 0"
+            bg="panel"
+            borderWidth="1px"
+            borderColor="line"
+            borderRadius="0"
+            boxShadow="0 14px 34px rgba(0,0,0,0.6)"
+            zIndex="1600"
+          >
+            <Box role="listbox" aria-label={listLabel}>
+              {options.map((option) => {
+                const selected = option.value === value;
+                return (
+                  <chakra.button
+                    key={option.value}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    display="flex"
+                    alignItems="center"
+                    gap="8px"
+                    width="full"
+                    height="29px"
+                    px="12px"
+                    bg={selected ? 'panelHi' : 'transparent'}
+                    cursor="pointer"
+                    textAlign="left"
+                    _hover={{ bg: selected ? 'panelHi' : 'ink' }}
+                    onClick={() => {
+                      onChange(option.value);
+                      setOpen(false);
+                    }}
+                  >
+                    <Text
+                      fontSize="11.5px"
+                      color={selected ? 'gold' : 'textSub'}
+                      flex="1"
+                      textAlign="left"
+                    >
+                      {option.label}
+                    </Text>
+                    {selected ? (
+                      <Check size={10} color="var(--chakra-colors-gold)" />
+                    ) : null}
+                  </chakra.button>
+                );
+              })}
+            </Box>
+          </Popover.Content>
+        </Popover.Positioner>
+      </Portal>
+    </Popover.Root>
+  );
+}
+
 function RulesSection({
   onBack,
   onNavigate,
@@ -1064,6 +1198,26 @@ function RulesSection({
   );
   const logicFor = (group: { logic?: 'and' | 'or' }) =>
     group.logic === 'or' ? 'OR' : 'AND';
+  const updateCondition = (
+    groupId: string,
+    index: number,
+    patch: Partial<MatchCondition>,
+  ) => {
+    setGroups((current) =>
+      current.map((group) =>
+        group.id === groupId
+          ? {
+              ...group,
+              conditions: group.conditions.map((condition, conditionIndex) =>
+                conditionIndex === index
+                  ? { ...condition, ...patch }
+                  : condition,
+              ),
+            }
+          : group,
+      ),
+    );
+  };
   const expression = groups
     .map(
       (group) =>
@@ -1257,7 +1411,7 @@ function RulesSection({
                 </Flex>
                 {group.conditions.map((condition, index) => (
                   <Flex
-                    key={`${group.id}-${condition.field}`}
+                    key={`${group.id}-${index}`}
                     align="center"
                     gap="9px"
                     height="46px"
@@ -1268,48 +1422,70 @@ function RulesSection({
                     <MonoText width="16px" fontSize="9px" color="textFaint">
                       {String(index + 1).padStart(2, '0')}
                     </MonoText>
-                    <Flex
+                    <RuleSelect
+                      ariaLabel={`${group.name}条件 ${index + 1} 字段：${
+                        matchFieldLabels[condition.field] ?? condition.field
+                      }`}
+                      listLabel="匹配字段"
                       width="124px"
-                      height="30px"
-                      bg="ink"
-                      px="10px"
-                      align="center"
-                      gap="6px"
-                    >
-                      <Text fontSize="10.5px" color="textSub" flex="1" truncate>
-                        {matchFieldLabels[condition.field] ?? condition.field}
-                      </Text>
-                      <Text fontSize="8px" color="textFaint">
-                        ▾
-                      </Text>
-                    </Flex>
-                    <Flex
+                      menuWidth="156px"
+                      value={condition.field}
+                      options={matchFieldOptions}
+                      onChange={(field) =>
+                        updateCondition(group.id, index, { field })
+                      }
+                    />
+                    <RuleSelect
+                      ariaLabel={`${group.name}条件 ${index + 1} 操作符：${
+                        matchOperatorLabels[condition.operator] ??
+                        condition.operator
+                      }`}
+                      listLabel="匹配操作符"
                       width="86px"
-                      height="30px"
-                      bg="ink"
-                      px="10px"
-                      align="center"
-                      gap="6px"
-                    >
-                      <Text fontSize="10.5px" color="textSub" flex="1" truncate>
-                        {matchOperatorLabels[condition.operator] ??
-                          condition.operator}
-                      </Text>
-                      <Text fontSize="8px" color="textFaint">
-                        ▾
-                      </Text>
-                    </Flex>
-                    <Flex
+                      menuWidth="124px"
+                      value={condition.operator}
+                      options={matchOperatorOptions}
+                      onChange={(operator) =>
+                        updateCondition(group.id, index, { operator })
+                      }
+                    />
+                    <Input
+                      aria-label={`${group.name}条件 ${index + 1} 匹配值`}
+                      value={condition.value}
+                      placeholder="匹配值"
+                      onChange={(event) =>
+                        updateCondition(group.id, index, {
+                          value: event.currentTarget.value,
+                        })
+                      }
                       flex="1"
+                      minW="0"
                       height="30px"
                       bg="ink"
+                      borderWidth="1px"
+                      borderColor="line"
+                      borderRadius="0"
                       px="10px"
-                      align="center"
+                      fontFamily="mono"
+                      fontSize="10.5px"
+                      color="textMain"
+                      _placeholder={{ color: 'textFaint' }}
+                      _hover={{ borderColor: 'goldDim' }}
+                      _focus={{
+                        outline: 'none',
+                        borderColor: 'gold',
+                        boxShadow: 'none',
+                      }}
+                    />
+                    <Text
+                      width="36px"
+                      flexShrink={0}
+                      fontSize="9px"
+                      color="textFaint"
+                      textAlign="right"
                     >
-                      <MonoText fontSize="10.5px" color="textMain" truncate>
-                        {condition.value}
-                      </MonoText>
-                    </Flex>
+                      —
+                    </Text>
                     <Trash2
                       size={11}
                       color="var(--chakra-colors-text-faint)"
