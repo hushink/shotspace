@@ -32,6 +32,10 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 sea-orm = { workspace = true }
 regex = "1"
+image = { workspace = true }
+rusto-rs = { workspace = true }
+xcap = { workspace = true }
+legend-coords = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [

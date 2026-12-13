@@ -32,7 +32,15 @@ export function CoordinateRecordingWindow({
     done.current = true;
     try {
       const { emitTo } = await import('@tauri-apps/api/event');
-      const payload: CoordinateSelectionResult = { point: value };
+      const payload: CoordinateSelectionResult = {
+        point: value,
+        ratio: value
+          ? {
+              x: window.innerWidth > 0 ? value.x / window.innerWidth : 0,
+              y: window.innerHeight > 0 ? value.y / window.innerHeight : 0,
+            }
+          : null,
+      };
       await emitTo('main', COORDINATE_RESULT_EVENT, payload);
     } catch {
       // 预览环境中没有 Tauri 事件通道。

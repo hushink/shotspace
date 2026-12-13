@@ -5,6 +5,7 @@
 use std::borrow::Cow;
 use std::time::Instant;
 
+use legend_coords::{CLASSIC_HEIGHT, CLASSIC_WIDTH, CoordinateMapper, InternalPoint, MapPoint};
 use regex::RegexBuilder;
 use serde::Serialize;
 
@@ -99,12 +100,29 @@ pub fn scan(binding: &WindowBinding) -> WindowScanResult {
     }
 }
 
+/// 按当前规则选出第一个命中的窗口，不激活、不修改运行时。
+pub fn first_matched_window(binding: &WindowBinding) -> Option<WindowCandidate> {
+    let windows = enumerate_windows();
+    match_windows(binding, &windows).into_iter().next()
+}
+
+/// 客户区比例坐标 → 地图格坐标。
+///
+/// 比例为叠层客户区内的 0..1 相对位置，因此结果不受窗口尺寸和 DPI 影响。
+pub fn map_point_from_ratio(player: MapPoint, x_ratio: f64, y_ratio: f64) -> MapPoint {
+    let mapper = CoordinateMapper::default();
+    let internal = InternalPoint::new(
+        (x_ratio.clamp(0.0, 1.0) * f64::from(CLASSIC_WIDTH)).round() as i64,
+        (y_ratio.clamp(0.0, 1.0) * f64::from(CLASSIC_HEIGHT)).round() as i64,
+    );
+    mapper.internal_to_map(player, internal)
+}
+
 /// 激活第一个命中规则的窗口，并返回其客户区屏幕坐标。
 ///
 /// 该操作只服务于圈选预览，不加入运行态实例，也不改变运行中的窗口绑定。
 pub fn focus_first_matched(binding: &WindowBinding) -> Option<WindowTarget> {
-    let windows = enumerate_windows();
-    let candidate = match_windows(binding, &windows).into_iter().next()?;
+    let candidate = first_matched_window(binding)?;
     #[cfg(target_os = "windows")]
     let bounds = unsafe { activate_window(&candidate.handle)? };
     #[cfg(not(target_os = "windows"))]
@@ -560,6 +578,15 @@ mod tests {
         let matched = match_windows(&rules, &[hidden]);
         assert_eq!(matched.len(), 1);
         assert_eq!(matched[0].fingerprint, "HIDDEN");
+    }
+
+    #[test]
+    fn client_ratio_maps_to_the_same_tile_at_any_window_size() {
+        let player = MapPoint::new(333, 333);
+        assert_eq!(
+            map_point_from_ratio(player, 0.5, 0.5),
+            MapPoint::new(333, 336)
+        );
     }
 
     #[test]

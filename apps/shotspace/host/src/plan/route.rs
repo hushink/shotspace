@@ -213,7 +213,7 @@ pub struct Step {
     pub id: StepId,
     /// 步骤说明（如「点击传送员」）。
     pub name: String,
-    /// 叠层圈选得到的窗口坐标。
+    /// 叠层圈选经人物坐标锚点换算后的地图格坐标。
     pub coordinate: Option<Point>,
     /// 键盘 / 鼠标录制序列。
     pub input: Option<Vec<InputEvent>>,
@@ -230,9 +230,9 @@ impl Step {
 #[serde(rename_all = "camelCase")]
 /// 窗口坐标点（左上角为原点）。
 pub struct Point {
-    /// X 坐标。
+    /// 地图格 X。
     pub x: u32,
-    /// Y 坐标。
+    /// 地图格 Y。
     pub y: u32,
 }
 

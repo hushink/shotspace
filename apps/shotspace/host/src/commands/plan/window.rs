@@ -1,9 +1,21 @@
-//! 窗口扫描命令。
+//! 窗口扫描与坐标录制命令。
 
+use serde::Serialize;
 use tauri::State;
 
 use crate::db::Database;
+use crate::ocr::OcrService;
 use crate::window_scan::{self, WindowScanResult, WindowTarget};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepCoordinateResult {
+    pub x: u32,
+    pub y: u32,
+    pub player_x: u32,
+    pub player_y: u32,
+    pub ocr_text: String,
+}
 
 #[tauri::command]
 pub async fn scan_plan_windows(
@@ -35,4 +47,38 @@ pub async fn focus_matched_window(
     })
     .await
     .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn resolve_step_coordinate(
+    db: State<'_, Database>,
+    ocr: State<'_, OcrService>,
+    id: String,
+    x_ratio: f64,
+    y_ratio: f64,
+) -> Result<StepCoordinateResult, String> {
+    if !x_ratio.is_finite() || !y_ratio.is_finite() {
+        return Err("坐标比例无效".to_string());
+    }
+    let plan = db
+        .load_plan(&id)
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "方案不存在".to_string())?;
+    let window = window_scan::first_matched_window(&plan.window_binding)
+        .ok_or_else(|| "未找到匹配窗口，请先启动游戏并检查匹配规则".to_string())?;
+    let service = (*ocr).clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<StepCoordinateResult, String> {
+        let anchor = service.read_player_anchor(&window.handle)?;
+        let map = window_scan::map_point_from_ratio(anchor.point, x_ratio, y_ratio);
+        Ok(StepCoordinateResult {
+            x: map.x,
+            y: map.y,
+            player_x: anchor.point.x,
+            player_y: anchor.point.y,
+            ocr_text: anchor.raw_text,
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }

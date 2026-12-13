@@ -24,6 +24,11 @@ import { StageDialog } from '../src/features/plans/PlanDialogs';
 import { CoordinateRecordingWindow } from '../src/features/templates/CoordinateRecordingWindow';
 import { RoiSelectionWindow } from '../src/features/templates/RoiSelectionWindow';
 import { system } from '../src/theme/theme';
+import {
+  createMockInvoke,
+  installMockInvoke,
+  PRIMARY_PLAN_ID,
+} from './fixtures/plans';
 
 type Call = Record<string, unknown> & { kind: string };
 
@@ -114,12 +119,23 @@ rs.mock('@tauri-apps/api/window', () => {
   };
 });
 
+type EventListener = (event: { payload: unknown }) => void;
+
 rs.mock('@tauri-apps/api/event', () => {
   const emits: { target: string; event: string; payload: unknown }[] = [];
+  const listeners = new Map<string, Set<EventListener>>();
   (globalThis as { __roiEmits?: typeof emits }).__roiEmits = emits;
+  (globalThis as { __roiListeners?: typeof listeners }).__roiListeners =
+    listeners;
   return {
     emitTo: async (target: string, event: string, payload: unknown) => {
       emits.push({ target, event, payload });
+    },
+    listen: async (event: string, listener: EventListener) => {
+      const group = listeners.get(event) ?? new Set<EventListener>();
+      group.add(listener);
+      listeners.set(event, group);
+      return () => group.delete(listener);
     },
   };
 });
@@ -136,6 +152,22 @@ function emits() {
       }
     ).__roiEmits ?? []
   );
+}
+
+function listeners() {
+  return (
+    (
+      globalThis as {
+        __roiListeners?: Map<string, Set<EventListener>>;
+      }
+    ).__roiListeners ?? new Map<string, Set<EventListener>>()
+  );
+}
+
+function dispatch(event: string, payload: unknown) {
+  for (const listener of listeners().get(event) ?? []) {
+    listener({ payload });
+  }
 }
 
 const request: RoiOverlayRequest = {
@@ -161,6 +193,7 @@ afterEach(() => {
   cleanup();
   calls().length = 0;
   emits().length = 0;
+  listeners().clear();
   Object.defineProperty(window, 'innerWidth', {
     value: 1024,
     configurable: true,
@@ -367,7 +400,10 @@ describe('coordinate recording window', () => {
     expect(emits()).toContainEqual({
       target: 'main',
       event: COORDINATE_RESULT_EVENT,
-      payload: { point: { x: 137, y: 462 } },
+      payload: {
+        point: { x: 137, y: 462 },
+        ratio: { x: 137 / 1024, y: 462 / 768 },
+      },
     });
   });
 
@@ -387,12 +423,53 @@ describe('coordinate recording window', () => {
     expect(emits()).toContainEqual({
       target: 'main',
       event: COORDINATE_RESULT_EVENT,
-      payload: { point: null },
+      payload: { point: null, ratio: null },
     });
   });
 });
 
 describe('stage recording', () => {
+  test('converts a clicked ratio into a map coordinate step', async () => {
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      value: {},
+      configurable: true,
+    });
+    const calls: { command: string; args?: Record<string, unknown> }[] = [];
+    const backend = createMockInvoke();
+    const restore = installMockInvoke(async (command, args) => {
+      calls.push({ command, args });
+      return backend(command, args);
+    });
+    try {
+      render(
+        <ChakraProvider value={system}>
+          <ToastProvider>
+            <StageDialog
+              mode="new"
+              planId={PRIMARY_PLAN_ID}
+              onClose={() => undefined}
+              onConfirm={() => undefined}
+            />
+          </ToastProvider>
+        </ChakraProvider>,
+      );
+      await settle();
+
+      dispatch(COORDINATE_RESULT_EVENT, {
+        point: { x: 512, y: 384 },
+        ratio: { x: 0.5, y: 0.5 },
+      });
+
+      expect(await screen.findByText('地图 X 334 · Y 337')).toBeInTheDocument();
+      expect(calls).toContainEqual({
+        command: 'resolve_step_coordinate',
+        args: { id: PRIMARY_PLAN_ID, xRatio: 0.5, yRatio: 0.5 },
+      });
+    } finally {
+      restore();
+    }
+  });
+
   test('requests coordinate recording on the game window', async () => {
     render(
       <ChakraProvider value={system}>

@@ -83,6 +83,14 @@ export interface WindowTarget {
   processName: string;
 }
 
+export interface StepCoordinateResult {
+  x: number;
+  y: number;
+  playerX: number;
+  playerY: number;
+  ocrText: string;
+}
+
 export interface Rect {
   x: number;
   y: number;

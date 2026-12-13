@@ -1,6 +1,7 @@
 pub mod commands;
 pub mod db;
 pub mod entity;
+pub mod ocr;
 pub mod plan;
 pub mod runtime;
 pub mod tray;
@@ -34,6 +35,21 @@ pub fn run() {
             ))
             .map_err(std::io::Error::other)?;
             app.manage(database);
+            let manifest_ocr = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("resources")
+                .join("ocr");
+            let ocr_dir = app
+                .path()
+                .resource_dir()
+                .ok()
+                .map(|dir| dir.join("resources").join("ocr"))
+                .filter(|dir| dir.join("ppocrv6_tiny_det.rten").exists())
+                .unwrap_or(manifest_ocr);
+            app.manage(ocr::OcrService::new(
+                ocr_dir.join("ppocrv6_tiny_det.rten"),
+                ocr_dir.join("ppocrv6_tiny_rec.rten"),
+                ocr_dir.join("ppocrv6_dict.txt"),
+            ));
             tray::create(app.handle())?;
             Ok(())
         })
@@ -76,7 +92,8 @@ pub fn run() {
             commands::plan::stage::save_step,
             commands::plan::stage::delete_step,
             commands::plan::window::scan_plan_windows,
-            commands::plan::window::focus_matched_window
+            commands::plan::window::focus_matched_window,
+            commands::plan::window::resolve_step_coordinate
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

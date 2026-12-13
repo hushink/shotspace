@@ -7,6 +7,7 @@ import {
   SquareCheckBig,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { planApi } from '../../app/planApi';
 import type { Plan, Stage, StageKind, Step } from '../../app/planTypes';
 import {
   COORDINATE_RESULT_EVENT,
@@ -471,7 +472,7 @@ const stageKinds: { value: StageKind; label: string }[] = [
 
 function summarizeStep(step: Step) {
   if (step.coordinate) {
-    return `X ${step.coordinate.x} · Y ${step.coordinate.y}`;
+    return `地图 X ${step.coordinate.x} · Y ${step.coordinate.y}`;
   }
   return (step.input ?? [])
     .map((event) => {
@@ -485,11 +486,13 @@ function summarizeStep(step: Step) {
 export function StageDialog({
   mode,
   stage,
+  planId = '',
   onClose,
   onConfirm,
 }: {
   mode: 'new' | 'edit';
   stage?: Stage;
+  planId?: string;
   onClose: () => void;
   onConfirm: (value: {
     name: string;
@@ -511,35 +514,58 @@ export function StageDialog({
     void (async () => {
       try {
         const { listen } = await import('@tauri-apps/api/event');
+        const restoreMain = () => {
+          void (async () => {
+            try {
+              const { getCurrentWindow } = await import(
+                '@tauri-apps/api/window'
+              );
+              const main = getCurrentWindow();
+              await main.show();
+              await main.setFocus();
+            } catch {
+              // 预览环境中没有原生窗口。
+            }
+          })();
+        };
         const off = await listen<CoordinateSelectionResult>(
           COORDINATE_RESULT_EVENT,
           (event) => {
-            const point = event.payload.point;
-            if (point) {
-              setSteps((current) => [
-                ...current,
-                {
-                  id: `step-${Date.now().toString(36)}-${current.length}`,
-                  name: '点击坐标',
-                  coordinate: { x: point.x, y: point.y },
-                  input: null,
-                },
-              ]);
-              pushToast(`已录制坐标 X ${point.x} · Y ${point.y}`);
-            } else {
-              pushToast('已取消坐标录制');
-            }
             void (async () => {
-              try {
-                const { getCurrentWindow } = await import(
-                  '@tauri-apps/api/window'
-                );
-                const main = getCurrentWindow();
-                await main.show();
-                await main.setFocus();
-              } catch {
-                // 预览环境中没有原生窗口。
+              const { point, ratio } = event.payload;
+              if (!point) {
+                pushToast('已取消坐标录制');
+                restoreMain();
+                return;
               }
+              if (!ratio) {
+                pushToast('未取得坐标比例，请重新录制', { tone: 'red' });
+                restoreMain();
+                return;
+              }
+              try {
+                const map = await planApi.resolveStepCoordinate(
+                  planId,
+                  ratio.x,
+                  ratio.y,
+                );
+                setSteps((current) => [
+                  ...current,
+                  {
+                    id: `step-${Date.now().toString(36)}-${current.length}`,
+                    name: '点击地图坐标',
+                    coordinate: { x: map.x, y: map.y },
+                    input: null,
+                  },
+                ]);
+                pushToast(`已录制地图坐标 X ${map.x} · Y ${map.y}`);
+              } catch (cause) {
+                pushToast(
+                  cause instanceof Error ? cause.message : String(cause),
+                  { tone: 'red' },
+                );
+              }
+              restoreMain();
             })();
           },
         );
@@ -553,15 +579,43 @@ export function StageDialog({
       disposed = true;
       unlisten?.();
     };
-  }, [pushToast]);
+  }, [planId, pushToast]);
 
   const requestCoordinate = async () => {
-    const opened = await openCoordinateOverlay({
-      label: name,
-      template: '复古通用',
-    });
-    if (!opened) {
-      pushToast('请在游戏实例窗口中移动鼠标并左键取坐标（Esc 取消）');
+    if (!isTauriWindow()) {
+      const opened = await openCoordinateOverlay({
+        label: name,
+        template: '复古通用',
+      });
+      if (!opened) {
+        pushToast('请在游戏实例窗口中移动鼠标并左键取坐标（Esc 取消）');
+      }
+      return;
+    }
+    try {
+      const target = await planApi.focusMatchedWindow(planId);
+      if (!target) {
+        pushToast('未找到匹配窗口，请先启动游戏并检查匹配规则', {
+          tone: 'red',
+        });
+        return;
+      }
+      const opened = await openCoordinateOverlay(
+        { label: name, template: '复古通用' },
+        {
+          x: target.x,
+          y: target.y,
+          width: target.width,
+          height: target.height,
+        },
+      );
+      if (!opened) {
+        pushToast('请在游戏实例窗口中移动鼠标并左键取坐标（Esc 取消）');
+      }
+    } catch (cause) {
+      pushToast(cause instanceof Error ? cause.message : String(cause), {
+        tone: 'red',
+      });
     }
   };
 

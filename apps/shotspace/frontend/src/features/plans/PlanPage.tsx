@@ -2447,6 +2447,7 @@ function RoutesSection({
         <StageDialog
           mode={stageDialog.mode}
           stage={stageDialog.stage}
+          planId={plan.id}
           onClose={() => setStageDialog(null)}
           onConfirm={({ name, kind, map, steps }) => {
             const route = routes[stageDialog.routeIndex];

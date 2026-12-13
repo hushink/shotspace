@@ -32,6 +32,8 @@ export interface CoordinateOverlayRequest {
 
 export interface CoordinateSelectionResult {
   point: { x: number; y: number } | null;
+  /** 客户区 0..1 比例坐标；用于换算地图格，避免窗口尺寸/DPI 影响。 */
+  ratio: { x: number; y: number } | null;
 }
 
 export function isRoiOverlayWindow() {
@@ -226,10 +228,12 @@ export function openRoiOverlay(
 
 export function openCoordinateOverlay(
   request: CoordinateOverlayRequest,
+  bounds?: OverlayBounds,
 ): Promise<boolean> {
   return openGameOverlay(
     COORDINATE_OVERLAY_LABEL,
     '录制坐标',
     buildCoordinateOverlayUrl(request),
+    bounds,
   );
 }
