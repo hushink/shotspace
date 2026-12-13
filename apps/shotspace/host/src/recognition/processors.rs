@@ -7,15 +7,6 @@ use serde::Serialize;
 
 use crate::plan::{BooleanRecognitionMethod, RecognitionConfig};
 
-/// OCR 读出的人物坐标锚点。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PlayerAnchor {
-    /// 人物所在的真实地图格。
-    pub point: MapPoint,
-    /// OCR 原始文本，便于错误提示与调试。
-    pub raw_text: String,
-}
-
 /// 模板配置页的识别测试结果。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -73,47 +64,32 @@ pub fn evaluate_config(
     })
 }
 
-/// 人物坐标处理器：只解析 OCR 原始文本。
+/// 人物坐标处理器：把模板解析出的坐标文本转换为地图格坐标。
+///
+/// 识别与解析由模板的「人物坐标」识别项负责；本处理器只做最后一步转换。
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PlayerCoordinateProcessor;
 
 impl PlayerCoordinateProcessor {
-    /// 解析人物坐标条文本。
-    pub fn parse(&self, raw_text: &str) -> Result<PlayerAnchor, String> {
-        let point = parse_player_coordinate(raw_text).ok_or_else(|| {
-            format!(
-                "未识别人物坐标，请确认坐标条可见。OCR 文本：{}",
-                raw_text.trim()
-            )
-        })?;
-        Ok(PlayerAnchor {
-            point,
-            raw_text: raw_text.to_string(),
-        })
+    /// 转换 `X:Y` 格式的坐标文本。
+    pub fn convert(&self, parsed_text: &str) -> Result<MapPoint, String> {
+        let trimmed = parsed_text.trim();
+        let mut parts = trimmed.split([':', '：']);
+        let x = parts.next().and_then(parse_coordinate_number);
+        let y = parts.next().and_then(parse_coordinate_number);
+        match (x, y, parts.next()) {
+            (Some(x), Some(y), None) => Ok(MapPoint::new(x, y)),
+            _ => Err(format!("人物坐标格式应为 X:Y，实际：{trimmed}")),
+        }
     }
 }
 
-fn parse_player_coordinate(text: &str) -> Option<MapPoint> {
-    let numbers: Vec<u32> = text
-        .split(|character: char| !character.is_ascii_digit())
-        .filter(|part| !part.is_empty())
-        .filter_map(|part| part.parse::<u32>().ok())
-        .collect();
-    if numbers.len() >= 2 {
-        let x = numbers[numbers.len() - 2];
-        let y = numbers[numbers.len() - 1];
-        return Some(MapPoint::new(x, y));
+fn parse_coordinate_number(part: &str) -> Option<u32> {
+    let trimmed = part.trim();
+    if trimmed.is_empty() || !trimmed.chars().all(|character| character.is_ascii_digit()) {
+        return None;
     }
-    let digits: String = text
-        .chars()
-        .filter(|character| character.is_ascii_digit())
-        .collect();
-    let (x, y) = match digits.len() {
-        6 => (&digits[..3], &digits[3..]),
-        8 => (&digits[..4], &digits[4..]),
-        _ => return None,
-    };
-    Some(MapPoint::new(x.parse().ok()?, y.parse().ok()?))
+    trimmed.parse().ok()
 }
 
 #[cfg(test)]
@@ -214,24 +190,30 @@ mod tests {
     }
 
     #[test]
-    fn parses_colon_separated_player_coordinates() {
+    fn converts_colon_separated_player_coordinates() {
         assert_eq!(
-            PlayerCoordinateProcessor.parse("坐标 333:333"),
-            Ok(PlayerAnchor {
-                point: MapPoint::new(333, 333),
-                raw_text: "坐标 333:333".into(),
-            })
+            PlayerCoordinateProcessor.convert("333:333"),
+            Ok(MapPoint::new(333, 333))
         );
     }
 
     #[test]
-    fn parses_concatenated_player_coordinates() {
+    fn converts_full_width_colon_and_surrounding_spaces() {
         assert_eq!(
-            PlayerCoordinateProcessor.parse("334337"),
-            Ok(PlayerAnchor {
-                point: MapPoint::new(334, 337),
-                raw_text: "334337".into(),
-            })
+            PlayerCoordinateProcessor.convert(" 333 ： 337 "),
+            Ok(MapPoint::new(333, 337))
+        );
+    }
+
+    #[test]
+    fn rejects_coordinate_text_without_xy_pair() {
+        assert_eq!(
+            PlayerCoordinateProcessor.convert("334337"),
+            Err("人物坐标格式应为 X:Y，实际：334337".to_string())
+        );
+        assert_eq!(
+            PlayerCoordinateProcessor.convert("坐标 333:333"),
+            Err("人物坐标格式应为 X:Y，实际：坐标 333:333".to_string())
         );
     }
 }

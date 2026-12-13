@@ -6,7 +6,9 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
 } from '@testing-library/react';
+import type { RecognitionConfig } from '../src/app/planTypes';
 import {
   buildCoordinateOverlayUrl,
   buildRoiOverlayUrl,
@@ -20,6 +22,7 @@ import {
   type RoiOverlayRequest,
   toBaseRoi,
 } from '../src/app/roiOverlay';
+import { templateWithConfig } from '../src/app/templateDraft';
 import { ToastProvider } from '../src/components/ui/Toast';
 import { StageDialog } from '../src/features/plans/PlanDialogs';
 import { CoordinateRecordingWindow } from '../src/features/templates/CoordinateRecordingWindow';
@@ -28,6 +31,7 @@ import { system } from '../src/theme/theme';
 import {
   createMockInvoke,
   installMockInvoke,
+  makePlanFixture,
   PRIMARY_PLAN_ID,
 } from './fixtures/plans';
 
@@ -184,6 +188,25 @@ const request: RoiOverlayRequest = {
   method: 'OCR',
   roi: 'X 18 · Y 812 · W 100 · H 28',
 };
+
+const coordinateRecognition: RecognitionConfig = {
+  dataType: 'text',
+  roi: { x: 700, y: 8, width: 120, height: 24 },
+  parse: {
+    method: 'regex',
+    pattern: '(\\d+:\\d+)',
+    captureGroup: 1,
+    trim: true,
+  },
+};
+
+function templatesWithCoordinates() {
+  return makePlanFixture().mapTemplates.map((template) =>
+    template.isDefault
+      ? templateWithConfig(template, 'characterPosition', coordinateRecognition)
+      : template,
+  );
+}
 
 const coordinateRequest: CoordinateOverlayRequest = {
   label: '传送员',
@@ -544,6 +567,7 @@ describe('stage recording', () => {
         <ToastProvider>
           <StageDialog
             mode="edit"
+            templates={makePlanFixture().mapTemplates}
             stage={{
               id: 'stage-1',
               name: '测试环节',
@@ -584,7 +608,7 @@ describe('stage recording', () => {
       borderStyle: 'dashed',
     });
     expect(screen.getByText('自动生成 · 可改')).toBeInTheDocument();
-    expect(screen.getByText('模板 · 复古通用')).toBeInTheDocument();
+    expect(screen.getByLabelText('选择地图模板')).toHaveValue('tpl-default');
     expect(
       screen.getByText('至少 1 条坐标或键鼠 · 已满足（2）'),
     ).toBeInTheDocument();
@@ -613,6 +637,7 @@ describe('stage recording', () => {
             <StageDialog
               mode="new"
               planId={PRIMARY_PLAN_ID}
+              templates={makePlanFixture().mapTemplates}
               onClose={() => undefined}
               onConfirm={() => undefined}
             />
@@ -633,8 +658,46 @@ describe('stage recording', () => {
       expect(screen.getByText('337')).toBeInTheDocument();
       expect(calls).toContainEqual({
         command: 'resolve_step_coordinate',
-        args: { id: PRIMARY_PLAN_ID, xRatio: 0.5, yRatio: 0.5 },
+        args: {
+          id: PRIMARY_PLAN_ID,
+          templateId: 'tpl-default',
+          xRatio: 0.5,
+          yRatio: 0.5,
+        },
       });
+    } finally {
+      restore();
+    }
+  });
+
+  test('reads the current map through the selected template', async () => {
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      value: {},
+      configurable: true,
+    });
+    const restore = installMockInvoke(createMockInvoke());
+    try {
+      render(
+        <ChakraProvider value={system}>
+          <ToastProvider>
+            <StageDialog
+              mode="new"
+              planId={PRIMARY_PLAN_ID}
+              templates={makePlanFixture().mapTemplates}
+              onClose={() => undefined}
+              onConfirm={() => undefined}
+            />
+          </ToastProvider>
+        </ChakraProvider>,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: '读取当前' }));
+
+      await waitFor(() =>
+        expect(screen.getByLabelText('当前地图')).toHaveValue(
+          '21139406/21139406',
+        ),
+      );
     } finally {
       restore();
     }
@@ -646,6 +709,7 @@ describe('stage recording', () => {
         <ToastProvider>
           <StageDialog
             mode="new"
+            templates={templatesWithCoordinates()}
             onClose={() => undefined}
             onConfirm={() => undefined}
           />
@@ -660,5 +724,45 @@ describe('stage recording', () => {
     expect(
       screen.getByText('请在游戏实例窗口中移动鼠标并左键取坐标（Esc 取消）'),
     ).toBeInTheDocument();
+  });
+
+  test('reads the player anchor through the selected template before recording', async () => {
+    // 只有显式配置了「人物坐标」识别项的模板才能录制。
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      value: {},
+      configurable: true,
+    });
+    const calls: { command: string; args?: Record<string, unknown> }[] = [];
+    const backend = createMockInvoke();
+    const restore = installMockInvoke(async (command, args) => {
+      calls.push({ command, args });
+      return backend(command, args);
+    });
+    try {
+      render(
+        <ChakraProvider value={system}>
+          <ToastProvider>
+            <StageDialog
+              mode="new"
+              planId={PRIMARY_PLAN_ID}
+              templates={templatesWithCoordinates()}
+              onClose={() => undefined}
+              onConfirm={() => undefined}
+            />
+          </ToastProvider>
+        </ChakraProvider>,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: '录制坐标' }));
+
+      await waitFor(() =>
+        expect(calls).toContainEqual({
+          command: 'read_player_anchor',
+          args: { id: PRIMARY_PLAN_ID, templateId: 'tpl-default' },
+        }),
+      );
+    } finally {
+      restore();
+    }
   });
 });

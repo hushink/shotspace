@@ -35,11 +35,17 @@ export const planApi = {
     invoke<WindowScanResult>('scan_plan_windows', { id }),
   focusMatchedWindow: (id: string) =>
     invoke<WindowTarget | null>('focus_matched_window', { id }),
-  readPlayerAnchor: (id: string) =>
-    invoke<PlayerAnchorResult>('read_player_anchor', { id }),
-  resolveStepCoordinate: (id: string, xRatio: number, yRatio: number) =>
+  readPlayerAnchor: (id: string, templateId: string) =>
+    invoke<PlayerAnchorResult>('read_player_anchor', { id, templateId }),
+  resolveStepCoordinate: (
+    id: string,
+    templateId: string,
+    xRatio: number,
+    yRatio: number,
+  ) =>
     invoke<StepCoordinateResult>('resolve_step_coordinate', {
       id,
+      templateId,
       xRatio,
       yRatio,
     }),

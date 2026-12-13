@@ -17,12 +17,19 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { planApi } from '../../app/planApi';
-import type { Plan, Stage, StageKind, Step } from '../../app/planTypes';
+import type {
+  MapTemplate,
+  Plan,
+  Stage,
+  StageKind,
+  Step,
+} from '../../app/planTypes';
 import {
   COORDINATE_RESULT_EVENT,
   type CoordinateSelectionResult,
   openCoordinateOverlay,
 } from '../../app/roiOverlay';
+import { resolveTemplateConfig } from '../../app/templateDraft';
 import type { PurchaseRow, RouteRow } from '../../app/types';
 import { isTauriWindow } from '../../app/windowControls';
 import {
@@ -607,24 +614,34 @@ export function StageDialog({
   mode,
   stage,
   planId = '',
+  templates,
   onClose,
   onConfirm,
 }: {
   mode: 'new' | 'edit';
   stage?: Stage;
   planId?: string;
+  templates?: MapTemplate[];
   onClose: () => void;
   onConfirm: (value: {
     name: string;
     kind: StageKind;
     map: string;
+    templateId: string | null;
     steps: Step[];
   }) => void;
 }) {
   const { pushToast } = useToast();
+  const defaultTemplate = templates?.find((template) => template.isDefault);
+  const initialTemplate = stage?.templateId
+    ? templates?.some((template) => template.id === stage.templateId)
+      ? stage.templateId
+      : (defaultTemplate?.id ?? '')
+    : (defaultTemplate?.id ?? '');
   const [name, setName] = useState(stage?.name ?? '新环节');
   const [kind, setKind] = useState<StageKind>(stage?.kind ?? 'transfer');
   const [map, setMap] = useState(stage?.mapName ?? '');
+  const [templateId, setTemplateId] = useState(initialTemplate);
   const [steps, setSteps] = useState<Step[]>(stage?.steps ?? []);
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
   const recordingTargetRef = useRef<string | null>(null);
@@ -682,6 +699,7 @@ export function StageDialog({
               try {
                 const map = await planApi.resolveStepCoordinate(
                   planId,
+                  templateId,
                   ratio.x,
                   ratio.y,
                 );
@@ -729,9 +747,74 @@ export function StageDialog({
       disposed = true;
       unlisten?.();
     };
-  }, [planId, pushToast]);
+  }, [planId, pushToast, templateId]);
+
+  const selectedTemplate = templates?.find(
+    (template) => template.id === templateId,
+  );
+  const templateHint = selectedTemplate
+    ? selectedTemplate.isDefault
+      ? `默认用本方案默认模板「${selectedTemplate.name}」· 可改绑`
+      : `使用模板「${selectedTemplate.name}」· 可改绑`
+    : '请先选择地图模板';
+
+  const readCurrentMap = async () => {
+    if (!templateId) {
+      pushToast('请先选择地图模板', { tone: 'red' });
+      return;
+    }
+    if (!planId) {
+      pushToast('当前环境无法读取地图', { tone: 'red' });
+      return;
+    }
+    const config = resolveTemplateConfig(templates, templateId, 'currentMap');
+    if (!config) {
+      pushToast('所选模板未配置「当前地图」识别项', { tone: 'red' });
+      return;
+    }
+    let focused = false;
+    try {
+      const target = await planApi.focusMatchedWindow(planId);
+      if (!target) {
+        throw new Error('未找到匹配窗口，请先启动游戏并检查匹配规则');
+      }
+      focused = true;
+      const rawText = await planApi.ocrRegion(planId, config.roi);
+      const result = await planApi.evaluateRecognition(config, rawText);
+      if (!result.value.trim()) {
+        throw new Error(`未解析出当前地图（原始文本：${result.rawText}）`);
+      }
+      setMap(result.value);
+      pushToast(`已读取当前地图：${result.value}`);
+    } catch (cause) {
+      pushToast(cause instanceof Error ? cause.message : String(cause), {
+        tone: 'red',
+      });
+    } finally {
+      if (focused) {
+        void (async () => {
+          try {
+            const { getCurrentWindow } = await import('@tauri-apps/api/window');
+            const main = getCurrentWindow();
+            await main.show();
+            await main.setFocus();
+          } catch {
+            // 预览环境中没有原生窗口。
+          }
+        })();
+      }
+    }
+  };
 
   const requestCoordinate = async (stepId?: string) => {
+    if (!templateId) {
+      pushToast('请先选择地图模板', { tone: 'red' });
+      return;
+    }
+    if (!resolveTemplateConfig(templates, templateId, 'characterPosition')) {
+      pushToast('所选模板未配置「人物坐标」识别项', { tone: 'red' });
+      return;
+    }
     recordingTargetRef.current = stepId ?? null;
     if (!isTauriWindow()) {
       const opened = await openCoordinateOverlay({
@@ -755,7 +838,7 @@ export function StageDialog({
       }
       let anchor: { x: number; y: number };
       try {
-        const current = await planApi.readPlayerAnchor(planId);
+        const current = await planApi.readPlayerAnchor(planId, templateId);
         anchor = { x: current.x, y: current.y };
       } catch (cause) {
         recordingTargetRef.current = null;
@@ -838,7 +921,13 @@ export function StageDialog({
             variant="primary"
             disabled={readyStepCount === 0}
             onClick={() => {
-              onConfirm({ name, kind, map, steps });
+              onConfirm({
+                name,
+                kind,
+                map,
+                templateId: templateId || null,
+                steps,
+              });
               onClose();
             }}
           >
@@ -918,17 +1007,22 @@ export function StageDialog({
             </Text>
             <Box flex="1" />
             <Text fontSize="8.5px" color="textFaint" whiteSpace="nowrap">
-              默认用本方案默认模板「复古通用」· 可改绑
+              {templateHint}
             </Text>
-            <Text
+            <chakra.button
+              type="button"
+              aria-label="读取当前"
+              bg="transparent"
+              border="none"
+              p="0"
               fontSize="10px"
-              color="gold"
+              color={templateId ? 'gold' : 'textFaint'}
               whiteSpace="nowrap"
               cursor="pointer"
-              onClick={() => pushToast('读取当前地图接口尚未接入')}
+              onClick={() => void readCurrentMap()}
             >
               读取当前
-            </Text>
+            </chakra.button>
           </Flex>
           <Flex
             height="38px"
@@ -954,11 +1048,8 @@ export function StageDialog({
               color="textMain"
               _focusVisible={{ outline: 'none' }}
             />
-            <chakra.button
-              type="button"
-              aria-label="选择地图模板"
-              display="flex"
-              alignItems="center"
+            <Flex
+              align="center"
               gap="6px"
               px="8px"
               py="4px"
@@ -966,16 +1057,32 @@ export function StageDialog({
               borderWidth="1px"
               borderColor="goldDim"
               borderRadius="2px"
-              cursor="pointer"
               flexShrink={0}
-              onClick={() => pushToast('模板切换接口尚未接入')}
             >
               <Link2 size={9} color="var(--chakra-colors-gold)" />
-              <Text fontSize="9px" color="gold" whiteSpace="nowrap">
-                模板 · 复古通用
-              </Text>
+              <chakra.select
+                aria-label="选择地图模板"
+                value={templateId}
+                onChange={(event) => setTemplateId(event.currentTarget.value)}
+                appearance="none"
+                bg="transparent"
+                border="none"
+                p="0"
+                maxW="160px"
+                fontSize="9px"
+                color="gold"
+                cursor="pointer"
+                _focusVisible={{ outline: 'none' }}
+              >
+                {!templateId ? <option value="">选择地图模板</option> : null}
+                {(templates ?? []).map((template) => (
+                  <option key={template.id} value={template.id}>
+                    {`模板 · ${template.name}`}
+                  </option>
+                ))}
+              </chakra.select>
               <ChevronDown size={9} color="var(--chakra-colors-gold)" />
-            </chakra.button>
+            </Flex>
           </Flex>
         </Box>
         <Flex direction="column" gap="6px">

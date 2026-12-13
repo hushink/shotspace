@@ -53,11 +53,11 @@
 | shotspace host  | ✅ `plan/` 域模型、`runtime/` 运行态、`db.rs` 方案持久化、`tray.rs` 托盘；命令层含方案 CRUD；未依赖 `license-core`                                                                                 |
 | keygen host     | ✅ SeaORM 2 + sqlx-sqlite + 8 个业务命令 + 签发/导入导出/验签                                                                                                                                      |
 | license-core    | ✅ HMAC-SHA256 + 机器码 + 套餐（待换 Ed25519）                                                                                                                                                     |
-| 测试            | 180 个默认运行的 Rust（shotspace 128：plan 53 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 3 / recognition 6；legend-coords 32；license-core 10；keygen 10）；前端 21 keygen + 94 shotspace |
+| 测试            | 185 个默认运行的 Rust（shotspace 132：plan 53 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 3 / recognition 7 / commands 3；legend-coords 33；license-core 10；keygen 10）；前端 21 keygen + 97 shotspace |
 
 ### 3.2 已声明但未落地
 
-`xcap`、`image`、`rusto-rs` 已用于**方案页配置期链路**：坐标录制识别人物坐标锚点；地图模板页圈选后 OCR 填入测试值，再按解析规则求值。`capture` 负责截图与 ROI 裁剪，`ocr::OcrPool` 负责 OCR，`recognition` 只处理原始文本的解析与类型转换。该链路不参与运行时识别调度。仅声明未引用的能力：`rustautogui` / `enigo` / `playact`（输入与行为树）、`winit`（叠加层）。Tauri 插件中 `clipboard-manager` / `dialog` / `fs` / `store` / `log` 已初始化并写入 capability；`updater` / `autostart` 待接入。
+`xcap`、`image`、`rusto-rs` 已用于**方案页配置期链路**：坐标录制识别人物坐标锚点；地图模板页圈选后 OCR 填入测试值，再按解析规则求值。`capture` 负责截图与 ROI 裁剪，`ocr::OcrPool` 负责 OCR；人物坐标由模板「人物坐标」识别项的解析规则先得到 `X:Y` 文本，`PlayerCoordinateProcessor` 只做坐标转换。该链路不参与运行时识别调度。仅声明未引用的能力：`rustautogui` / `enigo` / `playact`（输入与行为树）、`winit`（叠加层）。Tauri 插件中 `clipboard-manager` / `dialog` / `fs` / `store` / `log` 已初始化并写入 capability；`updater` / `autostart` 待接入。
 
 OCR 模型资源已就位并已接入配置期识别：`apps/shotspace/host/resources/ocr/ppocrv6_*.rten`。
 
@@ -108,8 +108,8 @@ OCR 模型资源已就位并已接入配置期识别：`apps/shotspace/host/reso
 - **圈选叠层**：圈选前先激活第一个命中规则的窗口；主窗口保持显示，透明叠层只覆盖该窗口客户区，鼠标仅在叠层内生效；没有匹配窗口时提示先启动游戏并检查规则。
   - **模板 ROI**：叠层像素按视口比例换算为 1024×768 虚拟画布坐标与宽高后保存，与窗口尺寸 / DPI 无关。拖动时以 4px 金色虚线框和 9px 角点实时预览，松开鼠标即完成并关闭叠层；Esc 取消。顶部居中显示紧凑录制状态条（录制项 · 模板 · 识别方式），状态条不拦截鼠标。
   - **事件隔离**：圈选与坐标录制叠层显式关闭鼠标穿透（`setIgnoreCursorEvents(false)`），阻止指针 / 键盘事件透传到游戏窗口；结束事件处理后再关闭叠层，避免点击落到游戏。
-  - **坐标录制十字标**：打开叠层前先读取人物坐标锚点；十字标实时显示「地图格坐标」与「客户区坐标」，点击后再由后端重新 OCR 并按比例换算最终地图格坐标。
-  - **步骤点击坐标**：叠层点击先按视口比例归一化为 0..1，再由后端对同一窗口截图、OCR 识别人物坐标作为锚点，经 `internal_to_map` 换算为地图格坐标保存。窗口尺寸 / DPI 变化只会改变叠层像素，不改变比例与地图格结果。
+  - **坐标录制十字标**：打开叠层前先按所选模板读取人物坐标锚点；十字标实时显示「地图格坐标」与「客户区坐标」，点击后再由后端重新 OCR 并按比例换算最终地图格坐标。
+  - **步骤点击坐标**：叠层点击先按视口比例归一化为 0..1，再由后端按所选模板的「人物坐标」识别项截图、OCR 并解析出 `X:Y` 锚点，经 `internal_to_map` 换算为地图格坐标保存。窗口尺寸 / DPI 变化只会改变叠层像素，不改变比例与地图格结果。
 
 ### 4.3 前台租约调度（核心）
 
@@ -157,7 +157,7 @@ OCR 模型资源已就位并已接入配置期识别：`apps/shotspace/host/reso
   - **配置期识别管线** 🧭：`capture`（窗口 → ROI PNG）→ `ocr::OcrPool`（PNG → 原始文本字符串）→ `parse`（原始文本 + 解析规则 → 解析字符串）→ `convert`（解析字符串 + 数据类型 → 数值 / 文本 / 布尔）。截图、OCR、解析、类型转换互不耦合；该链路不进入 `runtime/`。
   - **截图层**：`capture::capture_window` / `capture_base_roi` / `capture_ui_roi` 使用 `xcap` 抓窗口并裁剪 ROI；不包含 OCR 或解析。
   - **OCR 资源层**：`ocr::OcrPool` 只负责模型初始化、引擎分配与回收（默认容量 2，超出容量时等待归还）；不感知窗口、ROI、识别项或解析规则。
-  - **识别处理器**：`recognition::PlayerCoordinateProcessor` 只把原始文本解析为人物坐标；`recognition::ConfiguredItemProcessor` 只把原始文本按配置解析并转换为目标类型。两者都不做截图或 OCR。
+  - **识别处理器**：`recognition::PlayerCoordinateProcessor` 只把模板解析出的 `X:Y` 文本转换为地图格坐标；`recognition::ConfiguredItemProcessor` 只把原始文本按配置解析并转换为目标类型。两者都不做截图或 OCR。
   - **ROI**：`CaptureGeometry::roi_to_region` 把 1024×768 基准矩形映射到截图像素；`CaptureGeometry::detect` 每实例自动检测 internal + DPI + canvas_top（Q37 B，不做模板配置）。
   - **转换矩阵**：
 

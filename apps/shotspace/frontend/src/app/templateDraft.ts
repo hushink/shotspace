@@ -152,6 +152,21 @@ export function withDraftRoi(
   return { ...draft, roi };
 }
 
+/** 取模板对某个识别项生效的配置；本模板覆盖优先，否则继承默认模板。 */
+export function resolveTemplateConfig(
+  templates: MapTemplate[] | undefined,
+  templateId: string,
+  itemId: RecognitionItemId,
+): RecognitionConfig | undefined {
+  const template = templates?.find((item) => item.id === templateId);
+  if (template?.disabledItems.includes(itemId)) return undefined;
+  const own = template?.recognitionItems.find((item) => item.item === itemId);
+  if (own) return own.config;
+  const defaultTemplate = templates?.find((item) => item.isDefault);
+  return defaultTemplate?.recognitionItems.find((item) => item.item === itemId)
+    ?.config;
+}
+
 export type DraftConfigResult =
   | { ok: true; config: RecognitionConfig }
   | { ok: false; error: string };

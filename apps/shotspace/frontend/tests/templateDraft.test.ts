@@ -4,6 +4,7 @@ import {
   defaultDraft,
   draftFromItem,
   evaluateDraftText,
+  resolveTemplateConfig,
   templateWithConfig,
   withDraftRoi,
 } from '../src/app/templateDraft';
@@ -202,6 +203,30 @@ describe('recognition drafts', () => {
     );
 
     expect(outcome).toEqual({ ok: false, error: '未找到匹配窗口' });
+  });
+
+  test('resolves an item config through the selected template and default', () => {
+    const plan = makePlanFixture();
+    const defaultTemplate = plan.mapTemplates.find(
+      (template) => template.isDefault,
+    );
+    const nonDefault = plan.mapTemplates[0];
+
+    expect(
+      resolveTemplateConfig(
+        plan.mapTemplates,
+        defaultTemplate?.id ?? '',
+        'currentMap',
+      ),
+    ).toMatchObject({
+      dataType: 'text',
+    });
+    expect(
+      resolveTemplateConfig(plan.mapTemplates, nonDefault.id, 'currentMap'),
+    ).toMatchObject({ dataType: 'text' });
+    expect(
+      resolveTemplateConfig(plan.mapTemplates, nonDefault.id, 'isDead'),
+    ).toBeUndefined();
   });
 
   test('writes the edited config into an existing template item', () => {

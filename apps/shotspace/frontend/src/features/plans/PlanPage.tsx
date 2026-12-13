@@ -2441,8 +2441,9 @@ function RoutesSection({
           mode={stageDialog.mode}
           stage={stageDialog.stage}
           planId={plan.id}
+          templates={plan.mapTemplates}
           onClose={() => setStageDialog(null)}
-          onConfirm={({ name, kind, map, steps }) => {
+          onConfirm={({ name, kind, map, templateId, steps }) => {
             const route = routes[stageDialog.routeIndex];
             if (!route) return;
             const existing = stageDialog.stage;
@@ -2452,6 +2453,7 @@ function RoutesSection({
                   name,
                   kind,
                   mapName: map,
+                  templateId,
                   steps,
                 }
               : {
@@ -2459,7 +2461,7 @@ function RoutesSection({
                   name,
                   kind,
                   mapName: map,
-                  templateId: null,
+                  templateId,
                   steps,
                 };
             void run(
