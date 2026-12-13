@@ -11,8 +11,8 @@ use legend_coords::{BaseRect, CaptureGeometry, Region, UiRoi};
 use shotspace_lib::capture;
 use shotspace_lib::db::Database;
 use shotspace_lib::ocr::{DEFAULT_POOL_SIZE, OcrPool};
-use shotspace_lib::ocr_pipeline::{self, RoiSpec};
 use shotspace_lib::plan::{Plan, RECOGNITION_ITEMS, RecognitionItemId, Rect};
+use shotspace_lib::roi_pipeline::{self, RoiSpec};
 use shotspace_lib::window_scan;
 
 fn main() -> Result<(), String> {
@@ -94,7 +94,7 @@ fn main() -> Result<(), String> {
 
     let started = Instant::now();
     let cold =
-        ocr_pipeline::capture_and_recognize(&target.handle, std::slice::from_ref(&spec), &pool);
+        roi_pipeline::capture_and_recognize(&target.handle, std::slice::from_ref(&spec), &pool);
     let cold_elapsed = started.elapsed();
     println!(
         "\n首次调用（含 OCR 引擎初始化）：{:.1} ms → {:?}",
@@ -118,12 +118,12 @@ fn main() -> Result<(), String> {
         captures.push(capture_start.elapsed());
 
         let preprocess_start = Instant::now();
-        let processed = ocr_pipeline::preprocess(&image);
+        let processed = roi_pipeline::preprocess(&image);
         preprocesses.push(preprocess_start.elapsed());
 
         let geometry = CaptureGeometry::detect(image.width(), image.height());
         let split_start = Instant::now();
-        let prepared = ocr_pipeline::split_rois(&processed, geometry, std::slice::from_ref(&spec))?;
+        let prepared = roi_pipeline::split_rois(&processed, geometry, std::slice::from_ref(&spec))?;
         splits.push(split_start.elapsed());
 
         if index == 0 {
@@ -160,7 +160,7 @@ fn main() -> Result<(), String> {
 
     let pipeline_start = Instant::now();
     let texts =
-        ocr_pipeline::capture_and_recognize(&target.handle, std::slice::from_ref(&spec), &pool)?;
+        roi_pipeline::capture_and_recognize(&target.handle, std::slice::from_ref(&spec), &pool)?;
     let pipeline_elapsed = pipeline_start.elapsed();
 
     println!(
@@ -304,7 +304,7 @@ fn compare_strategies(
         old_totals.push(started.elapsed());
 
         let started = Instant::now();
-        production_texts = ocr_pipeline::recognize_image(pool, image, rois)?;
+        production_texts = roi_pipeline::recognize_image(pool, image, rois)?;
         production_totals.push(started.elapsed());
 
         let started = Instant::now();
@@ -366,9 +366,9 @@ fn whole_image_recognize(
     rois: &[RoiSpec],
     pool: &OcrPool,
 ) -> Result<BTreeMap<String, String>, String> {
-    let processed = ocr_pipeline::preprocess(image);
+    let processed = roi_pipeline::preprocess(image);
     let geometry = CaptureGeometry::detect(image.width(), image.height());
-    let prepared = ocr_pipeline::split_rois(&processed, geometry, rois)?;
+    let prepared = roi_pipeline::split_rois(&processed, geometry, rois)?;
     parallel_ocr(
         pool,
         prepared

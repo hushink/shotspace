@@ -53,7 +53,7 @@
 | shotspace host  | ✅ `plan/` 域模型、`runtime/` 运行态、`db.rs` 方案持久化、`tray.rs` 托盘；命令层含方案 CRUD；未依赖 `license-core`                                                                                                               |
 | keygen host     | ✅ SeaORM 2 + sqlx-sqlite + 8 个业务命令 + 签发/导入导出/验签                                                                                                                                                                    |
 | license-core    | ✅ HMAC-SHA256 + 机器码 + 套餐（待换 Ed25519）                                                                                                                                                                                   |
-| 测试            | 199 个默认运行的 Rust（shotspace 146：plan 54 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 4 / recognition 7 / commands 6 / ocr_pipeline 9；legend-coords 33；license-core 10；keygen 10）；前端 21 keygen + 98 shotspace |
+| 测试            | 205 个默认运行的 Rust（shotspace 152：plan 54 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 4 / recognition 7 / commands 7 / roi_pipeline 14；legend-coords 33；license-core 10；keygen 10）；前端 21 keygen + 98 shotspace |
 
 ### 3.2 已声明但未落地
 
@@ -61,7 +61,7 @@
 
 OCR 模型资源已就位并已接入配置期识别：`apps/shotspace/host/resources/ocr/ppocrv6_*.rten`。
 
-识别管线 `ocr_pipeline` 固定为：一次整窗截图 → 按 ROI 基准矩形切分 → 每个小图灰度化并放大 2× → 各 ROI 小图并行 OCR（引擎由 `OcrPool` 分配）→ 等全部完成后返回 `Map<ROI 标识, OCR 原始文本>`。切分先于灰度，整图灰度不再需要。`recognize_template_rois` 按所选模板的有效配置生成 ROI 列表；任一 ROI 失败时整批返回带标识的错误。管线只产出原始文本，解析与类型转换仍由 `recognition` / `plan` 完成。
+识别管线 `roi_pipeline` 固定为：一次整窗截图 → 按 ROI 基准矩形切分 → 每个 ROI 交给各自的 `RoiRecognizer` 并行识别 → 等全部完成后返回 `Map<ROI 标识, RawRecognition>`。OCR 实现 `OcrRecognizer` 使用共享 `OcrPool`，逐 ROI 灰度化、放大编码后识别；模板匹配实现 `TemplateMatchRecognizer` 各自持有模板图、相似度阈值与颜色兜底，不占用 OCR 池。`RoiTask` 把矩形与识别实现绑定，因此同一批次可以混用不同实现。`recognize_template_rois` 目前只调度 OCR 项，模板匹配项在模板图上传/存储接入前跳过；任一 ROI 失败时整批返回带标识的错误。管线只产出原始识别结果，解析与类型转换仍由 `recognition` / `plan` 完成。
 
 PP-OCRv6 检测配置固定为 `limit_type = "max"`、`limit_side_len = 960`：小 ROI 不再被放大到短边 960 再检测（默认 `min` 会把 236×46 的小图放大到约 4930×960）。本机 debug 构建同帧对比（不含截图）：单 ROI 生产管线约 34.5 ms（旧整图灰度方案约 64.9 ms），14 个 ROI 约 433 ms（旧方案约 460 ms）；截图单次约 60 ms，单 ROI 端到端约 100–120 ms。批量时编码与 OCR 是主要耗时，逐 ROI 灰度只省掉整图灰度这一步。逐 ROI 灰度与旧方案 14 项文本完全一致；逐 ROI Otsu 会把坐标 `138` 误读为 `133` 并影响另外 9 项。
 
@@ -158,7 +158,7 @@ PP-OCRv6 检测配置固定为 `limit_type = "max"`、`limit_side_len = 960`：�
   - **Screen（桌面像素）**：`ViewContext.origin` 为客户区左上角屏幕坐标，可为负（多屏）。
   - **换算对**：Map ↔ Internal（人物坐标 + 瓦片）、Internal ↔ Client（客户区宽高）、Client ↔ Screen（origin）、Map ↔ Client、Map ↔ Screen、Screen ↔ Map；Internal ↔ Screen 也要显式提供（组合 client）。
   - **录制**：模板 ROI 以叠层视口比例 → 1024×768 `Internal` 矩形保存；步骤点击以叠层视口比例 → `Internal` → OCR 人物坐标锚点 → `internal_to_map`，落库为 `MapPoint`。**执行**：`map_to_screen`，目标不在可视区 → 小地图 / 分段。
-  - **批量识别管线** 🧭：`ocr_pipeline`（整窗截图 → 灰度 + 对比度拉伸 → 按 ROI 切分放大 → 并行 OCR → `Map<ROI 标识, 原始文本>`）→ `parse`（原始文本 + 解析规则 → 解析字符串）→ `convert`（解析字符串 + 数据类型 → 数值 / 文本 / 布尔）。截图、预处理、OCR、解析、类型转换互不耦合；当前服务于配置期，运行时会复用同一管线。
+  - **批量识别管线** 🧭：`roi_pipeline`（整窗截图 → 按 ROI 切分 → 逐 ROI 并行识别（OCR / 模板匹配）→ `Map<ROI 标识, 原始结果>`）→ `parse`（OCR 文本 + 解析规则 → 解析字符串）→ `convert`（解析字符串 + 数据类型 → 数值 / 文本 / 布尔）。截图、切分、识别、解析、类型转换互不耦合；当前服务于配置期，运行时会复用同一管线。
   - **截图层**：`capture::capture_window` 使用 `xcap` 抓取整窗，`encode_region` 把像素区域放大编码为 PNG；不包含 OCR 或解析。
   - **OCR 资源层**：`ocr::OcrPool` 只负责模型初始化、引擎分配与回收（默认容量 2，超出容量时等待归还）；不感知窗口、ROI、识别项或解析规则。
   - **识别处理器**：`recognition::PlayerCoordinateProcessor` 只把模板解析出的 `X:Y` 文本转换为地图格坐标；`recognition::ConfiguredItemProcessor` 只把原始文本按配置解析并转换为目标类型。两者都不做截图或 OCR。

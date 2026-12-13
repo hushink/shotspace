@@ -6,9 +6,9 @@ use tauri::State;
 
 use crate::db::Database;
 use crate::ocr::OcrPool;
-use crate::ocr_pipeline::{self, RoiSpec};
 use crate::plan::{Plan, RecognitionConfig, RecognitionItemId, TemplateId, parse_value};
 use crate::recognition::PlayerCoordinateProcessor;
+use crate::roi_pipeline::{self, RoiSpec};
 use crate::window_scan::{self, WindowScanResult, WindowTarget};
 
 #[derive(Debug, Clone, Serialize)]
@@ -96,7 +96,7 @@ fn recognize_coordinate(
             roi.height as f32,
         ),
     );
-    ocr_pipeline::capture_and_recognize(handle, &[spec], pool)?
+    roi_pipeline::capture_and_recognize(handle, &[spec], pool)?
         .remove("coordinate")
         .ok_or_else(|| "人物坐标识别结果缺失".to_string())
 }
