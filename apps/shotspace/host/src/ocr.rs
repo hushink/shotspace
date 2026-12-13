@@ -13,7 +13,7 @@ use rusto::{
 static REGISTER_RTEN: Once = Once::new();
 
 /// 默认 OCR 池容量。
-pub const DEFAULT_POOL_SIZE: usize = 14;
+pub const DEFAULT_POOL_SIZE: usize = 16;
 
 /// 池化的 OCR 服务；克隆只会共享同一个池。
 #[derive(Clone)]
@@ -193,6 +193,14 @@ mod tests {
             .write_to(&mut encoded, ImageFormat::Png)
             .unwrap();
         encoded.into_inner()
+    }
+
+    #[test]
+    fn default_pool_covers_all_recognition_items() {
+        assert!(
+            DEFAULT_POOL_SIZE >= crate::plan::RECOGNITION_ITEMS.len(),
+            "默认池容量应覆盖全部识别项，实际 {DEFAULT_POOL_SIZE}"
+        );
     }
 
     #[test]

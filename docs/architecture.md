@@ -53,7 +53,7 @@
 | shotspace host  | ✅ `plan/` 域模型、`runtime/` 运行态、`db.rs` 方案持久化、`tray.rs` 托盘；命令层含方案 CRUD；未依赖 `license-core`                                                                                                                                                                                  |
 | keygen host     | ✅ SeaORM 2 + sqlx-sqlite + 8 个业务命令 + 签发/导入导出/验签                                                                                                                                                                                                                                       |
 | license-core    | ✅ HMAC-SHA256 + 机器码 + 套餐（待换 Ed25519）                                                                                                                                                                                                                                                      |
-| 测试            | 229 个默认运行的 Rust（shotspace 176：plan 55 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 4 / recognition 7 / commands 15 / roi_pipeline 16 / recognition_cache 3 / template_store 3 / persistent_capture 7；legend-coords 33；license-core 10；keygen 10）；前端 21 keygen + 118 shotspace |
+| 测试            | 230 个默认运行的 Rust（shotspace 177：plan 55 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 5 / recognition 7 / commands 15 / roi_pipeline 16 / recognition_cache 3 / template_store 3 / persistent_capture 7；legend-coords 33；license-core 10；keygen 10）；前端 21 keygen + 118 shotspace |
 
 ### 3.2 已声明但未落地
 
@@ -67,15 +67,15 @@ OCR 模型资源已就位并已接入配置期识别：`apps/shotspace/host/reso
 
 PP-OCRv6 检测配置固定为 `limit_type = "max"`、`limit_side_len = 960`：小 ROI 不再被放大到短边 960 再检测（默认 `min` 会把 236×46 的小图放大到约 4930×960）。本机 debug 构建同帧对比（不含截图）：单 ROI 生产管线约 34.5 ms（旧整图灰度方案约 64.9 ms），14 个 ROI 约 433 ms（旧方案约 460 ms）。
 
-release 构建实测（窗口 1539×1193，16 个识别项，同帧热态）：池大小 2 时生产管线约 200 ms（OCR 160.7 ms），池大小 14 约 123–140 ms（OCR 约 98–123 ms）。OCR 引擎支持两种纯 CPU 会话后端：纯 Rust `rusto-nn`（`rusto-rs` 默认）与 RTen（开启 `rusto-rs/rten`，通过已有的 `ensure_rten_registered()` 注册）。同一窗口 A/B：纯 Rust 后端 16 项生产管线 **133.9–139.5 ms**，RTen **116.4–127.0 ms**；缓存首次 **115.2 ms → 85.5–97.4 ms**，二次约 2 ms；单 ROI RTen **11.1–12.9 ms**；首次 OCR 引擎初始化 **24.7–28.9 ms**。RTen 下人物坐标文本与纯 Rust 后端一致，测试全部通过；尚未做大规模标注集精度回归。
+release 构建实测（窗口 1539×1193，16 个识别项，同帧热态）：池大小 2 时生产管线约 200 ms（OCR 160.7 ms），池大小 14 约 123–140 ms（OCR 约 98–123 ms）。当前默认使用纯 Rust `rusto-nn` 会话后端，OCR 池容量 **16**（覆盖全部识别项）：16 项生产管线 **128.7 ms**、单 ROI **15.4 ms**、缓存首次 **111.9 ms**、二次 **2.0 ms**、首次 OCR 引擎初始化 **26.5 ms**。曾 A/B 测试 RTen（开启 `rusto-rs/rten`）：16 项 **116.4–127.0 ms**、缓存首次 **85.5–97.4 ms**，但 14 引擎稳态内存增加约 90 MB（298–304 MB），因此已回退纯 Rust；人物坐标文本在两种后端下一致。
 
-持久 WGC 捕获把截图中位数从上版约 59.4 ms 降到 **1.4 ms**（约 42 倍），单 ROI 端到端 `capture_and_recognize` 从约 71.7 ms 降到 **12–20 ms**；16 项端到端约 **118–128 ms**（RTen）。捕获会话首次启动是一次性开销（约 229–289 ms，含 WGC / D3D 初始化与首帧）；窗口扫描 / 聚焦时会在后台预热捕获会话，隐藏这次冷启动。
+持久 WGC 捕获把截图中位数从上版约 59.4 ms 降到 **1.4 ms**（约 42 倍），单 ROI 端到端 `capture_and_recognize` 从约 71.7 ms 降到 **15.4 ms**；16 项端到端约 **130 ms**。捕获会话首次启动是一次性开销（约 235–289 ms，含 WGC / D3D 初始化与首帧）；窗口扫描 / 聚焦时会在后台预热捕获会话，隐藏这次冷启动。
 
-ROI 拼图策略也做了实测：把全部 ROI 灰度图纵向拼成一张图只调用一次 OCR，16 项中位数 **157.0–209.5 ms**（纯 Rust / RTen），均比逐 ROI 的 116.4–133.9 ms 更慢，且拼接后的合并文本与逐 ROI 结果不一致（无法可靠还原每个 ROI 的文本）；单 ROI 时二者相当。因此批量识别仍采用逐 ROI 并行 OCR。
+ROI 拼图策略也做了实测：把全部 ROI 灰度图纵向拼成一张图只调用一次 OCR，16 项中位数 **159.5 ms**（纯 Rust；RTen 下 209.5 ms），均比逐 ROI 的 128.7 ms 更慢，且拼接后的合并文本与逐 ROI 结果不一致（无法可靠还原每个 ROI 的文本）；单 ROI 时二者相当。因此批量识别仍采用逐 ROI 并行 OCR。
 
-启用 `RecognitionCache` 后同一帧 16 项首次约 **85.5–97.4 ms**、二次约 **1.8–2.3 ms**，稳定画面 16 项端到端约 **3–4 ms**。缓存按方案 / 模板 / 窗口 / 识别项 / ROI 组合键与像素指纹命中，画面未变时跳过灰度、编码与 OCR；配置期批量测试、`ocr_region` 与人物坐标录制链路都走该缓存。
+启用 `RecognitionCache` 后同一帧 16 项首次约 **111.9 ms**、二次约 **2.0 ms**，稳定画面 16 项端到端约 **3–4 ms**。缓存按方案 / 模板 / 窗口 / 识别项 / ROI 组合键与像素指纹命中，画面未变时跳过灰度、编码与 OCR；配置期批量测试、`ocr_region` 与人物坐标录制链路都走该缓存。
 
-内存实测（`GetProcessMemoryInfo`，release 多次运行）：基线工作集 **11.1 MB**；启动持久捕获会话后 **66.4 MB**（峰值 73.4 MB），主要是 WGC / D3D / DXGI 运行时映射与一帧 1539×1193 RGBA 缓冲；首个 OCR 引擎后约 **82 MB**（峰值约 92 MB）；连续截图 10 次后约 **82 MB**（峰值约 105 MB，分配器保留，不再线性增长）；14 个 OCR 引擎 + 识别缓存全部就绪后工作集 **298–304 MB**、峰值 **363–367 MB**（含并发初始化峰值）。RTen 的单引擎内存高于纯 Rust `rusto-nn`，14 引擎稳态多约 90 MB；若内存敏感，可下调池容量或关闭 `rten` 特性。持久捕获最多同时保持 5 个窗口会话，超出时按最近使用时间淘汰。
+内存实测（`GetProcessMemoryInfo`，release 多次运行）：基线工作集 **11.1 MB**；启动持久捕获会话后 **66.4 MB**（峰值 73.4 MB），主要是 WGC / D3D / DXGI 运行时映射与一帧 1539×1193 RGBA 缓冲；首个 OCR 引擎后 **75.4 MB**（峰值 92.2 MB）；连续截图 10 次后 **82.3 MB**（峰值 105.5 MB，分配器保留，不再线性增长）；16 个 OCR 引擎 + 识别缓存全部就绪后工作集 **222.2 MB**、峰值 **383.9 MB**（16 路并发初始化造成较高瞬时峰值）。纯 Rust 16 引擎稳态约 222 MB；RTen 虽快 10–20%，14 引擎稳态即达 298–304 MB，故未保留。若内存敏感，可下调池容量。持久捕获最多同时保持 5 个窗口会话，超出时按最近使用时间淘汰。
 
 批量时编码与 OCR 是主要耗时，逐 ROI 灰度只省掉整图灰度这一步。逐 ROI 灰度与旧方案文本一致；逐 ROI Otsu 会把坐标 `138` 误读为 `133` 并影响多个识别项。
 
@@ -174,7 +174,7 @@ ROI 拼图策略也做了实测：把全部 ROI 灰度图纵向拼成一张图�
   - **录制**：模板 ROI 以叠层视口比例 → 1024×768 `Internal` 矩形保存；步骤点击以叠层视口比例 → `Internal` → OCR 人物坐标锚点 → `internal_to_map`，落库为 `MapPoint`。**执行**：`map_to_screen`，目标不在可视区 → 小地图 / 分段。
   - **批量识别管线** 🧭：`roi_pipeline`（整窗截图 → 按 ROI 切分 → 逐 ROI 并行识别（OCR / 模板匹配）→ `Map<ROI 标识, 原始结果>`）→ `parse`（OCR 文本 + 解析规则 → 解析字符串）→ `convert`（解析字符串 + 数据类型 → 数值 / 文本 / 布尔）。截图、切分、识别、解析、类型转换互不耦合；当前服务于配置期，运行时会复用同一管线。
   - **截图层**：`capture::capture_window` 优先走 `persistent_capture`（Windows）：每个窗口保持一个 WGC 会话，`FrameArrived` 持续把最新帧放进缓存，截图只做一次内存拷贝；首次等待首帧上限 2 秒，失败或窗口无帧时自动回退到 `xcap`，并对该窗口冷却 60 秒后重试。捕获关闭光标与边框，最小更新间隔 50 ms；窗口扫描 / 聚焦时在后台预热首个匹配窗口的会话，最多同时保持 5 个会话，超出时按最近使用时间淘汰；窗口关闭 / 会话结束时清理。`encode_region` 把像素区域放大编码为 PNG；不包含 OCR 或解析。
-  - **OCR 资源层**：`ocr::OcrPool` 只负责模型初始化、引擎分配与回收（默认容量 14，超出容量时等待归还）；不感知窗口、ROI、识别项或解析规则。`rusto-rs` 开启 `rten` 特性后，`.rten` 模型由 RTen 会话后端执行（仍为纯 CPU），模型、词表与预处理不变。
+  - **OCR 资源层**：`ocr::OcrPool` 只负责模型初始化、引擎分配与回收（默认容量 **16**，覆盖全部识别项；超出容量时等待归还）；不感知窗口、ROI、识别项或解析规则。会话后端保持纯 Rust `rusto-nn`；RTen 曾做 A/B（开启 `rusto-rs/rten`）但内存开销更高，已回退。
   - **识别处理器**：`recognition::PlayerCoordinateProcessor` 只把模板解析出的 `X:Y` 文本转换为地图格坐标；`recognition::ConfiguredItemProcessor` 只把原始文本按配置解析并转换为目标类型。两者都不做截图或 OCR。
   - **ROI**：`CaptureGeometry::roi_to_region` 把 1024×768 基准矩形映射到截图像素；`CaptureGeometry::detect` 每实例自动检测 internal + DPI + canvas_top（Q37 B，不做模板配置）。
   - **转换矩阵**：
@@ -382,7 +382,7 @@ struct RuntimeStatus {            // 给 UI 的可序列化快照
 - **前台切换可靠性**：`SetForegroundWindow` 限制、DirectInput / raw input、客户端反自动化；需要最小原型验证。
 - **地图格坐标投影**：classic 锚点 (485,270)、瓦片 48×32；`map_to_internal` 映射的是「锚点 + 瓦片」（≈格子右下角），点击目标语义需实测；跨屏 / 不可见时走小地图或分段。
 - **ROI 基准与自动检测**：ROI 存 1024×768 基准；每实例用 `CaptureGeometry::detect` 自动推断 internal / DPI / canvas_top（Q37 B，不做模板配置）。1366×768 会回退到 1280×720（scale≈1.067），需用真截图验证；客户区非等比拉伸时 ROI 与点击的缩放规则可能不一致。
-- **OCR 性能与内存**：单窗口实测已覆盖（RTen 下 14 引擎稳态约 298–304 MB 工作集、峰值 363–367 MB；截图 1.4 ms、16 项约 118–128 ms、缓存命中约 3–4 ms）。RTen 比纯 Rust 后端快约 10–20%，但多占约 90 MB；需要低内存时可关闭 `rten` 或下调池容量。5 实例 × 16 项同时识别时，OCR 池共享但有界，仍需验证租约轮转下的尾延迟；多窗口持久捕获会为每个会话增加一帧缓冲与 D3D 资源，当前已限制为 5 个会话并按 LRU 淘汰，运行时仍需按实例管理生命周期。
+- **OCR 性能与内存**：单窗口实测已覆盖（纯 Rust 16 引擎稳态约 222 MB 工作集、峰值 384 MB；截图 1.4 ms、16 项约 130 ms、缓存命中约 3–4 ms）。RTen 快约 10–20% 但多占约 90 MB，已回退；若内存敏感可下调池容量。16 路并发初始化会抬高瞬时峰值，后续可考虑串行建池。5 实例 × 16 项同时识别时，OCR 池共享但有界，仍需验证租约轮转下的尾延迟；多窗口持久捕获会为每个会话增加一帧缓冲与 D3D 资源，当前已限制为 5 个会话并按 LRU 淘汰，运行时仍需按实例管理生命周期。
 - **增量更新**：差分包生成、断点续传、回滚原子性、签名密钥管理。
 - **授权迁移**：HMAC → Ed25519 的序列号 / 许可证格式与存量兼容。
 - **playact 边界**：模型编译到行为树的映射稳定性、宏 / schema 版本。

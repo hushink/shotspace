@@ -22,7 +22,7 @@ playact = { version = "0.4.0", features = ["macros", "schema"]}
 anyhow = "1"
 thiserror = "2"
 tracing = "0.1"
-rusto-rs = { version = "0.4.1", features = ["rten"] }
+rusto-rs = "0.4.1"
 sea-orm = { version = "2.0.4", features = ["sqlx-sqlite", "runtime-tokio", "macros", "schema-sync"] }
 #tauri-plugin-background = { git = "https://github.com/hushink/tauri-plugin-background.git", branch = "main" }
 #tauri-plugin-larder = {  git = "https://github.com/hushink/tauri-plugin-larder.git", branch = "main" }
