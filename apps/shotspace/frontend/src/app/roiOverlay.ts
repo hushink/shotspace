@@ -182,6 +182,9 @@ async function openGameOverlay(
       void overlay.once('tauri://error', (event) => reject(event.payload));
     });
 
+    await overlay.setIgnoreCursorEvents(false);
+    await overlay.setFocusable(true);
+
     if (bounds) {
       await overlay.setPosition(
         new windowApi.PhysicalPosition(bounds.x, bounds.y),

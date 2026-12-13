@@ -1,5 +1,5 @@
 import { Box, Flex, Text } from '@chakra-ui/react';
-import { Plus } from 'lucide-react';
+import { Crosshair } from 'lucide-react';
 import {
   type PointerEvent as ReactPointerEvent,
   useEffect,
@@ -15,6 +15,56 @@ import { isTauriWindow } from '../../app/windowControls';
 import { MonoText } from '../../components/ui/Primitives';
 
 type Point = { x: number; y: number };
+
+const GRID_LINES = [13, 26, 39, 52, 65, 78, 91];
+
+function MagnifierGrid() {
+  return (
+    <Box
+      data-testid="coordinate-magnifier"
+      position="relative"
+      width="104px"
+      height="104px"
+      bg="panelHi"
+      borderWidth="1px"
+      borderColor="goldDim"
+      overflow="hidden"
+      pointerEvents="none"
+    >
+      {GRID_LINES.map((offset) => (
+        <Box
+          key={`v-${offset}`}
+          position="absolute"
+          left={`${offset}px`}
+          top="0"
+          width="1px"
+          height="104px"
+          bg="#28322E"
+        />
+      ))}
+      {GRID_LINES.map((offset) => (
+        <Box
+          key={`h-${offset}`}
+          position="absolute"
+          left="0"
+          top={`${offset}px`}
+          width="104px"
+          height="1px"
+          bg="#28322E"
+        />
+      ))}
+      <Box
+        position="absolute"
+        left="48px"
+        top="48px"
+        boxSize="13px"
+        borderWidth="1px"
+        borderColor="gold"
+        bg="#C8A46966"
+      />
+    </Box>
+  );
+}
 
 export function CoordinateRecordingWindow({
   request,
@@ -46,6 +96,7 @@ export function CoordinateRecordingWindow({
       // 预览环境中没有 Tauri 事件通道。
     }
     try {
+      await new Promise((resolve) => setTimeout(resolve, 16));
       const { getCurrentWindow } = await import('@tauri-apps/api/window');
       await getCurrentWindow().destroy();
     } catch {
@@ -56,13 +107,14 @@ export function CoordinateRecordingWindow({
 
   useEffect(() => {
     const handleKey = (event: KeyboardEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
       if (event.key === 'Escape') {
-        event.preventDefault();
         void finishRef.current(null);
       }
     };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
+    window.addEventListener('keydown', handleKey, true);
+    return () => window.removeEventListener('keydown', handleKey, true);
   }, []);
 
   useEffect(() => {
@@ -88,10 +140,13 @@ export function CoordinateRecordingWindow({
   }, []);
 
   const handleMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
     setCursor({ x: event.clientX, y: event.clientY });
   };
 
   const handleDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
     if (event.button !== 0) return;
     if ((event.target as HTMLElement).closest('[data-coordinate-toolbar]')) {
       return;
@@ -110,6 +165,7 @@ export function CoordinateRecordingWindow({
       role="application"
       aria-label="录制坐标"
       data-testid="coordinate-overlay"
+      data-template={request.template}
       onPointerMove={handleMove}
       onPointerDown={handleDown}
       onContextMenu={(event) => {
@@ -121,27 +177,65 @@ export function CoordinateRecordingWindow({
         <>
           <Box
             position="absolute"
-            left={`${cursor.x}px`}
-            top="0"
-            width="1px"
-            height="100%"
+            left="0"
+            top={`${cursor.y}px`}
+            width={`${Math.max(0, cursor.x - 12)}px`}
+            height="1px"
             bg="#C8A469AA"
+            pointerEvents="none"
           />
           <Box
             position="absolute"
-            left="0"
+            left={`${cursor.x + 12}px`}
             top={`${cursor.y}px`}
-            width="100%"
+            right="0"
             height="1px"
             bg="#C8A469AA"
+            pointerEvents="none"
+          />
+          <Box
+            position="absolute"
+            left={`${cursor.x}px`}
+            top="0"
+            width="1px"
+            height={`${Math.max(0, cursor.y - 12)}px`}
+            bg="#C8A469AA"
+            pointerEvents="none"
+          />
+          <Box
+            position="absolute"
+            left={`${cursor.x}px`}
+            top={`${cursor.y + 12}px`}
+            width="1px"
+            bottom="0"
+            bg="#C8A469AA"
+            pointerEvents="none"
+          />
+          <Box
+            data-testid="coordinate-crosshair-ring"
+            position="absolute"
+            left={`${cursor.x - 12}px`}
+            top={`${cursor.y - 12}px`}
+            boxSize="24px"
+            borderWidth="1px"
+            borderColor="gold"
+            borderRadius="full"
+            pointerEvents="none"
+          />
+          <Box
+            position="absolute"
+            left={`${cursor.x - 1.5}px`}
+            top={`${cursor.y - 1.5}px`}
+            boxSize="3px"
+            bg="gold"
+            pointerEvents="none"
           />
           <Flex
             position="absolute"
-            left={`${cursor.x + 18}px`}
-            top={`${cursor.y + 14}px`}
-            height="21px"
-            px="9px"
-            gap="8px"
+            left={`${cursor.x + 22}px`}
+            top={`${cursor.y + 18}px`}
+            height="24px"
+            px="8px"
             align="center"
             bg="panel"
             borderWidth="1px"
@@ -152,14 +246,30 @@ export function CoordinateRecordingWindow({
               X {cursor.x} · Y {cursor.y}
             </MonoText>
           </Flex>
+          <Box
+            position="absolute"
+            left={`${cursor.x + 26}px`}
+            top={`${cursor.y + 68}px`}
+            pointerEvents="none"
+          >
+            <MagnifierGrid />
+            <Text
+              mt="6px"
+              fontSize="8.5px"
+              color="textFaint"
+              whiteSpace="nowrap"
+            >
+              8× 像素放大 · 对齐格子边缘
+            </Text>
+          </Box>
         </>
       ) : null}
 
       <Flex
         data-coordinate-toolbar
         position="absolute"
+        top="56px"
         left="50%"
-        bottom="24px"
         transform="translateX(-50%)"
         width="720px"
         maxW="calc(100vw - 48px)"
@@ -176,19 +286,14 @@ export function CoordinateRecordingWindow({
         <Flex
           boxSize="26px"
           bg="goldWash"
-          borderWidth="1px"
-          borderColor="goldDim"
           align="center"
           justify="center"
           flexShrink={0}
         >
-          <Plus size={13} color="var(--chakra-colors-gold)" />
+          <Crosshair size={13} color="var(--chakra-colors-gold)" />
         </Flex>
         <Text fontSize="11.5px" color="textMain" whiteSpace="nowrap">
           录制坐标
-        </Text>
-        <Text fontSize="9.5px" color="textFaint" whiteSpace="nowrap">
-          {request.template}
         </Text>
         <Box flex="1" />
         <Text fontSize="10px" color="gold" whiteSpace="nowrap">

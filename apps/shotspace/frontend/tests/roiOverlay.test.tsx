@@ -47,6 +47,12 @@ rs.mock('@tauri-apps/api/webviewWindow', () => {
       if (event === 'tauri://created') setTimeout(handler, 0);
       return () => undefined;
     }
+    async setIgnoreCursorEvents(ignore: boolean) {
+      calls.push({ kind: 'ignore-cursor', ignore });
+    }
+    async setFocusable(focusable: boolean) {
+      calls.push({ kind: 'focusable', focusable });
+    }
     async setPosition(position: { x: number; y: number }) {
       calls.push({ kind: 'position', x: position.x, y: position.y });
     }
@@ -250,6 +256,8 @@ describe('roi overlay helpers', () => {
     expect(String(created?.options.url)).toContain('roi=1');
     expect(calls().map((call) => call.kind)).toEqual([
       'create',
+      'ignore-cursor',
+      'focusable',
       'position',
       'size',
       'show',
@@ -461,6 +469,12 @@ describe('coordinate recording window', () => {
       clientY: 462,
       pointerId: 1,
     });
+
+    expect(screen.getByTestId('coordinate-crosshair-ring')).toBeInTheDocument();
+    expect(screen.getByTestId('coordinate-magnifier')).toBeInTheDocument();
+    expect(screen.getByText('8× 像素放大 · 对齐格子边缘')).toBeInTheDocument();
+    expect(screen.getByText('X 137 · Y 462')).toBeInTheDocument();
+
     fireEvent.pointerDown(overlay, {
       clientX: 137,
       clientY: 462,
@@ -501,6 +515,53 @@ describe('coordinate recording window', () => {
 });
 
 describe('stage recording', () => {
+  test('renders step rows with coordinate and key indicators', () => {
+    render(
+      <ChakraProvider value={system}>
+        <ToastProvider>
+          <StageDialog
+            mode="edit"
+            stage={{
+              id: 'stage-1',
+              name: '测试环节',
+              kind: 'grind',
+              mapName: '比奇省',
+              templateId: null,
+              steps: [
+                {
+                  id: 'step-1',
+                  name: '点击「传送员」',
+                  coordinate: { x: 311, y: 340 },
+                  input: null,
+                },
+                {
+                  id: 'step-2',
+                  name: '按 F2 打开背包',
+                  coordinate: null,
+                  input: [{ kind: 'key', key: 'F2', pressed: true }],
+                },
+              ],
+            }}
+            onClose={() => undefined}
+            onConfirm={() => undefined}
+          />
+        </ToastProvider>
+      </ChakraProvider>,
+    );
+
+    expect(screen.getByText('点击「传送员」')).toBeInTheDocument();
+    expect(screen.getByText('311')).toBeInTheDocument();
+    expect(screen.getByText('340')).toBeInTheDocument();
+    expect(screen.getByText('F2')).toBeInTheDocument();
+    expect(screen.getAllByText('重录坐标').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('录制键鼠').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('重录键鼠').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('录制坐标').length).toBeGreaterThan(0);
+    expect(screen.getByRole('button', { name: '添加步骤' })).toHaveStyle({
+      borderStyle: 'dashed',
+    });
+  });
+
   test('converts a clicked ratio into a map coordinate step', async () => {
     Object.defineProperty(window, '__TAURI_INTERNALS__', {
       value: {},
@@ -532,7 +593,9 @@ describe('stage recording', () => {
         ratio: { x: 0.5, y: 0.5 },
       });
 
-      expect(await screen.findByText('地图 X 334 · Y 337')).toBeInTheDocument();
+      expect(await screen.findByText('点击地图坐标')).toBeInTheDocument();
+      expect(screen.getByText('334')).toBeInTheDocument();
+      expect(screen.getByText('337')).toBeInTheDocument();
       expect(calls).toContainEqual({
         command: 'resolve_step_coordinate',
         args: { id: PRIMARY_PLAN_ID, xRatio: 0.5, yRatio: 0.5 },

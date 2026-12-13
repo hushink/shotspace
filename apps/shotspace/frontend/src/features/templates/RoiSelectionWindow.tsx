@@ -58,6 +58,7 @@ export function RoiSelectionWindow({
       // 预览环境中没有 Tauri 事件通道。
     }
     try {
+      await new Promise((resolve) => setTimeout(resolve, 16));
       const { getCurrentWindow } = await import('@tauri-apps/api/window');
       await getCurrentWindow().destroy();
     } catch {
@@ -68,13 +69,14 @@ export function RoiSelectionWindow({
 
   useEffect(() => {
     const handleKey = (event: KeyboardEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
       if (event.key === 'Escape') {
-        event.preventDefault();
         void finishRef.current(null);
       }
     };
-    window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
+    window.addEventListener('keydown', handleKey, true);
+    return () => window.removeEventListener('keydown', handleKey, true);
   }, []);
 
   useEffect(() => {
@@ -100,6 +102,8 @@ export function RoiSelectionWindow({
   }, []);
 
   const beginSelection = (event: ReactPointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
     if (event.button !== 0) return;
     const point = { x: event.clientX, y: event.clientY };
     setStart(point);
@@ -109,10 +113,13 @@ export function RoiSelectionWindow({
 
   const moveSelection = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!start) return;
+    event.preventDefault();
     setCursor({ x: event.clientX, y: event.clientY });
   };
 
   const endSelection = (event: ReactPointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
     if (!start) return;
     const next = normalizeRect(start, {
       x: event.clientX,
@@ -137,6 +144,10 @@ export function RoiSelectionWindow({
       onPointerDown={beginSelection}
       onPointerMove={moveSelection}
       onPointerUp={endSelection}
+      onContextMenu={(event) => {
+        event.preventDefault();
+        void finish(null);
+      }}
     >
       {start && cursor ? (
         <>
