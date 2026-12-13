@@ -168,8 +168,7 @@ export function resolveTemplateConfig(
 }
 
 export type DraftConfigResult =
-  | { ok: true; config: RecognitionConfig }
-  | { ok: false; error: string };
+  { ok: true; config: RecognitionConfig } | { ok: false; error: string };
 
 function isPositiveInteger(value: number) {
   return Number.isInteger(value) && value >= 1;
@@ -239,8 +238,7 @@ export function configFromDraft(draft: RecognitionDraft): DraftConfigResult {
 }
 
 export type DraftTestOutcome =
-  | { ok: true; result: RecognitionTestResult }
-  | { ok: false; error: string };
+  { ok: true; result: RecognitionTestResult } | { ok: false; error: string };
 
 /** 用当前草稿解析测试值；测试值为空或解析值为空都视为失败。 */
 export async function evaluateDraftText(

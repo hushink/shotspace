@@ -266,12 +266,7 @@ export interface RotationStrategy {
 }
 
 export type StageKind =
-  | 'transfer'
-  | 'grind'
-  | 'purchase'
-  | 'loot'
-  | 'return'
-  | 'other';
+  'transfer' | 'grind' | 'purchase' | 'loot' | 'return' | 'other';
 
 export type MouseButton = 'left' | 'right' | 'middle';
 

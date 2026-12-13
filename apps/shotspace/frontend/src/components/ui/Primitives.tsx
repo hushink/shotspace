@@ -154,11 +154,7 @@ export function StatusDot({
 }
 
 export type KButtonVariant =
-  | 'primary'
-  | 'secondary'
-  | 'ghost'
-  | 'danger'
-  | 'goldGhost';
+  'primary' | 'secondary' | 'ghost' | 'danger' | 'goldGhost';
 export type KButtonSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl' | 'hero';
 
 const buttonVariants: Record<KButtonVariant, HTMLChakraProps<'button'>> = {

@@ -5,21 +5,10 @@ export const TRAY_NAVIGATE_EVENT = 'tray-navigate';
 export const TRAY_SERVICE_EVENT = 'tray-service';
 
 export type TrayStatus =
-  | 'unlicensed'
-  | 'error'
-  | 'queued'
-  | 'running'
-  | 'paused'
-  | 'idle';
+  'unlicensed' | 'error' | 'queued' | 'running' | 'paused' | 'idle';
 
 export type TrayMenuAction =
-  | 'open'
-  | 'start'
-  | 'pause'
-  | 'stop'
-  | 'license'
-  | 'about'
-  | 'quit';
+  'open' | 'start' | 'pause' | 'stop' | 'license' | 'about' | 'quit';
 
 export interface TrayCounts {
   running: number;
