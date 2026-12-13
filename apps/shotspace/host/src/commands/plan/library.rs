@@ -11,6 +11,17 @@ pub async fn load_plan_library(db: State<'_, Database>) -> Result<PlanLibrary, S
 }
 
 #[tauri::command]
+pub async fn create_plan(
+    db: State<'_, Database>,
+    id: String,
+    name: String,
+) -> Result<Plan, String> {
+    db.create_plan(&id, &name)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 pub async fn load_plan(db: State<'_, Database>, id: String) -> Result<Option<Plan>, String> {
     db.load_plan(&id).await.map_err(|error| error.to_string())
 }

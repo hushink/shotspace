@@ -53,7 +53,7 @@
 | shotspace host  | ✅ `plan/` 域模型、`runtime/` 运行态、`db.rs` 方案持久化、`tray.rs` 托盘；命令层含方案 CRUD；未依赖 `license-core`                                        |
 | keygen host     | ✅ SeaORM 2 + sqlx-sqlite + 8 个业务命令 + 签发/导入导出/验签                                                                                             |
 | license-core    | ✅ HMAC-SHA256 + 机器码 + 套餐（待换 Ed25519）                                                                                                            |
-| 测试            | 143 个默认运行的 Rust（shotspace 91：plan 37 / runtime 37 / db 14 / tray 3；legend-coords 32；license-core 10；keygen 10）；前端 21 keygen + 54 shotspace |
+| 测试            | 149 个默认运行的 Rust（shotspace 97：plan 37 / runtime 37 / db 20 / tray 3；legend-coords 32；license-core 10；keygen 10）；前端 21 keygen + 54 shotspace |
 
 ### 3.2 已声明但未落地
 
@@ -178,7 +178,7 @@ OCR 模型资源已就位：`apps/shotspace/host/resources/ocr/ppocrv6_*.rten`�
 
 ### 4.6 持久化、日志与检查点
 
-- **配置** 🧭：方案按领域拆表存 SQLite（`plans` / `plan_settings` / `map_templates` / `routes` / `stages` / `steps` / `purchase_items`）；识别项配置与键鼠事件作为行内小 JSON。元信息、设置、模板、路线、环节均支持局部保存，不需要整包读写；方案上限 20。设置后续使用 `tauri-plugin-store`。
+- **配置** 🧭：方案按领域拆表存 SQLite（`plans` / `plan_settings` / `map_templates` / `routes` / `stages` / `steps` / `purchase_items`）；识别项配置与键鼠事件作为行内小 JSON。新建方案先创建「元信息 + 默认设置 + 默认模板」空壳，不预建路线；路线 → 环节 → 步骤逐层增量保存，局部校验只检查本领域不变量，完整结构由 `can_start` 把关。窗口绑定与进图路线对应设计稿的空状态；方案上限 20。设置后续使用 `tauri-plugin-store`。
 - **运行数据** 🧭：事件、轮次、统计后续进同一 SQLite（SeaORM 2 + sqlx-sqlite），支撑战报与保留策略；人类日志按实例滚动写 `logs/desk_XX.log`（20 MB × 7 天）。
 - **检查点** 🧭：按 **`(窗口指纹, 方案 ID)`** 持久化「方案 / 路线 / 环节 / 步骤 / 轮次」；重启后重新发现同一指纹 → 从当前环节开头续跑；找不到 → 从路线起点开始；「重新开始」动作可显式清除该指纹的检查点。
 - **开关持久化**：总开关持久化；实例冻结状态不持久化。
@@ -321,7 +321,7 @@ struct RuntimeStatus {            // 给 UI 的可序列化快照
 | `shotspace/host` 命令层       | ✅ 方案 CRUD（`commands/plan.rs`）+ 托盘命令                                        | 窗口扫描、运行控制、授权、更新                  |
 | `plan/`                       | ✅ 域模型 + 37 测试（含模板三态 / 识别失败兜底 / ID 唯一性；多文件模块）            | 补坐标语义                                      |
 | 运行态模型 `runtime/`         | ✅ 已建（状态机 / 检查点 / 实例 / 快照 / 租约 / 事件流 / 每实例识别历史；37 tests） | 扫描与识别 / 执行接入                           |
-| 方案存储 `db.rs`              | ✅ 按领域拆表（7 张实体表）+ 局部保存（无 DDL / 原始 SQL）+ 14 测试                 | 设置 / 运行数据 / 日志                          |
+| 方案存储 `db.rs`              | ✅ 按领域拆表（7 张实体表）+ 空壳创建 + 逐层局部保存（无 DDL / 原始 SQL）+ 20 测试  | 设置 / 运行数据 / 日志                          |
 | 坐标层 `crates/legend-coords` | ✅ 已建（参考 `host_src/game-layout` 重写；35 tests）                               | 四套坐标双向转换 + `CaptureGeometry` + `UiRoi`  |
 | 窗口扫描 / 匹配               | 🚧                                                                                  | Win32 枚举 + 规则引擎 + 指纹                    |
 | 截图                          | 🚧 `xcap` 依赖已声明                                                                | 每窗口 WGC 抓帧                                 |
@@ -329,7 +329,7 @@ struct RuntimeStatus {            // 给 UI 的可序列化快照
 | 调度                          | 🚧                                                                                  | 前台租约 + 队列 + 看门狗                        |
 | 执行                          | 🚧 `playact` 依赖已声明                                                             | 行为树编译 / 执行 + 键鼠注入                    |
 | 叠加层                        | 🚧 `winit` 依赖已声明                                                               | 透明置顶圈选 / 十字标                           |
-| 存储                          | 🟡 方案按领域拆表持久化（SeaORM 2 + sqlx-sqlite；支持局部保存）                     | 设置 / 运行数据 / 滚动日志                      |
+| 存储                          | 🟡 方案按领域拆表持久化（SeaORM 2 + sqlx-sqlite；空壳创建 + 逐层局部保存）          | 设置 / 运行数据 / 滚动日志                      |
 | 授权客户端                    | 🚧                                                                                  | `license-core` Ed25519 验签                     |
 | keygen                        | ✅ SeaORM 2 + sqlx-sqlite + 命令 + 前端                                             | 签发 / 验签换 Ed25519                           |
 | 更新                          | 🚧                                                                                  | 自研增量 + 断点 + 轮末安装                      |
@@ -420,7 +420,7 @@ struct RuntimeStatus {            // 给 UI 的可序列化快照
 2. ✅ **模板三态 + 布尔三态 + 识别失败兜底**：`TemplateItemState` / `disabled_items` / `BooleanOutcome` / `FailureFallback` / `RecognitionHistory` 已建；覆盖默认 `Unknown`、显式沿用上次、无法判定不算有效值、实例隔离。
 3. ~~**步骤条件**~~（取消）：`Step` 只录制坐标与键鼠；条件判定后续在运行态 / 行为树层用识别项实现，不进入方案模型。
 4. ✅ **运行态类型与管理器**：`RuntimeState` / `InstanceState` / `Instance` / `RuntimeCheckpoint` / `CheckpointKey` / `RuntimeStatus` / `AppRuntime`（总开关 / 生命周期 / 实例集合）/ `ForegroundLease` / `LeaseWatchdog` / `RecognitionResult` / `Snapshot` / `RuntimeEvent` / `EventBuffer` 已建；扫描与执行接入待建。
-5. 🟡 **Tauri 命令 + 持久化**：✅ 方案按领域拆表写入 SQLite，整包保存与元信息 / 设置 / 模板 / 路线 / 环节局部保存均已接入；覆盖往返、顺序、上限、重名、校验与局部更新测试；后续补设置（`tauri-plugin-store`）、运行数据与滚动日志。
+5. 🟡 **Tauri 命令 + 持久化**：✅ 方案按领域拆表写入 SQLite；`create_plan` 创建空壳，元信息 / 窗口绑定 / 轮转 / 补货 / 其他设置 / 模板 / 路线 / 环节 / 步骤均支持局部保存（含逐步添加步骤）；覆盖往返、顺序、上限、重名、校验、空状态与局部更新测试；后续补设置（`tauri-plugin-store`）、运行数据与滚动日志。
 6. **前端接入方案持久化**：墨金界面从 mock 数据切到上述命令，自动保存与失败提示。
 7. **调度 / 截图 / 识别接口**：先定义可 mock 的 trait，再写租约与管线的单元测试。
 8. **playact 编译器**：模型 → 行为树的映射测试。

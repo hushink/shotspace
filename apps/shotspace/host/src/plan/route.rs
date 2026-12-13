@@ -60,8 +60,21 @@ pub struct Route {
 }
 
 impl Route {
-    /// 校验路线名称、环节 ID 唯一性与模板引用。
+    /// 校验路线名称、环节 ID 唯一性与模板引用；环节必须带步骤。
     pub fn validate(&self, known_templates: &HashSet<TemplateId>) -> Result<(), PlanError> {
+        self.validate_with(known_templates, false)
+    }
+
+    /// 增量创建时的校验；允许环节尚未录制步骤。
+    pub fn validate_draft(&self, known_templates: &HashSet<TemplateId>) -> Result<(), PlanError> {
+        self.validate_with(known_templates, true)
+    }
+
+    fn validate_with(
+        &self,
+        known_templates: &HashSet<TemplateId>,
+        allow_empty_steps: bool,
+    ) -> Result<(), PlanError> {
         if self.id.0.trim().is_empty() {
             return Err(PlanError::EmptyId("路线"));
         }
@@ -80,7 +93,11 @@ impl Route {
                     stage: stage.id.0.clone(),
                 });
             }
-            stage.validate(known_templates)?;
+            if allow_empty_steps {
+                stage.validate_draft(known_templates)?;
+            } else {
+                stage.validate(known_templates)?;
+            }
         }
 
         Ok(())
@@ -134,8 +151,21 @@ pub struct Stage {
 }
 
 impl Stage {
-    /// 校验环节名称、步骤与模板引用。
+    /// 校验环节名称、步骤与模板引用；要求步骤非空。
     pub fn validate(&self, known_templates: &HashSet<TemplateId>) -> Result<(), PlanError> {
+        self.validate_with(known_templates, false)
+    }
+
+    /// 增量创建时的校验；允许步骤尚未录制。
+    pub fn validate_draft(&self, known_templates: &HashSet<TemplateId>) -> Result<(), PlanError> {
+        self.validate_with(known_templates, true)
+    }
+
+    fn validate_with(
+        &self,
+        known_templates: &HashSet<TemplateId>,
+        allow_empty_steps: bool,
+    ) -> Result<(), PlanError> {
         if self.id.0.trim().is_empty() {
             return Err(PlanError::EmptyId("环节"));
         }
@@ -145,7 +175,7 @@ impl Stage {
                 max: super::STAGE_NAME_MAX_CHARS,
             });
         }
-        if self.steps.is_empty() {
+        if !allow_empty_steps && self.steps.is_empty() {
             return Err(PlanError::EmptyStage(self.id.0.clone()));
         }
 

@@ -57,6 +57,7 @@ pub fn run() {
             tray::tray_menu_state,
             tray::tray_menu_action,
             commands::plan::library::load_plan_library,
+            commands::plan::library::create_plan,
             commands::plan::library::load_plan,
             commands::plan::library::save_plan,
             commands::plan::library::delete_plan,
@@ -70,7 +71,9 @@ pub fn run() {
             commands::plan::route::save_route,
             commands::plan::route::delete_route,
             commands::plan::stage::save_stage,
-            commands::plan::stage::delete_stage
+            commands::plan::stage::delete_stage,
+            commands::plan::stage::save_step,
+            commands::plan::stage::delete_step
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

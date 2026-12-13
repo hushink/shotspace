@@ -40,6 +40,9 @@ pub enum StoreError {
     /// 方案名称重复。
     #[error("方案名称「{0}」已存在")]
     DuplicatePlanName(String),
+    /// 方案 ID 已存在。
+    #[error("方案已存在：{0}")]
+    PlanAlreadyExists(String),
     /// 方案不存在。
     #[error("方案不存在：{0}")]
     MissingPlan(String),
@@ -52,6 +55,9 @@ pub enum StoreError {
     /// 环节不存在。
     #[error("环节不存在：{0}")]
     MissingStage(String),
+    /// 步骤不存在。
+    #[error("步骤不存在：{0}")]
+    MissingStep(String),
     /// 模板仍被环节引用。
     #[error("地图模板仍被环节引用，不能删除：{0}")]
     TemplateInUse(String),
@@ -244,6 +250,27 @@ async fn touch_plan<C: ConnectionTrait>(db: &C, plan_id: &str) -> Result<(), Sto
     active.updated_at = Set(now_ms());
     active.update(db).await?;
     Ok(())
+}
+
+async fn stage_ref_for<C: ConnectionTrait>(
+    db: &C,
+    plan_id: &str,
+    route_id: &str,
+    stage_id: &str,
+) -> Result<i64, StoreError> {
+    let route_row = route::Entity::find()
+        .filter(route::COLUMN.plan_id.eq(plan_id))
+        .filter(route::COLUMN.route_id.eq(route_id))
+        .one(db)
+        .await?
+        .ok_or_else(|| StoreError::MissingRoute(route_id.to_owned()))?;
+    stage::Entity::find()
+        .filter(stage::COLUMN.route_ref.eq(route_row.id))
+        .filter(stage::COLUMN.stage_id.eq(stage_id))
+        .one(db)
+        .await?
+        .map(|row| row.id)
+        .ok_or_else(|| StoreError::MissingStage(stage_id.to_owned()))
 }
 
 async fn settings_row<C: ConnectionTrait>(
@@ -701,6 +728,27 @@ impl Database {
         })
     }
 
+    /// 创建方案壳：元信息、默认设置与默认模板；路线保持空状态，后续增量补充。
+    pub async fn create_plan(&self, id: &str, name: &str) -> Result<Plan, StoreError> {
+        if plan_entity::Entity::find_by_id(id.to_owned())
+            .one(&self.db)
+            .await?
+            .is_some()
+        {
+            return Err(StoreError::PlanAlreadyExists(id.to_owned()));
+        }
+
+        let mut plan = Plan::new(id, name);
+        plan.route_plan.routes.clear();
+        let now = now_ms();
+        plan.created_at = now;
+        plan.updated_at = now;
+        self.save_plan(&plan).await?;
+        self.load_plan(id)
+            .await?
+            .ok_or_else(|| StoreError::MissingPlan(id.to_owned()))
+    }
+
     /// 新增或完整覆盖一个方案。
     pub async fn save_plan(&self, plan: &Plan) -> Result<(), StoreError> {
         plan.validate()?;
@@ -1099,7 +1147,7 @@ impl Database {
             .map_err(|error| StoreError::Database(error.to_string()))?;
         ensure_plan(&transaction, plan_id).await?;
         let known_templates = template_ids(&transaction, plan_id).await?;
-        route.validate(&known_templates)?;
+        route.validate_draft(&known_templates)?;
 
         let routes = route::Entity::find()
             .filter(route::COLUMN.plan_id.eq(plan_id))
@@ -1209,7 +1257,7 @@ impl Database {
             .map_err(|error| StoreError::Database(error.to_string()))?;
         ensure_plan(&transaction, plan_id).await?;
         let known_templates = template_ids(&transaction, plan_id).await?;
-        stage.validate(&known_templates)?;
+        stage.validate_draft(&known_templates)?;
         let route_row = route::Entity::find()
             .filter(route::COLUMN.plan_id.eq(plan_id))
             .filter(route::COLUMN.route_id.eq(route_id))
@@ -1257,6 +1305,101 @@ impl Database {
             .await?;
         insert_steps(&transaction, stage_ref, &stage.steps).await?;
 
+        touch_plan(&transaction, plan_id).await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// 新增或更新单个步骤；支持逐步录制。
+    pub async fn save_step(
+        &self,
+        plan_id: &str,
+        route_id: &str,
+        stage_id: &str,
+        step: &Step,
+    ) -> Result<(), StoreError> {
+        if step.id.0.trim().is_empty() {
+            return Err(PlanError::EmptyId("步骤").into());
+        }
+        if !step.has_recording() {
+            return Err(PlanError::StepWithoutAction(step.id.0.clone()).into());
+        }
+
+        let transaction = self
+            .db
+            .begin()
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        ensure_plan(&transaction, plan_id).await?;
+        let stage_ref = stage_ref_for(&transaction, plan_id, route_id, stage_id).await?;
+        let (coordinate_x, coordinate_y) = match &step.coordinate {
+            Some(point) => (Some(i64::from(point.x)), Some(i64::from(point.y))),
+            None => (None, None),
+        };
+        let input_json = step.input.as_ref().map(to_json).transpose()?;
+
+        if let Some(row) = step::Entity::find()
+            .filter(step::COLUMN.stage_ref.eq(stage_ref))
+            .filter(step::COLUMN.step_id.eq(step.id.0.clone()))
+            .one(&transaction)
+            .await?
+        {
+            let mut active: step::ActiveModel = row.into();
+            active.name = Set(step.name.clone());
+            active.coordinate_x = Set(coordinate_x);
+            active.coordinate_y = Set(coordinate_y);
+            active.input_json = Set(input_json);
+            active.update(&transaction).await?;
+        } else {
+            let position = step::Entity::find()
+                .filter(step::COLUMN.stage_ref.eq(stage_ref))
+                .order_by_desc(step::COLUMN.position)
+                .one(&transaction)
+                .await?
+                .map_or(0, |row| row.position + 1);
+            step::ActiveModel {
+                stage_ref: Set(stage_ref),
+                step_id: Set(step.id.0.clone()),
+                name: Set(step.name.clone()),
+                position: Set(position),
+                coordinate_x: Set(coordinate_x),
+                coordinate_y: Set(coordinate_y),
+                input_json: Set(input_json),
+                ..Default::default()
+            }
+            .insert(&transaction)
+            .await?;
+        }
+
+        touch_plan(&transaction, plan_id).await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// 删除单个步骤。
+    pub async fn delete_step(
+        &self,
+        plan_id: &str,
+        route_id: &str,
+        stage_id: &str,
+        step_id: &str,
+    ) -> Result<(), StoreError> {
+        let transaction = self
+            .db
+            .begin()
+            .await
+            .map_err(|error| StoreError::Database(error.to_string()))?;
+        ensure_plan(&transaction, plan_id).await?;
+        let stage_ref = stage_ref_for(&transaction, plan_id, route_id, stage_id).await?;
+        let step_row = step::Entity::find()
+            .filter(step::COLUMN.stage_ref.eq(stage_ref))
+            .filter(step::COLUMN.step_id.eq(step_id))
+            .one(&transaction)
+            .await?
+            .ok_or_else(|| StoreError::MissingStep(step_id.to_owned()))?;
+        step::Entity::delete_by_id(step_row.id)
+            .exec(&transaction)
+            .await?;
         touch_plan(&transaction, plan_id).await?;
         transaction.commit().await?;
         Ok(())
@@ -1397,6 +1540,216 @@ mod tests {
             ],
         });
         plan
+    }
+
+    #[tokio::test]
+    async fn creates_a_plan_shell_for_incremental_editing() {
+        let db = open().await;
+
+        let plan = db.create_plan("plan-1", "方案一").await.unwrap();
+
+        assert_eq!(plan.map_templates.len(), 1);
+        assert!(plan.map_templates[0].is_default);
+        assert!(plan.route_plan.routes.is_empty());
+        assert_eq!(db.load_plan("plan-1").await.unwrap(), Some(plan));
+    }
+
+    #[tokio::test]
+    async fn create_plan_rejects_an_existing_id() {
+        let db = open().await;
+        db.create_plan("plan-1", "方案一").await.unwrap();
+
+        let error = db.create_plan("plan-1", "方案二").await.unwrap_err();
+
+        assert_eq!(error, StoreError::PlanAlreadyExists("plan-1".into()));
+    }
+
+    #[tokio::test]
+    async fn allows_a_stage_without_steps_during_incremental_creation() {
+        let db = open().await;
+        db.create_plan("plan-1", "方案一").await.unwrap();
+        let route = Route {
+            id: RouteId::from("route-1"),
+            name: "路线一".into(),
+            enabled: true,
+            time_window: None,
+            stages: Vec::new(),
+        };
+        db.save_route("plan-1", &route).await.unwrap();
+        let stage = Stage {
+            id: StageId::from("stage-1"),
+            name: "待录制".into(),
+            kind: StageKind::Grind,
+            map_name: "元素王座".into(),
+            template_id: None,
+            steps: Vec::new(),
+        };
+
+        db.save_stage("plan-1", "route-1", &stage).await.unwrap();
+
+        let loaded = db.load_plan("plan-1").await.unwrap().unwrap();
+        assert_eq!(loaded.route_plan.routes[0].stages, vec![stage]);
+        assert!(loaded.validate().is_err());
+    }
+
+    #[tokio::test]
+    async fn draft_save_still_rejects_invalid_step_ids() {
+        let db = open().await;
+        db.create_plan("plan-1", "方案一").await.unwrap();
+        let route = Route {
+            id: RouteId::from("route-1"),
+            name: "路线一".into(),
+            enabled: true,
+            time_window: None,
+            stages: Vec::new(),
+        };
+        db.save_route("plan-1", &route).await.unwrap();
+        let stage = Stage {
+            id: StageId::from("stage-1"),
+            name: "重复步骤".into(),
+            kind: StageKind::Grind,
+            map_name: "元素王座".into(),
+            template_id: None,
+            steps: vec![
+                Step {
+                    id: StepId::from("step-1"),
+                    name: "一".into(),
+                    coordinate: Some(Point { x: 1, y: 2 }),
+                    input: None,
+                },
+                Step {
+                    id: StepId::from("step-1"),
+                    name: "二".into(),
+                    coordinate: Some(Point { x: 3, y: 4 }),
+                    input: None,
+                },
+            ],
+        };
+
+        let error = db
+            .save_stage("plan-1", "route-1", &stage)
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            error,
+            StoreError::Plan(PlanError::DuplicateStepId("step-1".into()))
+        );
+    }
+
+    #[tokio::test]
+    async fn adds_and_removes_steps_one_at_a_time() {
+        let db = open().await;
+        db.create_plan("plan-1", "方案一").await.unwrap();
+        let route = Route {
+            id: RouteId::from("route-1"),
+            name: "路线一".into(),
+            enabled: true,
+            time_window: None,
+            stages: Vec::new(),
+        };
+        db.save_route("plan-1", &route).await.unwrap();
+        let stage = Stage {
+            id: StageId::from("stage-1"),
+            name: "待录制".into(),
+            kind: StageKind::Grind,
+            map_name: "元素王座".into(),
+            template_id: None,
+            steps: Vec::new(),
+        };
+        db.save_stage("plan-1", "route-1", &stage).await.unwrap();
+
+        let first = Step {
+            id: StepId::from("step-1"),
+            name: "点击".into(),
+            coordinate: Some(Point { x: 1, y: 2 }),
+            input: None,
+        };
+        let second = Step {
+            id: StepId::from("step-2"),
+            name: "按键".into(),
+            coordinate: None,
+            input: Some(vec![InputEvent::Key {
+                key: "F2".into(),
+                pressed: true,
+            }]),
+        };
+        db.save_step("plan-1", "route-1", "stage-1", &first)
+            .await
+            .unwrap();
+        db.save_step("plan-1", "route-1", "stage-1", &second)
+            .await
+            .unwrap();
+
+        let loaded = db.load_plan("plan-1").await.unwrap().unwrap();
+        assert_eq!(
+            loaded.route_plan.routes[0].stages[0].steps,
+            vec![first.clone(), second.clone()]
+        );
+
+        let mut moved = first.clone();
+        moved.coordinate = Some(Point { x: 9, y: 9 });
+        db.save_step("plan-1", "route-1", "stage-1", &moved)
+            .await
+            .unwrap();
+        let loaded = db.load_plan("plan-1").await.unwrap().unwrap();
+        assert_eq!(loaded.route_plan.routes[0].stages[0].steps[0], moved);
+        assert_eq!(loaded.route_plan.routes[0].stages[0].steps.len(), 2);
+
+        db.delete_step("plan-1", "route-1", "stage-1", "step-1")
+            .await
+            .unwrap();
+        let loaded = db.load_plan("plan-1").await.unwrap().unwrap();
+        assert_eq!(loaded.route_plan.routes[0].stages[0].steps, vec![second]);
+    }
+
+    #[tokio::test]
+    async fn save_step_rejects_invalid_steps() {
+        let db = open().await;
+        db.create_plan("plan-1", "方案一").await.unwrap();
+        let route = Route {
+            id: RouteId::from("route-1"),
+            name: "路线一".into(),
+            enabled: true,
+            time_window: None,
+            stages: Vec::new(),
+        };
+        db.save_route("plan-1", &route).await.unwrap();
+        let stage = Stage {
+            id: StageId::from("stage-1"),
+            name: "待录制".into(),
+            kind: StageKind::Grind,
+            map_name: "元素王座".into(),
+            template_id: None,
+            steps: Vec::new(),
+        };
+        db.save_stage("plan-1", "route-1", &stage).await.unwrap();
+
+        let empty_id = Step {
+            id: StepId::from(""),
+            name: "空 ID".into(),
+            coordinate: Some(Point { x: 1, y: 2 }),
+            input: None,
+        };
+        assert_eq!(
+            db.save_step("plan-1", "route-1", "stage-1", &empty_id)
+                .await
+                .unwrap_err(),
+            StoreError::Plan(PlanError::EmptyId("步骤"))
+        );
+
+        let no_action = Step {
+            id: StepId::from("step-1"),
+            name: "无动作".into(),
+            coordinate: None,
+            input: Some(Vec::new()),
+        };
+        assert_eq!(
+            db.save_step("plan-1", "route-1", "stage-1", &no_action)
+                .await
+                .unwrap_err(),
+            StoreError::Plan(PlanError::StepWithoutAction("step-1".into()))
+        );
     }
 
     #[tokio::test]
