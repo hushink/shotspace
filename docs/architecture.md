@@ -44,15 +44,15 @@
 
 ### 3.1 工程结构
 
-| 部分            | 现状                                                                                                                                                                               |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Cargo workspace | `apps/shotspace/host`（Tauri 2 主程序壳）、`apps/keygen/host`（授权签发）、`crates/license-core`（离线序列号）                                                                     |
-| 前端            | React 19 + Rsbuild 2 + Chakra 3 + TanStack + React Flow；pnpm workspace                                                                                                            |
-| shotspace 前端  | ✅ Chakra 墨金主题 + 23 个设计界面与弹窗；方案库 / 地图模板已接 Tauri 命令，工作台与授权仍为演示数据                                                                               |
-| keygen 前端     | ✅ overview / generate / keys / customers 四个功能区完整                                                                                                                           |
-| shotspace host  | ✅ `plan/` 域模型、`runtime/` 运行态、`db.rs` 方案持久化、`tray.rs` 托盘；命令层含方案 CRUD；未依赖 `license-core`                                                                 |
-| keygen host     | ✅ SeaORM 2 + sqlx-sqlite + 8 个业务命令 + 签发/导入导出/验签                                                                                                                      |
-| license-core    | ✅ HMAC-SHA256 + 机器码 + 套餐（待换 Ed25519）                                                                                                                                     |
+| 部分            | 现状                                                                                                                                                                                               |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Cargo workspace | `apps/shotspace/host`（Tauri 2 主程序壳）、`apps/keygen/host`（授权签发）、`crates/license-core`（离线序列号）                                                                                     |
+| 前端            | React 19 + Rsbuild 2 + Chakra 3 + TanStack + React Flow；pnpm workspace                                                                                                                            |
+| shotspace 前端  | ✅ Chakra 墨金主题 + 23 个设计界面与弹窗；方案库 / 地图模板已接 Tauri 命令，工作台与授权仍为演示数据                                                                                               |
+| keygen 前端     | ✅ overview / generate / keys / customers 四个功能区完整                                                                                                                                           |
+| shotspace host  | ✅ `plan/` 域模型、`runtime/` 运行态、`db.rs` 方案持久化、`tray.rs` 托盘；命令层含方案 CRUD；未依赖 `license-core`                                                                                 |
+| keygen host     | ✅ SeaORM 2 + sqlx-sqlite + 8 个业务命令 + 签发/导入导出/验签                                                                                                                                      |
+| license-core    | ✅ HMAC-SHA256 + 机器码 + 套餐（待换 Ed25519）                                                                                                                                                     |
 | 测试            | 172 个默认运行的 Rust（shotspace 120：plan 49 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 3 / recognition 2；legend-coords 32；license-core 10；keygen 10）；前端 21 keygen + 85 shotspace |
 
 ### 3.2 已声明但未落地
@@ -335,7 +335,7 @@ struct RuntimeStatus {            // 给 UI 的可序列化快照
 | 坐标层 `crates/legend-coords` | ✅ 已建（参考 `host_src/game-layout` 重写；32 tests）                                          | 四套坐标双向转换 + `CaptureGeometry` + `UiRoi`    |
 | 窗口扫描 / 匹配               | ✅ 方案页临时扫描（Win32 枚举 + 规则引擎 + 指纹；不改动 `runtime/`）                           | 运行时扫描 / 自动接管                             |
 | 截图                          | 🟡 `xcap` 已用于坐标录制抓取命中窗口                                                           | 每窗口 WGC 抓帧                                   |
-| 识别                          | 🟡 OCR 引擎池 + 人物坐标 / 配置测试处理器（`xcap` + `rusto-rs` + 解析规则）                     | 运行时 16 项识别 + 模板匹配 + 颜色兜底 + 并行 ROI |
+| 识别                          | 🟡 OCR 引擎池 + 人物坐标 / 配置测试处理器（`xcap` + `rusto-rs` + 解析规则）                    | 运行时 16 项识别 + 模板匹配 + 颜色兜底 + 并行 ROI |
 | 调度                          | 🚧                                                                                             | 前台租约 + 队列 + 看门狗                          |
 | 执行                          | 🚧 `playact` 依赖已声明                                                                        | 行为树编译 / 执行 + 键鼠注入                      |
 | 叠加层                        | 🚧 `winit` 依赖已声明                                                                          | 透明置顶圈选 / 十字标                             |
