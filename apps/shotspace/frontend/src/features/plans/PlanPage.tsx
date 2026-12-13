@@ -66,6 +66,7 @@ import {
 import { useToast } from '../../components/ui/Toast';
 import { TemplatesSection } from '../templates/TemplatesPage';
 import {
+  type PlanCopyOptions,
   PlanDialog,
   type PlanDialogMode,
   RouteDialog,
@@ -3229,6 +3230,7 @@ export function PlanPage({
   const [planDialog, setPlanDialog] = useState<{
     mode: PlanDialogMode;
     plan?: PlanDetail;
+    source?: Plan;
   } | null>(null);
 
   useEffect(() => {
@@ -3281,12 +3283,28 @@ export function PlanPage({
       pushToast('方案导出接口尚未接入');
       return;
     }
+    if (type === 'copy') {
+      void (async () => {
+        try {
+          const source = await planApi.loadPlan(target.id);
+          if (!source) throw new Error('源方案不存在');
+          setPlanDialog({ mode: 'copy', plan: target, source });
+        } catch (cause) {
+          toastError(cause instanceof Error ? cause.message : String(cause));
+        }
+      })();
+      return;
+    }
     setPlanDialog({ mode: type, plan: target });
   };
 
-  const handlePlanDialogConfirm = async (name: string) => {
+  const handlePlanDialogConfirm = async (
+    name: string,
+    copyOptions?: PlanCopyOptions,
+  ) => {
     const mode = planDialog?.mode;
     const target = planDialog?.plan;
+    const sourcePlan = planDialog?.source;
     setPlanDialog(null);
     if (!mode) return;
     if (mode === 'new') {
@@ -3317,8 +3335,13 @@ export function PlanPage({
     }
     if (mode === 'copy') {
       try {
-        const source = await planApi.loadPlan(target.id);
+        const source = sourcePlan ?? (await planApi.loadPlan(target.id));
         if (!source) throw new Error('源方案不存在');
+        const options = copyOptions ?? {
+          routes: true,
+          purchaseItems: true,
+          matchRules: true,
+        };
         const id = newPlanId();
         const now = Date.now();
         await planApi.savePlan({
@@ -3327,6 +3350,25 @@ export function PlanPage({
           name,
           createdAt: now,
           updatedAt: now,
+          windowBinding: {
+            ...source.windowBinding,
+            matchRules: options.matchRules
+              ? source.windowBinding.matchRules
+              : {
+                  groups: [],
+                  secondaryCheck:
+                    source.windowBinding.matchRules.secondaryCheck,
+                },
+            excludedWindowFingerprints: [],
+          },
+          routePlan: {
+            ...source.routePlan,
+            routes: options.routes ? source.routePlan.routes : [],
+          },
+          purchaseItems: {
+            ...source.purchaseItems,
+            items: options.purchaseItems ? source.purchaseItems.items : [],
+          },
         });
         await refresh();
         pushToast('方案已复制');
@@ -3390,8 +3432,11 @@ export function PlanPage({
           <PlanDialog
             mode={planDialog.mode}
             planName={planDialog.plan?.name}
+            sourcePlan={planDialog.source}
             onClose={() => setPlanDialog(null)}
-            onConfirm={handlePlanDialogConfirm}
+            onConfirm={(name, copyOptions) =>
+              void handlePlanDialogConfirm(name, copyOptions)
+            }
           />
         ) : null}
       </>
@@ -3570,8 +3615,11 @@ export function PlanPage({
         <PlanDialog
           mode={planDialog.mode}
           planName={planDialog.plan?.name}
+          sourcePlan={planDialog.source}
           onClose={() => setPlanDialog(null)}
-          onConfirm={(name) => void handlePlanDialogConfirm(name)}
+          onConfirm={(name, copyOptions) =>
+            void handlePlanDialogConfirm(name, copyOptions)
+          }
         />
       ) : null}
     </PlanWorkspaceContext.Provider>

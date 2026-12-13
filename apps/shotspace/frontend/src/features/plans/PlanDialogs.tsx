@@ -1,7 +1,13 @@
-import { Box, Flex, Text } from '@chakra-ui/react';
-import { Plus } from 'lucide-react';
+import { Box, chakra, Flex, Text } from '@chakra-ui/react';
+import {
+  CircleAlert,
+  CircleCheck,
+  Plus,
+  Square,
+  SquareCheckBig,
+} from 'lucide-react';
 import { useEffect, useState } from 'react';
-import type { Stage, StageKind, Step } from '../../app/planTypes';
+import type { Plan, Stage, StageKind, Step } from '../../app/planTypes';
 import {
   COORDINATE_RESULT_EVENT,
   type CoordinateSelectionResult,
@@ -22,21 +28,85 @@ import { useToast } from '../../components/ui/Toast';
 
 export type PlanDialogMode = 'new' | 'rename' | 'copy' | 'delete';
 
+export type PlanCopyOptions = {
+  routes: boolean;
+  purchaseItems: boolean;
+  matchRules: boolean;
+};
+
+const copySuffix = ' · 副本';
+
+function copyName(name: string) {
+  return `${name.slice(0, 12 - copySuffix.length)}${copySuffix}`;
+}
+
+function CopyContentRow({
+  name,
+  meta,
+  checked,
+  onChange,
+}: {
+  name: string;
+  meta: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+}) {
+  return (
+    <chakra.button
+      type="button"
+      role="checkbox"
+      aria-checked={checked}
+      aria-label={name}
+      display="flex"
+      alignItems="center"
+      gap="9px"
+      width="full"
+      px="0"
+      py="2px"
+      textAlign="left"
+      cursor="pointer"
+      onClick={() => onChange(!checked)}
+    >
+      {checked ? (
+        <SquareCheckBig size={12} color="var(--chakra-colors-gold)" />
+      ) : (
+        <Square size={12} color="var(--chakra-colors-text-faint)" />
+      )}
+      <Text fontSize="11px" color="textMain">
+        {name}
+      </Text>
+      <Box flex="1" />
+      <MonoText fontSize="9px" color="textFaint">
+        {meta}
+      </MonoText>
+    </chakra.button>
+  );
+}
+
 export function PlanDialog({
   mode,
   planName = '主号日常',
+  sourcePlan,
   onClose,
   onConfirm,
 }: {
   mode: PlanDialogMode;
   planName?: string;
+  sourcePlan?: Plan;
   onClose: () => void;
-  onConfirm: (name: string) => void;
+  onConfirm: (name: string, copyOptions?: PlanCopyOptions) => void;
 }) {
-  const [name, setName] = useState(
-    mode === 'new' ? '' : mode === 'copy' ? `${planName} 2` : planName,
-  );
+  const [name, setName] = useState(() => {
+    if (mode === 'new') return '';
+    if (mode === 'copy') return copyName(planName);
+    return planName;
+  });
   const [error, setError] = useState<string | null>(null);
+  const [copyOptions, setCopyOptions] = useState<PlanCopyOptions>({
+    routes: true,
+    purchaseItems: true,
+    matchRules: true,
+  });
   const title =
     mode === 'new'
       ? '新建方案'
@@ -45,6 +115,21 @@ export function PlanDialog({
         : mode === 'copy'
           ? '复制方案'
           : '删除方案';
+  const nameLength = name.trim().length;
+  const validName = nameLength >= 2 && nameLength <= 12;
+  const routeCount = sourcePlan?.routePlan.routes.length ?? 0;
+  const stageCount =
+    sourcePlan?.routePlan.routes.reduce(
+      (total, route) => total + route.stages.length,
+      0,
+    ) ?? 0;
+  const purchaseCount = sourcePlan?.purchaseItems.items.length ?? 0;
+  const groupCount = sourcePlan?.windowBinding.matchRules.groups.length ?? 0;
+  const conditionCount =
+    sourcePlan?.windowBinding.matchRules.groups.reduce(
+      (total, group) => total + group.conditions.length,
+      0,
+    ) ?? 0;
 
   const submit = () => {
     if (mode === 'delete') {
@@ -52,12 +137,11 @@ export function PlanDialog({
       onClose();
       return;
     }
-    const value = name.trim();
-    if (value.length < 2 || value.length > 12) {
+    if (!validName) {
       setError('方案名称需为 2–12 个字符');
       return;
     }
-    onConfirm(value);
+    onConfirm(name.trim(), mode === 'copy' ? copyOptions : undefined);
     onClose();
   };
 
@@ -78,7 +162,13 @@ export function PlanDialog({
       footer={
         <>
           <Text fontSize="8.5px" color="textFaint" mr="auto">
-            ENTER 创建 · ESC 取消
+            {mode === 'new'
+              ? 'ENTER 创建 · ESC 取消'
+              : mode === 'copy'
+                ? 'ENTER 复制 · ESC 取消'
+                : mode === 'rename'
+                  ? 'ENTER 保存 · ESC 取消'
+                  : 'ESC 取消'}
           </Text>
           <KButton variant="secondary" size="md" onClick={onClose}>
             取消
@@ -86,6 +176,7 @@ export function PlanDialog({
           <KButton
             variant={mode === 'delete' ? 'danger' : 'primary'}
             size="md"
+            disabled={mode !== 'delete' && !validName}
             onClick={submit}
           >
             {mode === 'new'
@@ -93,7 +184,7 @@ export function PlanDialog({
               : mode === 'rename'
                 ? '保存'
                 : mode === 'copy'
-                  ? '复制'
+                  ? '复制方案'
                   : '删除'}
           </KButton>
         </>
@@ -120,70 +211,100 @@ export function PlanDialog({
         </Box>
       ) : (
         <Flex direction="column" gap="14px">
-          <TextField
-            label="方案名称"
-            value={name}
-            maxLength={12}
-            hint={`${name.length} / 12`}
-            onChange={(event) => {
-              setName(event.currentTarget.value);
-              setError(null);
-            }}
-          />
-          {error ? (
-            <Text fontSize="9.5px" color="red">
-              {error}
-            </Text>
-          ) : null}
-          {mode === 'new' ? (
+          <Box>
+            <TextField
+              label="方案名称"
+              value={name}
+              maxLength={12}
+              hint={`${name.length} / 12`}
+              onChange={(event) => {
+                setName(event.currentTarget.value);
+                setError(null);
+              }}
+            />
+            <Flex align="center" gap="6px" mt="6px" minH="14px">
+              {error ? (
+                <>
+                  <CircleAlert size={10} color="var(--chakra-colors-red)" />
+                  <Text fontSize="9.5px" color="red">
+                    {error}
+                  </Text>
+                </>
+              ) : mode === 'copy' ? (
+                <>
+                  <CircleCheck size={10} color="var(--chakra-colors-jade)" />
+                  <Text fontSize="9.5px" color="textFaint">
+                    复制后两边改动互不影响
+                  </Text>
+                </>
+              ) : null}
+              <Box flex="1" />
+              {mode !== 'copy' ? (
+                <Text fontSize="9px" color="textFaint">
+                  2–12 字
+                </Text>
+              ) : null}
+            </Flex>
+          </Box>
+          {mode === 'copy' ? (
             <>
               <Box>
-                <Text fontSize="10.5px" color="textFaint" mb="6px">
-                  起点
+                <Text fontSize="10.5px" color="textFaint" mb="8px">
+                  复制内容
                 </Text>
-                <Flex gap="10px">
-                  {['空白方案', '复制「主号日常」'].map((option, index) => (
-                    <Flex
-                      key={option}
-                      align="center"
-                      gap="8px"
-                      flex="1"
-                      height="36px"
-                      px="12px"
-                      bg={index === 0 ? 'goldWash' : 'ink'}
-                      borderWidth="1px"
-                      borderColor={index === 0 ? 'goldDim' : 'line'}
-                    >
-                      <Text
-                        fontSize="11px"
-                        color={index === 0 ? 'gold' : 'textSub'}
-                      >
-                        {option}
-                      </Text>
-                      <Box flex="1" />
-                      {index === 0 ? (
-                        <Text fontSize="11px" color="gold">
-                          ✓
-                        </Text>
-                      ) : null}
-                    </Flex>
-                  ))}
+                <Flex direction="column" gap="8px">
+                  <CopyContentRow
+                    name="进图路线"
+                    meta={
+                      sourcePlan
+                        ? `${routeCount} 条 · ${stageCount} 个环节`
+                        : '—'
+                    }
+                    checked={copyOptions.routes}
+                    onChange={(checked) =>
+                      setCopyOptions((current) => ({
+                        ...current,
+                        routes: checked,
+                      }))
+                    }
+                  />
+                  <CopyContentRow
+                    name="购买物品"
+                    meta={sourcePlan ? `${purchaseCount} 项 · 按优先级` : '—'}
+                    checked={copyOptions.purchaseItems}
+                    onChange={(checked) =>
+                      setCopyOptions((current) => ({
+                        ...current,
+                        purchaseItems: checked,
+                      }))
+                    }
+                  />
+                  <CopyContentRow
+                    name="匹配规则"
+                    meta={
+                      sourcePlan
+                        ? `${groupCount} 组 · ${conditionCount} 条`
+                        : '—'
+                    }
+                    checked={copyOptions.matchRules}
+                    onChange={(checked) =>
+                      setCopyOptions((current) => ({
+                        ...current,
+                        matchRules: checked,
+                      }))
+                    }
+                  />
                 </Flex>
               </Box>
-              <SelectField
-                label="分配窗口"
-                options={['命中规则 main · 3 个候选', '稍后手动分配']}
-                defaultValue="命中规则 main · 3 个候选"
-              />
               <Text fontSize="10px" color="textFaint" lineHeight="1.7">
-                新建后立刻可编辑；未绑定的窗口可稍后在「窗口绑定」指定。新建方案默认含
-                1 条路线，最多 20 个方案。
+                窗口与运行状态不复制；复制后到「窗口绑定」指定。最多 20 个方案。
               </Text>
             </>
           ) : null}
-          {mode === 'copy' ? (
+          {mode === 'new' ? (
             <Text fontSize="10px" color="textFaint" lineHeight="1.7">
-              复制会深拷贝路线、模板与购买清单；两边改动互不影响。
+              新建只填名称：窗口在「窗口绑定」里指定，路线、物品与匹配规则在各自页签配置。最多
+              20 个方案。
             </Text>
           ) : null}
         </Flex>

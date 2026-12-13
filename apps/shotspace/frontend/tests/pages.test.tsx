@@ -133,6 +133,52 @@ describe('plan pages', () => {
     }
   });
 
+  test('keeps the new-plan dialog limited to name and guidance', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('planBinding');
+
+    fireEvent.click(screen.getByRole('button', { name: '新建方案' }));
+    const dialog = screen.getByRole('dialog', { name: '新建方案' });
+
+    expect(within(dialog).getByLabelText('方案名称')).toBeInTheDocument();
+    expect(within(dialog).queryByText('起点')).toBeNull();
+    expect(within(dialog).queryByLabelText('分配窗口')).toBeNull();
+    expect(within(dialog).getByText(/新建只填名称/)).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole('button', { name: '创建方案' }),
+    ).toBeInTheDocument();
+  });
+
+  test('opens the copy-plan dialog with copy content controls', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('planBinding');
+
+    fireEvent.contextMenu(screen.getByText('主号日常'));
+    fireEvent.click(
+      within(screen.getByRole('menu', { name: '主号日常' })).getByRole(
+        'menuitem',
+        { name: '复制方案' },
+      ),
+    );
+    await settle();
+
+    const dialog = screen.getByRole('dialog', { name: '复制方案' });
+    expect(within(dialog).getByLabelText('方案名称')).toHaveValue(
+      '主号日常 · 副本',
+    );
+    expect(within(dialog).getByText('复制内容')).toBeInTheDocument();
+    for (const name of ['进图路线', '购买物品', '匹配规则']) {
+      expect(within(dialog).getByRole('checkbox', { name })).toBeChecked();
+    }
+    expect(
+      within(dialog).getByRole('button', { name: '复制方案' }),
+    ).toBeInTheDocument();
+    expect(within(dialog).queryByText('起点')).toBeNull();
+    expect(within(dialog).queryByLabelText('分配窗口')).toBeNull();
+  });
+
   test('opens the route dialog from the routes page', async () => {
     await renderApp();
     await activate();
