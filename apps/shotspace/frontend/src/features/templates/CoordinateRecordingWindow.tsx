@@ -10,6 +10,7 @@ import {
   COORDINATE_RESULT_EVENT,
   type CoordinateOverlayRequest,
   type CoordinateSelectionResult,
+  mapPointFromRatio,
 } from '../../app/roiOverlay';
 import { isTauriWindow } from '../../app/windowControls';
 import { MonoText } from '../../components/ui/Primitives';
@@ -154,6 +155,28 @@ export function CoordinateRecordingWindow({
     void finish({ x: event.clientX, y: event.clientY });
   };
 
+  const viewportWidth = window.innerWidth || 1;
+  const viewportHeight = window.innerHeight || 1;
+  const cursorRatio = cursor
+    ? {
+        x: cursor.x / viewportWidth,
+        y: cursor.y / viewportHeight,
+      }
+    : null;
+  const clientPoint =
+    cursorRatio && cursor
+      ? {
+          x: Math.round(cursorRatio.x * (request.clientWidth ?? viewportWidth)),
+          y: Math.round(
+            cursorRatio.y * (request.clientHeight ?? viewportHeight),
+          ),
+        }
+      : null;
+  const mapPoint =
+    cursorRatio && request.anchor
+      ? mapPointFromRatio(request.anchor, cursorRatio.x, cursorRatio.y)
+      : null;
+
   return (
     <Box
       position="fixed"
@@ -248,16 +271,21 @@ export function CoordinateRecordingWindow({
             position="absolute"
             left={`${cursor.x + 22}px`}
             top={`${cursor.y + 18}px`}
-            height="24px"
+            direction="column"
+            align="flex-start"
+            gap="2px"
             px="8px"
-            align="center"
+            py="4px"
             bg="panel"
             borderWidth="1px"
             borderColor="goldDim"
             pointerEvents="none"
           >
             <MonoText fontSize="10px" color="gold" whiteSpace="nowrap">
-              X {cursor.x} · Y {cursor.y}
+              地图 X {mapPoint?.x ?? '—'} · Y {mapPoint?.y ?? '—'}
+            </MonoText>
+            <MonoText fontSize="9px" color="textSub" whiteSpace="nowrap">
+              客户 X {clientPoint?.x ?? '—'} · Y {clientPoint?.y ?? '—'}
             </MonoText>
           </Flex>
           <Box
@@ -319,7 +347,9 @@ export function CoordinateRecordingWindow({
         </Text>
         <Box width="1px" height="18px" bg="line" flexShrink={0} />
         <MonoText fontSize="10px" color="textSub" whiteSpace="nowrap">
-          {cursor ? `${cursor.x}, ${cursor.y}` : '—'}
+          {cursor
+            ? `地图 ${mapPoint?.x ?? '—'},${mapPoint?.y ?? '—'} · 客户 ${clientPoint?.x ?? '—'},${clientPoint?.y ?? '—'}`
+            : '—'}
         </MonoText>
       </Flex>
     </Box>

@@ -29,6 +29,9 @@ export interface CoordinateOverlayRequest {
   label: string;
   template: string;
   instanceInfo?: string;
+  anchor?: { x: number; y: number } | null;
+  clientWidth?: number;
+  clientHeight?: number;
 }
 
 export interface CoordinateSelectionResult {
@@ -64,10 +67,24 @@ export function readCoordinateOverlayRequest(): CoordinateOverlayRequest {
   const params = new URLSearchParams(
     typeof window === 'undefined' ? '' : window.location.search,
   );
+  const numberParam = (key: string) => {
+    const raw = params.get(key);
+    if (raw === null || raw === '') return undefined;
+    const value = Number(raw);
+    return Number.isFinite(value) ? value : undefined;
+  };
+  const anchorX = numberParam('anchorX');
+  const anchorY = numberParam('anchorY');
   return {
     label: params.get('label') ?? '',
     template: params.get('template') ?? '',
     instanceInfo: params.get('instanceInfo') ?? '',
+    anchor:
+      anchorX !== undefined && anchorY !== undefined
+        ? { x: anchorX, y: anchorY }
+        : undefined,
+    clientWidth: numberParam('clientWidth'),
+    clientHeight: numberParam('clientHeight'),
   };
 }
 
@@ -87,6 +104,37 @@ export function normalizeRect(
 
 export const ROI_BASE_WIDTH = 1024;
 export const ROI_BASE_HEIGHT = 768;
+
+const CLASSIC_ANCHOR_X = 485;
+const CLASSIC_ANCHOR_Y = 270;
+const CLASSIC_TILE_WIDTH = 48;
+const CLASSIC_TILE_HEIGHT = 32;
+
+function clampRatio(value: number) {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(1, Math.max(0, value));
+}
+
+/** 客户区比例 + 人物坐标锚点 → 地图格坐标；与后端 classic 布局换算一致。 */
+export function mapPointFromRatio(
+  player: { x: number; y: number },
+  xRatio: number,
+  yRatio: number,
+): { x: number; y: number } {
+  const internalX = Math.round(clampRatio(xRatio) * ROI_BASE_WIDTH);
+  const internalY = Math.round(clampRatio(yRatio) * ROI_BASE_HEIGHT);
+  const mapX = Math.round(
+    player.x +
+      (internalX - (CLASSIC_ANCHOR_X + CLASSIC_TILE_WIDTH)) /
+        CLASSIC_TILE_WIDTH,
+  );
+  const mapY = Math.round(
+    player.y +
+      (internalY - (CLASSIC_ANCHOR_Y + CLASSIC_TILE_HEIGHT)) /
+        CLASSIC_TILE_HEIGHT,
+  );
+  return { x: Math.max(0, mapX), y: Math.max(0, mapY) };
+}
 
 /** 把叠层内的像素选区换算到 1024×768 基准坐标（ROI 的存储坐标系）。 */
 export function toBaseRoi(
@@ -140,6 +188,16 @@ export function buildCoordinateOverlayUrl(
     template: request.template,
   });
   if (request.instanceInfo) params.set('instanceInfo', request.instanceInfo);
+  if (request.anchor) {
+    params.set('anchorX', String(request.anchor.x));
+    params.set('anchorY', String(request.anchor.y));
+  }
+  if (request.clientWidth) {
+    params.set('clientWidth', String(request.clientWidth));
+  }
+  if (request.clientHeight) {
+    params.set('clientHeight', String(request.clientHeight));
+  }
   return `index.html?${params.toString()}`;
 }
 

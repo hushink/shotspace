@@ -753,11 +753,25 @@ export function StageDialog({
         });
         return;
       }
+      let anchor: { x: number; y: number };
+      try {
+        const current = await planApi.readPlayerAnchor(planId);
+        anchor = { x: current.x, y: current.y };
+      } catch (cause) {
+        recordingTargetRef.current = null;
+        pushToast(cause instanceof Error ? cause.message : String(cause), {
+          tone: 'red',
+        });
+        return;
+      }
       const opened = await openCoordinateOverlay(
         {
           label: name,
           template: '复古通用',
           instanceInfo: `实例 · ${target.title} · ${target.width} × ${target.height} · 窗口坐标 (0,0) = 左上角`,
+          anchor,
+          clientWidth: target.width,
+          clientHeight: target.height,
         },
         {
           x: target.x,

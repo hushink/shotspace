@@ -83,6 +83,12 @@ export interface WindowTarget {
   processName: string;
 }
 
+export interface PlayerAnchorResult {
+  x: number;
+  y: number;
+  ocrText: string;
+}
+
 export interface StepCoordinateResult {
   x: number;
   y: number;

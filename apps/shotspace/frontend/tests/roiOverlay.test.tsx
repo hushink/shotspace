@@ -12,6 +12,7 @@ import {
   buildRoiOverlayUrl,
   COORDINATE_RESULT_EVENT,
   type CoordinateOverlayRequest,
+  mapPointFromRatio,
   normalizeRect,
   openCoordinateOverlay,
   openRoiOverlay,
@@ -188,6 +189,9 @@ const coordinateRequest: CoordinateOverlayRequest = {
   label: '传送员',
   template: '复古通用',
   instanceInfo: '实例 · 传奇 · 1280 × 960 · 窗口坐标 (0,0) = 左上角',
+  anchor: { x: 333, y: 333 },
+  clientWidth: 1280,
+  clientHeight: 720,
 };
 
 async function settle() {
@@ -302,6 +306,17 @@ describe('roi overlay helpers', () => {
     expect(url.searchParams.get('instanceInfo')).toBe(
       '实例 · 传奇 · 1280 × 960 · 窗口坐标 (0,0) = 左上角',
     );
+    expect(url.searchParams.get('anchorX')).toBe('333');
+    expect(url.searchParams.get('anchorY')).toBe('333');
+    expect(url.searchParams.get('clientWidth')).toBe('1280');
+    expect(url.searchParams.get('clientHeight')).toBe('720');
+  });
+
+  test('maps a client ratio to the same map tile as the backend', () => {
+    expect(mapPointFromRatio({ x: 333, y: 333 }, 0.5, 0.5)).toEqual({
+      x: 333,
+      y: 336,
+    });
   });
 
   test('opens a coordinate overlay on the game monitor', async () => {
@@ -477,7 +492,8 @@ describe('coordinate recording window', () => {
     expect(screen.getByTestId('coordinate-crosshair-ring')).toBeInTheDocument();
     expect(screen.getByTestId('coordinate-magnifier')).toBeInTheDocument();
     expect(screen.getByText('8× 像素放大 · 对齐格子边缘')).toBeInTheDocument();
-    expect(screen.getByText('X 137 · Y 462')).toBeInTheDocument();
+    expect(screen.getByText('地图 X 325 · Y 338')).toBeInTheDocument();
+    expect(screen.getByText('客户 X 171 · Y 433')).toBeInTheDocument();
     expect(
       screen.getByText('实例 · 传奇 · 1280 × 960 · 窗口坐标 (0,0) = 左上角'),
     ).toBeInTheDocument();

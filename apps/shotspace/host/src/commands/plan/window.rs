@@ -52,6 +52,46 @@ pub async fn focus_matched_window(
     .map_err(|error| error.to_string())
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+/// 当前命中窗口的人物坐标锚点。
+pub struct PlayerAnchorResult {
+    /// 地图格 X。
+    pub x: u32,
+    /// 地图格 Y。
+    pub y: u32,
+    /// OCR 原始文本。
+    pub ocr_text: String,
+}
+
+#[tauri::command]
+pub async fn read_player_anchor(
+    db: State<'_, Database>,
+    ocr: State<'_, OcrPool>,
+    id: String,
+) -> Result<PlayerAnchorResult, String> {
+    let plan = db
+        .load_plan(&id)
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "方案不存在".to_string())?;
+    let window = window_scan::first_matched_window(&plan.window_binding)
+        .ok_or_else(|| "未找到匹配窗口，请先启动游戏并检查匹配规则".to_string())?;
+    let pool = (*ocr).clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<PlayerAnchorResult, String> {
+        let png = capture::capture_ui_roi(&window.handle, UiRoi::Coordinate)?;
+        let raw_text = pool.recognize_png(png)?;
+        let anchor = PlayerCoordinateProcessor.parse(&raw_text)?;
+        Ok(PlayerAnchorResult {
+            x: anchor.point.x,
+            y: anchor.point.y,
+            ocr_text: anchor.raw_text,
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 #[tauri::command]
 pub async fn resolve_step_coordinate(
     db: State<'_, Database>,

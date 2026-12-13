@@ -453,6 +453,10 @@ export function createMockInvoke(initialPlans: Plan[] = defaultPlans()) {
           ocrText: '333:333',
         };
       }
+      case 'read_player_anchor': {
+        if (!plan) throw new Error('方案不存在');
+        return { x: 333, y: 333, ocrText: '333:333' };
+      }
       case 'focus_matched_window': {
         if (!plan) throw new Error('方案不存在');
         if (plan.windowBinding.matchRules.groups.length === 0) return null;

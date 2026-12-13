@@ -53,7 +53,7 @@
 | shotspace host  | ✅ `plan/` 域模型、`runtime/` 运行态、`db.rs` 方案持久化、`tray.rs` 托盘；命令层含方案 CRUD；未依赖 `license-core`                                                                                 |
 | keygen host     | ✅ SeaORM 2 + sqlx-sqlite + 8 个业务命令 + 签发/导入导出/验签                                                                                                                                      |
 | license-core    | ✅ HMAC-SHA256 + 机器码 + 套餐（待换 Ed25519）                                                                                                                                                     |
-| 测试            | 180 个默认运行的 Rust（shotspace 128：plan 53 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 3 / recognition 6；legend-coords 32；license-core 10；keygen 10）；前端 21 keygen + 93 shotspace |
+| 测试            | 180 个默认运行的 Rust（shotspace 128：plan 53 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 3 / recognition 6；legend-coords 32；license-core 10；keygen 10）；前端 21 keygen + 94 shotspace |
 
 ### 3.2 已声明但未落地
 
@@ -108,6 +108,7 @@ OCR 模型资源已就位并已接入配置期识别：`apps/shotspace/host/reso
 - **圈选叠层**：圈选前先激活第一个命中规则的窗口；主窗口保持显示，透明叠层只覆盖该窗口客户区，鼠标仅在叠层内生效；没有匹配窗口时提示先启动游戏并检查规则。
   - **模板 ROI**：叠层像素按视口比例换算为 1024×768 虚拟画布坐标与宽高后保存，与窗口尺寸 / DPI 无关。拖动时以 4px 金色虚线框和 9px 角点实时预览，松开鼠标即完成并关闭叠层；Esc 取消。顶部居中显示紧凑录制状态条（录制项 · 模板 · 识别方式），状态条不拦截鼠标。
   - **事件隔离**：圈选与坐标录制叠层显式关闭鼠标穿透（`setIgnoreCursorEvents(false)`），阻止指针 / 键盘事件透传到游戏窗口；结束事件处理后再关闭叠层，避免点击落到游戏。
+  - **坐标录制十字标**：打开叠层前先读取人物坐标锚点；十字标实时显示「地图格坐标」与「客户区坐标」，点击后再由后端重新 OCR 并按比例换算最终地图格坐标。
   - **步骤点击坐标**：叠层点击先按视口比例归一化为 0..1，再由后端对同一窗口截图、OCR 识别人物坐标作为锚点，经 `internal_to_map` 换算为地图格坐标保存。窗口尺寸 / DPI 变化只会改变叠层像素，不改变比例与地图格结果。
 
 ### 4.3 前台租约调度（核心）

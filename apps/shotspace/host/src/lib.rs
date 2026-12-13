@@ -98,6 +98,7 @@ pub fn run() {
             commands::plan::stage::delete_step,
             commands::plan::window::scan_plan_windows,
             commands::plan::window::focus_matched_window,
+            commands::plan::window::read_player_anchor,
             commands::plan::window::resolve_step_coordinate
         ])
         .run(tauri::generate_context!())
