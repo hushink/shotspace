@@ -9,14 +9,18 @@ import {
   Scan,
   Square,
 } from 'lucide-react';
-import { type ReactElement, useEffect, useState } from 'react';
+import { type ReactElement, useEffect, useRef, useState } from 'react';
 import { parseOptionsByType } from '../../app/parseOptions';
 import { planApi } from '../../app/planApi';
 import type {
+  BooleanParseRule,
+  BooleanRecognitionMethod,
   MapTemplate,
+  NumberParseRule,
   RecognitionConfig,
   RecognitionItemId,
   Rect,
+  TextParseRule,
 } from '../../app/planTypes';
 import { usePlanWorkspace } from '../../app/planWorkspace';
 import {
@@ -24,6 +28,18 @@ import {
   ROI_RESULT_EVENT,
   type RoiSelectionResult,
 } from '../../app/roiOverlay';
+import {
+  booleanMethodFor,
+  booleanParseFor,
+  configFromDraft,
+  draftFromItem,
+  numberParseFor,
+  type RecognitionDraft,
+  recognitionItemTypes,
+  templateWithConfig,
+  textParseFor,
+  withDraftRoi,
+} from '../../app/templateDraft';
 import type {
   RecognitionItemRow,
   RecognitionType,
@@ -107,25 +123,6 @@ const requiredRecognitionItems = new Set<RecognitionItemId>([
   'autoLoot',
 ]);
 
-const recognitionTypes: Record<RecognitionItemId, RecognitionType> = {
-  currentMap: 'text',
-  characterPosition: 'text',
-  autoGrind: 'boolean',
-  autoLoot: 'boolean',
-  reviveAvailable: 'boolean',
-  isDead: 'boolean',
-  hp: 'number',
-  maxHp: 'number',
-  mp: 'number',
-  maxMp: 'number',
-  level: 'number',
-  lifesteal: 'number',
-  monsterDamage: 'number',
-  dropRate: 'number',
-  spiritMultiplier: 'number',
-  networkSpeed: 'number',
-};
-
 function describeParse(config: RecognitionConfig) {
   if (config.dataType === 'number') {
     const parse = config.parse;
@@ -153,79 +150,6 @@ function roiLabel(roi: Rect) {
   return `X ${roi.x} · Y ${roi.y} · W ${roi.width} · H ${roi.height}`;
 }
 
-function defaultRecognitionConfig(
-  itemId: RecognitionItemId,
-  roi: Rect,
-): RecognitionConfig {
-  const type = recognitionTypes[itemId];
-  if (type === 'number') {
-    return {
-      dataType: 'number',
-      roi,
-      parse: {
-        method: 'wholeText',
-        digitsOnly: true,
-        decimals: 0,
-        keepLastOnEmpty: false,
-      },
-    };
-  }
-  if (type === 'text') {
-    return {
-      dataType: 'text',
-      roi,
-      parse: {
-        method: 'whole',
-        trim: true,
-        stripWrapper: null,
-        maxChars: null,
-      },
-    };
-  }
-  return {
-    dataType: 'boolean',
-    roi,
-    method: { kind: 'ocr', parse: { condition: 'notEmpty' } },
-  };
-}
-
-/** 将圈选结果写入模板；未配置的识别项按数据类型补一份默认配置。 */
-export function templateWithRoi(
-  template: MapTemplate,
-  defaultTemplate: MapTemplate | undefined,
-  itemId: RecognitionItemId,
-  rect: Rect,
-): MapTemplate {
-  const own = template.recognitionItems.find((item) => item.item === itemId);
-  if (own) {
-    return {
-      ...template,
-      recognitionItems: template.recognitionItems.map((item) =>
-        item.item === itemId
-          ? { ...item, config: { ...item.config, roi: rect } }
-          : item,
-      ),
-    };
-  }
-  const inherited = defaultTemplate?.recognitionItems.find(
-    (item) => item.item === itemId,
-  );
-  const config = inherited
-    ? { ...inherited.config, roi: rect }
-    : defaultRecognitionConfig(itemId, rect);
-  return {
-    ...template,
-    recognitionItems: [
-      ...template.recognitionItems,
-      {
-        item: itemId,
-        config,
-        fallback: { retries: 2, onExhausted: 'unknown' },
-      },
-    ],
-  };
-}
-
 function buildRecognitionRows(
   template: MapTemplate | undefined,
   defaultTemplate: MapTemplate | undefined,
@@ -239,7 +163,7 @@ function buildRecognitionRows(
     );
     const disabled = (template?.disabledItems ?? []).includes(item);
     const config = own?.config ?? inherited?.config;
-    const type = recognitionTypes[item];
+    const type = recognitionItemTypes[item];
     return {
       id: item,
       label: recognitionLabels[item],
@@ -722,13 +646,15 @@ function ParseDropdown({
   );
 }
 
-function ParseParamRow({
+function ParseTextField({
   label,
   value,
+  onChange,
   disabled = false,
 }: {
   label: string;
   value: string;
+  onChange: (value: string) => void;
   disabled?: boolean;
 }) {
   return (
@@ -738,8 +664,9 @@ function ParseParamRow({
       </Text>
       <chakra.input
         aria-label={label}
-        defaultValue={value}
+        value={value}
         disabled={disabled}
+        onChange={(event) => onChange(event.currentTarget.value)}
         flex="1"
         minW="0"
         height="23px"
@@ -754,6 +681,85 @@ function ParseParamRow({
         _disabled={{ color: 'textFaint' }}
         _focusVisible={{ outline: '1px solid', outlineColor: 'goldDim' }}
       />
+    </Flex>
+  );
+}
+
+function ParseNumberField({
+  label,
+  value,
+  onChange,
+  min = 0,
+}: {
+  label: string;
+  value: number;
+  onChange: (value: number) => void;
+  min?: number;
+}) {
+  const [text, setText] = useState(String(value));
+  useEffect(() => setText(String(value)), [value]);
+  return (
+    <Flex align="center" gap="10px" height="23px">
+      <Text width="64px" flexShrink={0} fontSize="9.5px" color="textFaint">
+        {label}
+      </Text>
+      <chakra.input
+        aria-label={label}
+        value={text}
+        inputMode="numeric"
+        onChange={(event) => {
+          const raw = event.currentTarget.value;
+          setText(raw);
+          const next = Number(raw);
+          if (raw !== '' && Number.isFinite(next) && next >= min) {
+            onChange(next);
+          }
+        }}
+        onBlur={() => {
+          const next = Number(text);
+          if (text === '' || !Number.isFinite(next) || next < min) {
+            setText(String(value));
+          }
+        }}
+        flex="1"
+        minW="0"
+        height="23px"
+        bg="panel"
+        borderWidth="1px"
+        borderColor="line"
+        borderRadius="0"
+        px="9px"
+        fontFamily="mono"
+        fontSize="10px"
+        color="textMain"
+        _focusVisible={{ outline: '1px solid', outlineColor: 'goldDim' }}
+      />
+    </Flex>
+  );
+}
+
+function ParseSwitchRow({
+  label,
+  checked,
+  onChange,
+  hint,
+}: {
+  label: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  hint?: string;
+}) {
+  return (
+    <Flex align="center" gap="10px" height="23px">
+      <Text width="64px" flexShrink={0} fontSize="9.5px" color="textFaint">
+        {label}
+      </Text>
+      <Switch checked={checked} onChange={onChange} label={label} />
+      {hint ? (
+        <Text fontSize="8.5px" color="textFaint">
+          {hint}
+        </Text>
+      ) : null}
     </Flex>
   );
 }
@@ -827,21 +833,23 @@ function ParseResultRow({ result }: { result: ParseSpec['result'] }) {
   );
 }
 
-function templateMatchConfig(config?: RecognitionConfig) {
-  if (
-    config?.dataType !== 'boolean' ||
-    config.method.kind !== 'templateMatch'
-  ) {
-    return null;
-  }
-  return config.method;
-}
+type BooleanDraft = Extract<RecognitionDraft, { dataType: 'boolean' }>;
 
-function TemplateMatchCard({ item }: { item: RecognitionItemRow }) {
-  const match = templateMatchConfig(item.config);
-  const threshold = match?.similarityThreshold ?? 0.85;
-  const colorFallback = match?.colorFallback ?? null;
-  const [colorCheck, setColorCheck] = useState(Boolean(colorFallback));
+function TemplateMatchCard({
+  draft,
+  onChange,
+  onToast,
+}: {
+  draft: BooleanDraft;
+  onChange: (draft: RecognitionDraft) => void;
+  onToast: (message: string) => void;
+}) {
+  const method = draft.method;
+  if (method?.kind !== 'templateMatch') return null;
+  const threshold = method.similarityThreshold;
+  const colorFallback = method.colorFallback;
+  const update = (next: BooleanRecognitionMethod) =>
+    onChange({ ...draft, method: next });
   return (
     <Box bg="ink" borderWidth="1px" borderColor="line" flexShrink={0}>
       <Flex
@@ -889,35 +897,26 @@ function TemplateMatchCard({ item }: { item: RecognitionItemRow }) {
             gap="3px"
           >
             <MonoText fontSize="10px" lineHeight="13px" color="textMain">
-              {match?.templateImage ?? '未上传模板图'}
+              {method.templateImage || '未上传模板图'}
             </MonoText>
             <Text fontSize="8.5px" lineHeight="12px" color="textFaint">
-              {item.config
-                ? `${item.config.roi.width} × ${item.config.roi.height}`
+              {draft.roi
+                ? `${draft.roi.width} × ${draft.roi.height}`
                 : '未圈选'}{' '}
-              · {match ? '已上传' : '待上传'} · 拖入可替换
+              · {method.templateImage ? '已上传' : '待上传'} · 拖入可替换
             </Text>
           </Box>
-          <KButton size="xs">替换模板</KButton>
+          <KButton size="xs" onClick={() => onToast('模板图上传尚未接入')}>
+            替换模板
+          </KButton>
         </Flex>
         <Flex align="center" gap="10px" height="23px">
-          <Text width="64px" flexShrink={0} fontSize="9.5px" color="textFaint">
-            相似度阈值
-          </Text>
-          <chakra.input
-            aria-label="相似度阈值"
-            defaultValue={String(threshold)}
-            width="120px"
-            height="23px"
-            bg="panel"
-            borderWidth="1px"
-            borderColor="line"
-            borderRadius="0"
-            px="9px"
-            fontFamily="mono"
-            fontSize="10px"
-            color="textMain"
-            _focusVisible={{ outline: '1px solid', outlineColor: 'goldDim' }}
+          <ParseNumberField
+            label="相似度阈值"
+            value={threshold}
+            onChange={(value) =>
+              update({ ...method, similarityThreshold: value })
+            }
           />
           <Text fontSize="8.5px" lineHeight="12px" color="textFaint">
             低于阈值视为未命中
@@ -935,8 +934,19 @@ function TemplateMatchCard({ item }: { item: RecognitionItemRow }) {
             模板相似度不足时，在整个 ROI 内做颜色确认
           </Text>
           <Switch
-            checked={colorCheck}
-            onChange={setColorCheck}
+            checked={Boolean(colorFallback)}
+            onChange={(checked) =>
+              update({
+                ...method,
+                colorFallback: checked
+                  ? (colorFallback ?? {
+                      targetColor: '#78B492',
+                      tolerance: 12,
+                      minPixelRatio: 0.03,
+                    })
+                  : null,
+              })
+            }
             label="颜色确认"
           />
         </Flex>
@@ -990,15 +1000,15 @@ function TemplateMatchCard({ item }: { item: RecognitionItemRow }) {
         </Flex>
         <ParseResultRow
           result={
-            match
+            method.templateImage
               ? {
-                  value: '已配置',
-                  note: '运行时按实际截图计算相似度',
-                  tone: 'jade',
+                  value: '未测试',
+                  note: '模板匹配测试尚未接入',
+                  tone: 'amber',
                 }
               : {
-                  value: '未配置',
-                  note: '请先圈选并上传模板图',
+                  value: '待上传',
+                  note: '请先上传模板图',
                   tone: 'amber',
                 }
           }
@@ -1008,27 +1018,481 @@ function TemplateMatchCard({ item }: { item: RecognitionItemRow }) {
   );
 }
 
-function ParseCard({ item }: { item: RecognitionItemRow }) {
-  const options: readonly string[] = parseOptionsByType[item.type];
-  const templateMatch = item.type === 'boolean' && item.method === '模板匹配';
-  const initialCondition = (item.parse.split('·')[1] ?? '').trim();
-  const [condition, setCondition] = useState(
-    options.includes(initialCondition) ? initialCondition : '包含',
+const numberParseLabels: Record<NumberParseRule['method'], string> = {
+  segment: '分段取值',
+  regex: '正则提取',
+  nthNumber: '第几个数字',
+  wholeText: '整段文本',
+};
+
+const textParseLabels: Record<TextParseRule['method'], string> = {
+  whole: '整段文本',
+  regex: '正则提取',
+  segment: '分段取值',
+  keyword: '关键词匹配',
+};
+
+const booleanConditionLabels: Record<BooleanParseRule['condition'], string> = {
+  contains: '包含',
+  equals: '等于',
+  regex: '正则',
+  notEmpty: '非空',
+};
+
+const numberMethodByLabel: Record<string, NumberParseRule['method']> = {
+  分段取值: 'segment',
+  正则提取: 'regex',
+  第几个数字: 'nthNumber',
+  整段文本: 'wholeText',
+};
+
+const textMethodByLabel: Record<string, TextParseRule['method']> = {
+  整段文本: 'whole',
+  正则提取: 'regex',
+  分段取值: 'segment',
+  关键词匹配: 'keyword',
+};
+
+const booleanConditionByLabel: Record<string, BooleanParseRule['condition']> = {
+  包含: 'contains',
+  等于: 'equals',
+  正则: 'regex',
+  非空: 'notEmpty',
+};
+
+type NumberDraft = Extract<RecognitionDraft, { dataType: 'number' }>;
+type TextDraft = Extract<RecognitionDraft, { dataType: 'text' }>;
+
+function NumberParseFields({
+  draft,
+  onChange,
+}: {
+  draft: NumberDraft;
+  onChange: (draft: RecognitionDraft) => void;
+}) {
+  const parse = draft.parse;
+  if (!parse) return null;
+  const update = (next: NumberParseRule) => onChange({ ...draft, parse: next });
+  switch (parse.method) {
+    case 'segment':
+      return (
+        <>
+          <ParseTextField
+            label="分隔符"
+            value={parse.delimiter}
+            onChange={(delimiter) => update({ ...parse, delimiter })}
+          />
+          <ParseNumberField
+            label="段序"
+            value={parse.segment}
+            min={1}
+            onChange={(segment) => update({ ...parse, segment })}
+          />
+          <ParseTextField
+            label="去前缀"
+            value={parse.stripPrefix ?? ''}
+            onChange={(value) =>
+              update({ ...parse, stripPrefix: value === '' ? null : value })
+            }
+          />
+        </>
+      );
+    case 'regex':
+      return (
+        <>
+          <ParseTextField
+            label="正则"
+            value={parse.pattern}
+            onChange={(pattern) => update({ ...parse, pattern })}
+          />
+          <ParseNumberField
+            label="捕获组"
+            value={parse.captureGroup}
+            onChange={(captureGroup) => update({ ...parse, captureGroup })}
+          />
+          <ParseSwitchRow
+            label="去千分位"
+            checked={parse.stripThousands}
+            onChange={(stripThousands) => update({ ...parse, stripThousands })}
+          />
+        </>
+      );
+    case 'nthNumber':
+      return (
+        <>
+          <ParseNumberField
+            label="序位"
+            value={parse.index}
+            min={1}
+            onChange={(index) => update({ ...parse, index })}
+          />
+          <ParseSwitchRow
+            label="忽略小数"
+            checked={parse.ignoreDecimals}
+            onChange={(ignoreDecimals) => update({ ...parse, ignoreDecimals })}
+          />
+          <ParseSwitchRow
+            label="忽略千分位"
+            checked={parse.ignoreThousands}
+            onChange={(ignoreThousands) =>
+              update({ ...parse, ignoreThousands })
+            }
+          />
+        </>
+      );
+    case 'wholeText':
+      return (
+        <>
+          <ParseSwitchRow
+            label="保留"
+            checked={parse.digitsOnly}
+            onChange={(digitsOnly) => update({ ...parse, digitsOnly })}
+            hint="仅数字"
+          />
+          <ParseNumberField
+            label="小数位"
+            value={parse.decimals}
+            onChange={(decimals) => update({ ...parse, decimals })}
+          />
+          <ParseSwitchRow
+            label="空值时"
+            checked={parse.keepLastOnEmpty}
+            onChange={(keepLastOnEmpty) =>
+              update({ ...parse, keepLastOnEmpty })
+            }
+            hint="沿用上次"
+          />
+        </>
+      );
+  }
+}
+
+function TextParseFields({
+  draft,
+  onChange,
+}: {
+  draft: TextDraft;
+  onChange: (draft: RecognitionDraft) => void;
+}) {
+  const parse = draft.parse;
+  if (!parse) return null;
+  const update = (next: TextParseRule) => onChange({ ...draft, parse: next });
+  switch (parse.method) {
+    case 'whole':
+      return (
+        <>
+          <ParseSwitchRow
+            label="去空白"
+            checked={parse.trim}
+            onChange={(trim) => update({ ...parse, trim })}
+          />
+          <ParseTextField
+            label="去前后缀"
+            value={parse.stripWrapper ?? ''}
+            onChange={(value) =>
+              update({ ...parse, stripWrapper: value === '' ? null : value })
+            }
+          />
+          <ParseTextField
+            label="输出长度"
+            value={parse.maxChars == null ? '' : String(parse.maxChars)}
+            onChange={(value) => {
+              const next = Number(value);
+              update({
+                ...parse,
+                maxChars: value === '' || !Number.isFinite(next) ? null : next,
+              });
+            }}
+          />
+        </>
+      );
+    case 'regex':
+      return (
+        <>
+          <ParseTextField
+            label="正则"
+            value={parse.pattern}
+            onChange={(pattern) => update({ ...parse, pattern })}
+          />
+          <ParseNumberField
+            label="捕获组"
+            value={parse.captureGroup}
+            onChange={(captureGroup) => update({ ...parse, captureGroup })}
+          />
+          <ParseSwitchRow
+            label="去空白"
+            checked={parse.trim}
+            onChange={(trim) => update({ ...parse, trim })}
+          />
+        </>
+      );
+    case 'segment':
+      return (
+        <>
+          <ParseTextField
+            label="分隔符"
+            value={parse.delimiter}
+            onChange={(delimiter) => update({ ...parse, delimiter })}
+          />
+          <ParseNumberField
+            label="段序"
+            value={parse.segment}
+            min={1}
+            onChange={(segment) => update({ ...parse, segment })}
+          />
+          <ParseSwitchRow
+            label="去空白"
+            checked={parse.trim}
+            onChange={(trim) => update({ ...parse, trim })}
+          />
+        </>
+      );
+    case 'keyword':
+      return (
+        <>
+          <ParseTextField
+            label="关键词"
+            value={parse.keyword}
+            onChange={(keyword) => update({ ...parse, keyword })}
+          />
+          <ParseSwitchRow
+            label="命中时"
+            checked={parse.keepWholeOnHit}
+            onChange={(keepWholeOnHit) => update({ ...parse, keepWholeOnHit })}
+            hint="取整段"
+          />
+          <ParseSwitchRow
+            label="未命中"
+            checked={parse.emptyOnMiss}
+            onChange={(emptyOnMiss) => update({ ...parse, emptyOnMiss })}
+            hint="置空"
+          />
+        </>
+      );
+  }
+}
+
+function BooleanParseFields({
+  draft,
+  onChange,
+}: {
+  draft: BooleanDraft;
+  onChange: (draft: RecognitionDraft) => void;
+}) {
+  const method = draft.method;
+  if (method?.kind !== 'ocr') return null;
+  const parse = method.parse;
+  const condition = booleanConditionLabels[parse.condition];
+  const update = (next: BooleanParseRule) =>
+    onChange({ ...draft, method: { kind: 'ocr', parse: next } });
+
+  return (
+    <>
+      <Flex align="center" gap="10px" height="23px">
+        <Text width="64px" flexShrink={0} fontSize="9.5px" color="textFaint">
+          条件
+        </Text>
+        <Flex flex="1" minW="0">
+          <ParseDropdown
+            label="解析条件"
+            options={parseOptionsByType.boolean}
+            value={condition}
+            onChange={(label) => {
+              const next = booleanConditionByLabel[label];
+              if (next) update(booleanParseFor(next));
+            }}
+            trigger={
+              <chakra.button
+                type="button"
+                aria-label={`条件：${condition}`}
+                display="flex"
+                alignItems="center"
+                justifyContent="space-between"
+                width="full"
+                height="23px"
+                px="9px"
+                bg="panel"
+                borderWidth="1px"
+                borderColor="line"
+                cursor="pointer"
+              >
+                <MonoText fontSize="10px" color="textMain">
+                  {condition}
+                </MonoText>
+                <ChevronDown size={10} color="var(--chakra-colors-gold)" />
+              </chakra.button>
+            }
+          />
+        </Flex>
+      </Flex>
+      {parse.condition === 'notEmpty' ? (
+        <ParseTextField
+          label="值"
+          value="—"
+          onChange={() => undefined}
+          disabled
+        />
+      ) : (
+        <ParseTextField
+          label="值"
+          value={parse.condition === 'regex' ? parse.pattern : parse.value}
+          onChange={(value) => {
+            if (parse.condition === 'regex') {
+              update({ ...parse, pattern: value });
+            } else {
+              update({ ...parse, value });
+            }
+          }}
+        />
+      )}
+    </>
   );
-  const [parse, setParse] = useState(() => {
-    if (templateMatch) return '模板匹配';
-    if (item.type === 'boolean') return '判为真';
-    return options.includes(item.parse) ? item.parse : options[0];
-  });
+}
 
-  if (templateMatch) return <TemplateMatchCard item={item} />;
+function ParseMethodPrompt({
+  item,
+  message,
+}: {
+  item: RecognitionItemRow;
+  message: string;
+}) {
+  return (
+    <Box bg="ink" borderWidth="1px" borderColor="line" flexShrink={0}>
+      <Flex
+        align="center"
+        gap="10px"
+        height="40px"
+        px="14px"
+        borderBottomWidth="1px"
+        borderColor="lineSoft"
+      >
+        <Text fontSize="12.5px" color="textMain">
+          解析方式
+        </Text>
+        <Tag tone="gold">{typeLabel[item.type]}</Tag>
+      </Flex>
+      <Flex p="12px">
+        <Text fontSize="9.5px" color="textFaint" lineHeight="1.5">
+          {message}
+        </Text>
+      </Flex>
+    </Box>
+  );
+}
 
-  const spec =
-    item.type === 'number'
-      ? numericParseSpecs[parse]
-      : item.type === 'text'
-        ? textParseSpecs[parse]
-        : booleanParseSpecs[condition];
+function ParseMethodChooser({
+  item,
+  draft,
+  onChange,
+}: {
+  item: RecognitionItemRow;
+  draft: NumberDraft | TextDraft;
+  onChange: (draft: RecognitionDraft) => void;
+}) {
+  const options = parseOptionsByType[item.type];
+  return (
+    <Box bg="ink" borderWidth="1px" borderColor="line" flexShrink={0}>
+      <Flex
+        align="center"
+        gap="10px"
+        height="40px"
+        px="14px"
+        borderBottomWidth="1px"
+        borderColor="lineSoft"
+      >
+        <ParseDropdown
+          label="解析方式"
+          options={options}
+          value="未选择"
+          onChange={(label) => {
+            if (draft.dataType === 'number') {
+              const method = numberMethodByLabel[label];
+              if (method) onChange({ ...draft, parse: numberParseFor(method) });
+            } else {
+              const method = textMethodByLabel[label];
+              if (method) onChange({ ...draft, parse: textParseFor(method) });
+            }
+          }}
+          trigger={
+            <chakra.button
+              type="button"
+              aria-label="解析方式：未选择"
+              display="flex"
+              alignItems="center"
+              gap="10px"
+              bg="transparent"
+              border="none"
+              p="0"
+              color="textMain"
+              fontSize="12.5px"
+              cursor="pointer"
+              _focusVisible={{ outline: '1px solid', outlineColor: 'gold' }}
+            >
+              未选择
+              <ChevronDown size={11} color="var(--chakra-colors-gold)" />
+            </chakra.button>
+          }
+        />
+        <Tag tone="gold">{typeLabel[item.type]}</Tag>
+      </Flex>
+      <Flex p="12px">
+        <Text fontSize="9.5px" color="textFaint" lineHeight="1.5">
+          请选择解析方式后填写参数。
+        </Text>
+      </Flex>
+    </Box>
+  );
+}
+
+function ParseCard({
+  item,
+  draft,
+  onChange,
+  onToast,
+}: {
+  item: RecognitionItemRow;
+  draft: RecognitionDraft;
+  onChange: (draft: RecognitionDraft) => void;
+  onToast: (message: string) => void;
+}) {
+  if (draft.dataType === 'boolean') {
+    if (!draft.method) {
+      return (
+        <ParseMethodPrompt
+          item={item}
+          message="请先选择识别方式（OCR 或模板匹配）。"
+        />
+      );
+    }
+    if (draft.method.kind === 'templateMatch') {
+      return (
+        <TemplateMatchCard
+          draft={draft}
+          onChange={onChange}
+          onToast={onToast}
+        />
+      );
+    }
+  } else if (!draft.parse) {
+    return <ParseMethodChooser item={item} draft={draft} onChange={onChange} />;
+  }
+
+  const options: readonly string[] = parseOptionsByType[item.type];
+  let label: string;
+  let spec: ParseSpec;
+  if (draft.dataType === 'number') {
+    if (!draft.parse) return null;
+    label = numberParseLabels[draft.parse.method];
+    spec = numericParseSpecs[label] ?? numericParseSpecs.分段取值;
+  } else if (draft.dataType === 'text') {
+    if (!draft.parse) return null;
+    label = textParseLabels[draft.parse.method];
+    spec = textParseSpecs[label] ?? textParseSpecs.整段文本;
+  } else {
+    if (draft.method?.kind !== 'ocr') return null;
+    label = booleanConditionLabels[draft.method.parse.condition];
+    spec = booleanParseSpecs[label] ?? booleanParseSpecs.包含;
+  }
 
   return (
     <Box bg="ink" borderWidth="1px" borderColor="line" flexShrink={0}>
@@ -1040,7 +1504,7 @@ function ParseCard({ item }: { item: RecognitionItemRow }) {
         borderBottomWidth="1px"
         borderColor="lineSoft"
       >
-        {item.type === 'boolean' ? (
+        {draft.dataType === 'boolean' ? (
           <Text fontSize="12.5px" color="textMain">
             判为真
           </Text>
@@ -1048,12 +1512,21 @@ function ParseCard({ item }: { item: RecognitionItemRow }) {
           <ParseDropdown
             label="解析方式"
             options={options}
-            value={parse}
-            onChange={setParse}
+            value={label}
+            onChange={(nextLabel) => {
+              if (draft.dataType === 'number') {
+                const method = numberMethodByLabel[nextLabel];
+                if (method)
+                  onChange({ ...draft, parse: numberParseFor(method) });
+              } else if (draft.dataType === 'text') {
+                const method = textMethodByLabel[nextLabel];
+                if (method) onChange({ ...draft, parse: textParseFor(method) });
+              }
+            }}
             trigger={
               <chakra.button
                 type="button"
-                aria-label={`解析方式：${parse}`}
+                aria-label={`解析方式：${label}`}
                 display="flex"
                 alignItems="center"
                 gap="10px"
@@ -1065,7 +1538,7 @@ function ParseCard({ item }: { item: RecognitionItemRow }) {
                 cursor="pointer"
                 _focusVisible={{ outline: '1px solid', outlineColor: 'gold' }}
               >
-                {parse}
+                {label}
                 <ChevronDown size={11} color="var(--chakra-colors-gold)" />
               </chakra.button>
             }
@@ -1077,67 +1550,32 @@ function ParseCard({ item }: { item: RecognitionItemRow }) {
           {spec.example}
         </MonoText>
       </Flex>
-      <Flex key={parse + condition} direction="column" gap="12px" p="12px">
+      <Flex
+        key={`${draft.dataType}-${label}`}
+        direction="column"
+        gap="12px"
+        p="12px"
+      >
         <Text fontSize="9.5px" color="textFaint" lineHeight="1.5">
           {spec.desc}
         </Text>
-        {item.type === 'boolean' ? (
-          <>
-            <Flex align="center" gap="10px" height="23px">
-              <Text
-                width="64px"
-                flexShrink={0}
-                fontSize="9.5px"
-                color="textFaint"
-              >
-                条件
-              </Text>
-              <Flex flex="1" minW="0">
-                <ParseDropdown
-                  label="解析条件"
-                  options={options}
-                  value={condition}
-                  onChange={setCondition}
-                  trigger={
-                    <chakra.button
-                      type="button"
-                      aria-label={`条件：${condition}`}
-                      display="flex"
-                      alignItems="center"
-                      justifyContent="space-between"
-                      width="full"
-                      height="23px"
-                      px="9px"
-                      bg="panel"
-                      borderWidth="1px"
-                      borderColor="line"
-                      cursor="pointer"
-                    >
-                      <MonoText fontSize="10px" color="textMain">
-                        {condition}
-                      </MonoText>
-                      <ChevronDown
-                        size={10}
-                        color="var(--chakra-colors-gold)"
-                      />
-                    </chakra.button>
-                  }
-                />
-              </Flex>
-            </Flex>
-            <ParseParamRow
-              label="值"
-              value={spec.fields[0][1]}
-              disabled={condition === '非空'}
-            />
-          </>
-        ) : (
-          spec.fields.map(([label, value]) => (
-            <ParseParamRow key={label} label={label} value={value} />
-          ))
-        )}
+        {draft.dataType === 'number' ? (
+          <NumberParseFields draft={draft} onChange={onChange} />
+        ) : null}
+        {draft.dataType === 'text' ? (
+          <TextParseFields draft={draft} onChange={onChange} />
+        ) : null}
+        {draft.dataType === 'boolean' ? (
+          <BooleanParseFields draft={draft} onChange={onChange} />
+        ) : null}
         <ParseTestRow value={spec.example} />
-        <ParseResultRow result={spec.result} />
+        <ParseResultRow
+          result={{
+            value: '未测试',
+            note: '先测试识别，确认无误后再保存',
+            tone: 'amber',
+          }}
+        />
       </Flex>
     </Box>
   );
@@ -1145,11 +1583,19 @@ function ParseCard({ item }: { item: RecognitionItemRow }) {
 
 function DetailPanel({
   item,
+  draft,
+  onDraftChange,
   onRequestRoi,
+  onSave,
+  onTest,
   onToast,
 }: {
   item: RecognitionItemRow;
+  draft: RecognitionDraft;
+  onDraftChange: (draft: RecognitionDraft) => void;
   onRequestRoi: () => void;
+  onSave: () => void;
+  onTest: () => void;
   onToast: (message: string) => void;
 }) {
   return (
@@ -1218,12 +1664,47 @@ function DetailPanel({
           >
             识别方式
           </Text>
-          {item.type === 'boolean' ? (
+          {draft.dataType === 'boolean' ? (
             <>
-              <Tag tone={item.method === 'OCR' ? 'gold' : 'neutral'}>OCR</Tag>
-              <Tag tone={item.method === '模板匹配' ? 'gold' : 'neutral'}>
-                模板匹配
-              </Tag>
+              <chakra.button
+                type="button"
+                aria-label="识别方式：OCR"
+                aria-pressed={draft.method?.kind === 'ocr'}
+                bg="transparent"
+                border="none"
+                p="0"
+                cursor="pointer"
+                onClick={() =>
+                  onDraftChange({ ...draft, method: booleanMethodFor('ocr') })
+                }
+              >
+                <Tag tone={draft.method?.kind === 'ocr' ? 'gold' : 'neutral'}>
+                  OCR
+                </Tag>
+              </chakra.button>
+              <chakra.button
+                type="button"
+                aria-label="识别方式：模板匹配"
+                aria-pressed={draft.method?.kind === 'templateMatch'}
+                bg="transparent"
+                border="none"
+                p="0"
+                cursor="pointer"
+                onClick={() =>
+                  onDraftChange({
+                    ...draft,
+                    method: booleanMethodFor('templateMatch'),
+                  })
+                }
+              >
+                <Tag
+                  tone={
+                    draft.method?.kind === 'templateMatch' ? 'gold' : 'neutral'
+                  }
+                >
+                  模板匹配
+                </Tag>
+              </chakra.button>
             </>
           ) : (
             <Tag tone="gold">OCR</Tag>
@@ -1244,7 +1725,7 @@ function DetailPanel({
           </Text>
           <Crosshair size={11} color="var(--chakra-colors-gold)" />
           <MonoText fontSize="10.5px" color="textMain">
-            {item.roi}
+            {draft.roi ? roiLabel(draft.roi) : item.roi}
           </MonoText>
           <Box flex="1" />
           <Text fontSize="8.5px" color="textFaint">
@@ -1255,7 +1736,12 @@ function DetailPanel({
             在实例窗口圈选
           </KButton>
         </Flex>
-        <ParseCard item={item} />
+        <ParseCard
+          item={item}
+          draft={draft}
+          onChange={onDraftChange}
+          onToast={onToast}
+        />
       </Flex>
 
       <Flex
@@ -1267,15 +1753,11 @@ function DetailPanel({
         borderColor="lineSoft"
         flexShrink={0}
       >
-        <KButton size="sm" onClick={() => onToast('识别测试接口尚未接入')}>
+        <KButton size="sm" onClick={onTest}>
           测试识别
         </KButton>
         <Box flex="1" />
-        <KButton
-          size="sm"
-          variant="primary"
-          onClick={() => onToast('解析规则编辑尚未接入')}
-        >
+        <KButton size="sm" variant="primary" onClick={onSave}>
           保存规则
         </KButton>
       </Flex>
@@ -1338,6 +1820,20 @@ export function TemplatesSection() {
     recognitionItems.find((item) => item.id === selectedItemId) ??
     recognitionItems[0];
   const selectedItem = baseItem;
+  const [drafts, setDrafts] = useState<
+    Partial<Record<RecognitionItemId, RecognitionDraft>>
+  >({});
+  const selectedDraft = selectedItem
+    ? (drafts[selectedItem.id as RecognitionItemId] ??
+      draftFromItem(selectedItem.id as RecognitionItemId, selectedItem.config))
+    : null;
+  const draftsRef = useRef(drafts);
+  draftsRef.current = drafts;
+  const itemsRef = useRef(recognitionItems);
+  itemsRef.current = recognitionItems;
+  useEffect(() => {
+    setDrafts({});
+  }, [selectedTemplate, plan.id]);
   const readyRequired = recognitionItems.filter(
     (item) => item.required && item.status === '已就绪',
   ).length;
@@ -1357,20 +1853,14 @@ export function TemplatesSection() {
           (event) => {
             const { itemId, rect } = event.payload;
             if (rect) {
-              const template = plan.mapTemplates.find(
-                (item) => item.id === selectedTemplate,
-              );
-              if (!template) return;
-              const nextTemplate = templateWithRoi(
-                template,
-                defaultTemplate,
-                itemId as RecognitionItemId,
-                rect,
-              );
-              void run(
-                () => planApi.saveTemplate(plan.id, nextTemplate),
-                '识别区域已保存',
-              );
+              const id = itemId as RecognitionItemId;
+              const row = itemsRef.current.find((item) => item.id === id);
+              if (!row) return;
+              const current =
+                draftsRef.current[id] ?? draftFromItem(id, row.config);
+              const next = withDraftRoi(current, rect);
+              setDrafts((previous) => ({ ...previous, [id]: next }));
+              pushToast('ROI 已录入，测试识别无误后保存规则');
             }
             void (async () => {
               try {
@@ -1396,7 +1886,41 @@ export function TemplatesSection() {
       disposed = true;
       unlisten?.();
     };
-  }, [defaultTemplate, plan, pushToast, run, selectedTemplate]);
+  }, [pushToast]);
+
+  const handleDraftChange = (next: RecognitionDraft) => {
+    if (!selectedItem) return;
+    setDrafts((previous) => ({
+      ...previous,
+      [selectedItem.id]: next,
+    }));
+  };
+
+  const handleSaveRules = () => {
+    if (!selectedItem || !selectedDraft) return;
+    const built = configFromDraft(selectedDraft);
+    if (!built.ok) {
+      pushToast(built.error, { tone: 'red' });
+      return;
+    }
+    const template = plan.mapTemplates.find(
+      (item) => item.id === selectedTemplate,
+    );
+    if (!template) return;
+    const nextTemplate = templateWithConfig(
+      template,
+      selectedItem.id as RecognitionItemId,
+      built.config,
+    );
+    void run(
+      () => planApi.saveTemplate(plan.id, nextTemplate),
+      '识别规则已保存',
+    );
+  };
+
+  const handleTestRecognition = () => {
+    pushToast('识别测试接口尚未接入');
+  };
 
   const requestRoi = async (item: RecognitionItemRow) => {
     let target: Awaited<ReturnType<typeof planApi.focusMatchedWindow>>;
@@ -1414,13 +1938,23 @@ export function TemplatesSection() {
     }
     const template =
       templates.find((row) => row.id === selectedTemplate)?.name ?? '';
+    const id = item.id as RecognitionItemId;
+    const draft = drafts[id] ?? draftFromItem(id, item.config);
+    const method =
+      draft.dataType === 'boolean'
+        ? draft.method
+          ? draft.method.kind === 'templateMatch'
+            ? '模板匹配'
+            : 'OCR'
+          : '未选择'
+        : 'OCR';
     const opened = await openRoiOverlay(
       {
         itemId: item.id,
         label: item.label,
         template,
-        method: item.type === 'boolean' ? item.method : 'OCR',
-        roi: item.roi,
+        method,
+        roi: draft.roi ? roiLabel(draft.roi) : item.roi,
       },
       {
         x: target.x,
@@ -1719,7 +2253,13 @@ export function TemplatesSection() {
         <DetailPanel
           key={selectedItem.id}
           item={selectedItem}
+          draft={
+            selectedDraft ?? draftFromItem(selectedItem.id as RecognitionItemId)
+          }
+          onDraftChange={handleDraftChange}
           onRequestRoi={() => void requestRoi(selectedItem)}
+          onSave={handleSaveRules}
+          onTest={handleTestRecognition}
           onToast={pushToast}
         />
       </Flex>

@@ -9,12 +9,11 @@ import {
   within,
 } from '@testing-library/react';
 import App from '../src/App';
-import { templateWithRoi } from '../src/features/templates/TemplatesPage';
+import type { MapTemplate } from '../src/app/planTypes';
 import {
   createMockInvoke,
   defaultPlans,
   installMockInvoke,
-  makePlanFixture,
   PRIMARY_PLAN_ID,
 } from './fixtures/plans';
 
@@ -442,92 +441,6 @@ describe('plan pages', () => {
 });
 
 describe('map templates', () => {
-  test('creates default recognition configs for unconfigured items', () => {
-    const plan = makePlanFixture();
-    const defaultTemplate = plan.mapTemplates.find(
-      (template) => template.isDefault,
-    );
-    const target = plan.mapTemplates[0];
-    const rect = { x: 18, y: 812, width: 100, height: 28 };
-
-    const next = templateWithRoi(
-      target,
-      defaultTemplate,
-      'characterPosition',
-      rect,
-    );
-    expect(
-      next.recognitionItems.find((item) => item.item === 'characterPosition')
-        ?.config,
-    ).toEqual({
-      dataType: 'text',
-      roi: rect,
-      parse: {
-        method: 'whole',
-        trim: true,
-        stripWrapper: null,
-        maxChars: null,
-      },
-    });
-  });
-
-  test('uses type-appropriate defaults for number and boolean items', () => {
-    const plan = makePlanFixture();
-    const defaultTemplate = plan.mapTemplates.find(
-      (template) => template.isDefault,
-    );
-    const target = plan.mapTemplates[0];
-    const rect = { x: 18, y: 812, width: 100, height: 28 };
-
-    const number = templateWithRoi(target, defaultTemplate, 'mp', rect);
-    expect(
-      number.recognitionItems.find((item) => item.item === 'mp')?.config,
-    ).toEqual({
-      dataType: 'number',
-      roi: rect,
-      parse: {
-        method: 'wholeText',
-        digitsOnly: true,
-        decimals: 0,
-        keepLastOnEmpty: false,
-      },
-    });
-
-    const boolean = templateWithRoi(
-      target,
-      defaultTemplate,
-      'reviveAvailable',
-      rect,
-    );
-    expect(
-      boolean.recognitionItems.find((item) => item.item === 'reviveAvailable')
-        ?.config,
-    ).toEqual({
-      dataType: 'boolean',
-      roi: rect,
-      method: { kind: 'ocr', parse: { condition: 'notEmpty' } },
-    });
-  });
-
-  test('keeps an existing parse rule when only the ROI changes', () => {
-    const plan = makePlanFixture();
-    const defaultTemplate = plan.mapTemplates.find(
-      (template) => template.isDefault,
-    );
-    const target = defaultTemplate ?? plan.mapTemplates[0];
-    const rect = { x: 40, y: 820, width: 120, height: 30 };
-
-    const next = templateWithRoi(target, defaultTemplate, 'hp', rect);
-    const config = next.recognitionItems.find(
-      (item) => item.item === 'hp',
-    )?.config;
-    expect(config).toMatchObject({
-      dataType: 'number',
-      roi: rect,
-      parse: { method: 'segment', segment: 1 },
-    });
-  });
-
   test('requests ROI selection on the game window without an in-app overlay', async () => {
     await renderApp();
     await activate();
@@ -584,6 +497,78 @@ describe('map templates', () => {
     expect(
       screen.getByText('已重命名为「比奇省 · 新客户端」'),
     ).toBeInTheDocument();
+  });
+
+  test('shows methods and parse choices according to the data type', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('planTemplates');
+
+    fireEvent.click(screen.getByRole('button', { name: /复活可用状态/ }));
+    expect(screen.getByText(/请先选择识别方式/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '条件：非空' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '识别方式：OCR' }));
+    expect(
+      screen.getByRole('button', { name: '条件：非空' }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /人物坐标/ }));
+    expect(
+      screen.getByRole('button', { name: '解析方式：未选择' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText('正则')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '解析方式：未选择' }));
+    await settle();
+    fireEvent.click(
+      within(screen.getByRole('listbox', { name: '解析方式' })).getByRole(
+        'option',
+        { name: /正则提取/ },
+      ),
+    );
+    expect(screen.getByLabelText('正则')).toBeInTheDocument();
+  });
+
+  test('saves the parse rule currently entered in the form', async () => {
+    const calls: { command: string; args?: Record<string, unknown> }[] = [];
+    const backend = createMockInvoke();
+    const restore = installMockInvoke(async (command, args) => {
+      calls.push({ command, args });
+      return backend(command, args);
+    });
+    try {
+      await renderApp();
+      await activate();
+      await selectScenario('planTemplates');
+
+      fireEvent.click(screen.getByRole('button', { name: /总HP/ }));
+      fireEvent.click(
+        screen.getByRole('button', { name: '解析方式：分段取值' }),
+      );
+      await settle();
+      fireEvent.click(
+        within(screen.getByRole('listbox', { name: '解析方式' })).getByRole(
+          'option',
+          { name: /正则提取/ },
+        ),
+      );
+      fireEvent.change(screen.getByLabelText('正则'), {
+        target: { value: '(\\d+)/' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: '保存规则' }));
+      await settle();
+
+      const save = calls.find((call) => call.command === 'save_template');
+      const saved = save?.args?.template as MapTemplate | undefined;
+      const config = saved?.recognitionItems.find(
+        (item) => item.item === 'maxHp',
+      )?.config;
+      expect(config).toMatchObject({
+        dataType: 'number',
+        parse: { method: 'regex', pattern: '(\\d+)/' },
+      });
+    } finally {
+      restore();
+    }
   });
 
   test('switches parse rules and shows the template-match variant', async () => {
