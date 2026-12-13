@@ -4,6 +4,7 @@ pub mod entity;
 pub mod plan;
 pub mod runtime;
 pub mod tray;
+pub mod window_scan;
 
 use tauri::Manager;
 
@@ -73,7 +74,8 @@ pub fn run() {
             commands::plan::stage::save_stage,
             commands::plan::stage::delete_stage,
             commands::plan::stage::save_step,
-            commands::plan::stage::delete_step
+            commands::plan::stage::delete_step,
+            commands::plan::window::scan_plan_windows
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

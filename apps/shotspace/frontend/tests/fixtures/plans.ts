@@ -404,6 +404,52 @@ export function createMockInvoke(initialPlans: Plan[] = defaultPlans()) {
         plan.windowBinding = clone(args.binding as WindowBinding);
         plan.updatedAt = Date.now();
         return null;
+      case 'scan_plan_windows': {
+        if (!plan) throw new Error('方案不存在');
+        if (plan.windowBinding.matchRules.groups.length === 0) {
+          return { scanned: 5, matched: [], elapsedMs: 18 };
+        }
+        const groupName =
+          plan.windowBinding.matchRules.groups[0]?.name ?? '主窗口';
+        const candidates = [
+          {
+            fingerprint: '8C4A2F71',
+            processName: 'game.exe',
+            processPath: 'E:/wu4游戏/传奇客户端/game.exe',
+            appName: 'game',
+            title: '地狱杀神 · 0729-0730区',
+            className: 'LegendWindow',
+            handle: '0xA2F7',
+            width: 1280,
+            height: 720,
+            minimized: false,
+            matchedGroup: groupName,
+          },
+          {
+            fingerprint: '1D9B7C02',
+            processName: 'game.exe',
+            processPath: 'E:/wu4游戏/传奇客户端/game.exe',
+            appName: 'game',
+            title: '雷霆二区 · 0730区',
+            className: 'LegendWindow',
+            handle: '0xB013',
+            width: 1600,
+            height: 900,
+            minimized: false,
+            matchedGroup: groupName,
+          },
+        ];
+        return {
+          scanned: 5,
+          matched: candidates.filter(
+            (candidate) =>
+              !plan.windowBinding.excludedWindowFingerprints.includes(
+                candidate.fingerprint,
+              ),
+          ),
+          elapsedMs: 18,
+        };
+      }
       case 'save_rotation':
         if (!plan) throw new Error('方案不存在');
         plan.routePlan.rotation = clone(args.rotation as RotationStrategy);

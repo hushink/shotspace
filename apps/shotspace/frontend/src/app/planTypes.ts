@@ -53,6 +53,26 @@ export interface WindowBinding {
   gameRoot?: string | null;
 }
 
+export interface WindowCandidate {
+  fingerprint: string;
+  processName: string;
+  processPath: string;
+  appName: string;
+  title: string;
+  className: string;
+  handle: string;
+  width: number;
+  height: number;
+  minimized: boolean;
+  matchedGroup: string;
+}
+
+export interface WindowScanResult {
+  scanned: number;
+  matched: WindowCandidate[];
+  elapsedMs: number;
+}
+
 export interface Rect {
   x: number;
   y: number;

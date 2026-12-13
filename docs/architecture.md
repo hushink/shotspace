@@ -44,16 +44,16 @@
 
 ### 3.1 工程结构
 
-| 部分            | 现状                                                                                                                                                      |
-| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Cargo workspace | `apps/shotspace/host`（Tauri 2 主程序壳）、`apps/keygen/host`（授权签发）、`crates/license-core`（离线序列号）                                            |
-| 前端            | React 19 + Rsbuild 2 + Chakra 3 + TanStack + React Flow；pnpm workspace                                                                                   |
-| shotspace 前端  | ✅ Chakra 墨金主题 + 23 个设计界面与弹窗；方案库 / 地图模板已接 Tauri 命令，工作台与授权仍为演示数据                                                      |
-| keygen 前端     | ✅ overview / generate / keys / customers 四个功能区完整                                                                                                  |
-| shotspace host  | ✅ `plan/` 域模型、`runtime/` 运行态、`db.rs` 方案持久化、`tray.rs` 托盘；命令层含方案 CRUD；未依赖 `license-core`                                        |
-| keygen host     | ✅ SeaORM 2 + sqlx-sqlite + 8 个业务命令 + 签发/导入导出/验签                                                                                             |
-| license-core    | ✅ HMAC-SHA256 + 机器码 + 套餐（待换 Ed25519）                                                                                                            |
-| 测试            | 150 个默认运行的 Rust（shotspace 98：plan 38 / runtime 37 / db 20 / tray 3；legend-coords 32；license-core 10；keygen 10）；前端 21 keygen + 60 shotspace |
+| 部分            | 现状                                                                                                                                                                       |
+| --------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Cargo workspace | `apps/shotspace/host`（Tauri 2 主程序壳）、`apps/keygen/host`（授权签发）、`crates/license-core`（离线序列号）                                                             |
+| 前端            | React 19 + Rsbuild 2 + Chakra 3 + TanStack + React Flow；pnpm workspace                                                                                                    |
+| shotspace 前端  | ✅ Chakra 墨金主题 + 23 个设计界面与弹窗；方案库 / 地图模板已接 Tauri 命令，工作台与授权仍为演示数据                                                                       |
+| keygen 前端     | ✅ overview / generate / keys / customers 四个功能区完整                                                                                                                   |
+| shotspace host  | ✅ `plan/` 域模型、`runtime/` 运行态、`db.rs` 方案持久化、`tray.rs` 托盘；命令层含方案 CRUD；未依赖 `license-core`                                                         |
+| keygen host     | ✅ SeaORM 2 + sqlx-sqlite + 8 个业务命令 + 签发/导入导出/验签                                                                                                              |
+| license-core    | ✅ HMAC-SHA256 + 机器码 + 套餐（待换 Ed25519）                                                                                                                             |
+| 测试            | 155 个默认运行的 Rust（shotspace 103：plan 38 / runtime 37 / db 20 / tray 3 / window_scan 5；legend-coords 32；license-core 10；keygen 10）；前端 21 keygen + 62 shotspace |
 
 ### 3.2 已声明但未落地
 
@@ -104,6 +104,7 @@ OCR 模型资源已就位：`apps/shotspace/host/resources/ocr/ppocrv6_*.rten`�
 - **指纹**：`hash(进程路径 + 窗口类名 + 标题中的区服 / 账号)`，不用 PID / 句柄，保证重启、改名后仍可识别。
 - 排除名单：加入后立即停止控制；额度按已绑定窗口计算。
 - **实例状态**：`Idle`（待运行）/ `Starting` / `Running`（运行中）/ `Frozen`（冻结）/ `Stopping` / `Abnormal`（异常）；UI 的「只读 / 已锁定」由授权覆盖在 `InstanceStatus` 上，不进入实例状态机。
+- **临时扫描**：方案页的窗口扫描使用 Win32 枚举 + 规则匹配，包含隐藏与最小化窗口；设置游戏根目录时只保留目录下的进程。该扫描仅用于窗口绑定配置预览，不写入 `runtime/`、不影响调度或实例状态；运行时扫描后续接入。
 
 ### 4.3 前台租约调度（核心）
 
@@ -323,7 +324,7 @@ struct RuntimeStatus {            // 给 UI 的可序列化快照
 | 运行态模型 `runtime/`         | ✅ 已建（状态机 / 检查点 / 实例 / 快照 / 租约 / 事件流 / 每实例识别历史；37 tests） | 扫描与识别 / 执行接入                           |
 | 方案存储 `db.rs`              | ✅ 按领域拆表（7 张实体表）+ 空壳创建 + 逐层局部保存（无 DDL / 原始 SQL）+ 20 测试  | 设置 / 运行数据 / 日志                          |
 | 坐标层 `crates/legend-coords` | ✅ 已建（参考 `host_src/game-layout` 重写；35 tests）                               | 四套坐标双向转换 + `CaptureGeometry` + `UiRoi`  |
-| 窗口扫描 / 匹配               | 🚧                                                                                  | Win32 枚举 + 规则引擎 + 指纹                    |
+| 窗口扫描 / 匹配               | ✅ 方案页临时扫描（Win32 枚举 + 规则引擎 + 指纹；不改动 `runtime/`）                | 运行时扫描 / 自动接管                           |
 | 截图                          | 🚧 `xcap` 依赖已声明                                                                | 每窗口 WGC 抓帧                                 |
 | 识别                          | 🚧 `resources/ocr/ppocrv6_*.rten` 已就位                                            | `rusto-rs` OCR + 模板匹配 + 颜色兜底 + 并行 ROI |
 | 调度                          | 🚧                                                                                  | 前台租约 + 队列 + 看门狗                        |

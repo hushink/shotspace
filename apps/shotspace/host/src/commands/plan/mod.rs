@@ -5,3 +5,4 @@ pub mod meta;
 pub mod route;
 pub mod stage;
 pub mod template;
+pub mod window;

@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from '@testing-library/react';
 import App from '../src/App';
@@ -177,6 +178,44 @@ describe('plan pages', () => {
     ).toBeInTheDocument();
     expect(within(dialog).queryByText('起点')).toBeNull();
     expect(within(dialog).queryByLabelText('分配窗口')).toBeNull();
+  });
+
+  test('renders live-scanned candidates in the binding table', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('planBinding');
+
+    expect(await screen.findByText('game.exe · A2F7')).toBeInTheDocument();
+    expect(screen.getByText('进程 / 句柄')).toBeInTheDocument();
+    expect(screen.getByText('窗口标题')).toBeInTheDocument();
+    expect(screen.getByText('地狱杀神 · 0729-0730区')).toBeInTheDocument();
+    expect(screen.getByText('1280 × 720')).toBeInTheDocument();
+    expect(screen.getByText('0729-0730')).toBeInTheDocument();
+    expect(screen.getByText('8C4A2F71')).toBeInTheDocument();
+    expect(screen.getAllByText('命中「主窗口」')).toHaveLength(2);
+
+    fireEvent.click(screen.getAllByText('排除')[0]);
+    await settle();
+    expect(screen.getByText('已加入排除名单')).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getAllByTestId('window-candidate-row')).toHaveLength(1),
+    );
+  });
+
+  test('returns to window binding after saving match rules', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('planRules');
+
+    fireEvent.click(screen.getByRole('button', { name: '保存并应用' }));
+    await settle();
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole('heading', { name: '窗口绑定' }),
+      ).toBeInTheDocument(),
+    );
+    expect(screen.getByText('候选窗口')).toBeInTheDocument();
   });
 
   test('opens the route dialog from the routes page', async () => {

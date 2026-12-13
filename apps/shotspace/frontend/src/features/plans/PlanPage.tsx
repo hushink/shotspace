@@ -40,6 +40,7 @@ import type {
   Stage,
   StageKind,
   TimeWindow,
+  WindowScanResult,
 } from '../../app/planTypes';
 import {
   PlanWorkspaceContext,
@@ -102,6 +103,15 @@ function toPlanDetail(plan: Plan, ordinal: number): PlanDetail {
 
 function formatOrdinal(value: number) {
   return String(value).padStart(2, '0');
+}
+
+function zoneFromTitle(title: string) {
+  return /(\d{4}(?:-\d{4})?)\s*区/.exec(title)?.[1] ?? '—';
+}
+
+function shortHandle(handle: string) {
+  const cleaned = handle.replace(/^0x/i, '').toUpperCase();
+  return cleaned.slice(-4) || '—';
 }
 
 const libraryComposition = [
@@ -568,6 +578,7 @@ const sectionMeta: Record<
   binding: {
     path: '方案 / {plan} / 窗口绑定 · PLAN',
     title: '窗口绑定',
+    note: '第 01 号窗口',
   },
   rules: {
     path: '方案 / {plan} / 窗口绑定 / 匹配规则',
@@ -593,11 +604,18 @@ const sectionMeta: Record<
 
 function BindingSection({
   onNavigate,
+  scanData,
+  scanLoading,
+  scanError,
+  onRescan,
 }: {
   onNavigate: (section: PlanSection) => void;
+  scanData?: WindowScanResult;
+  scanLoading: boolean;
+  scanError: string | null;
+  onRescan: () => void;
 }) {
   const { plan, run, toastError } = usePlanWorkspace();
-  const { pushToast } = useToast();
   const [manualOpen, setManualOpen] = useState(false);
   const [manualName, setManualName] = useState('');
   const groups = plan.windowBinding.matchRules.groups;
@@ -605,6 +623,7 @@ function BindingSection({
     (total, group) => total + group.conditions.length,
     0,
   );
+  const matched = scanData?.matched ?? [];
   const rotation = plan.routePlan.rotation;
   const rotationLabel =
     rotation.mode === 'random'
@@ -647,6 +666,22 @@ function BindingSection({
       }
     });
   };
+  const excludeWindow = (fingerprint: string) => {
+    if (plan.windowBinding.excludedWindowFingerprints.includes(fingerprint)) {
+      return;
+    }
+    void run(
+      () =>
+        planApi.saveWindowBinding(plan.id, {
+          ...plan.windowBinding,
+          excludedWindowFingerprints: [
+            ...plan.windowBinding.excludedWindowFingerprints,
+            fingerprint,
+          ],
+        }),
+      '已加入排除名单',
+    );
+  };
 
   return (
     <Flex direction="column" gap="16px" height="646px" flexShrink={0}>
@@ -654,13 +689,23 @@ function BindingSection({
         {[
           ['匹配规则 →', `${groups.length} 组`, 'textMain'],
           ['条件', `${conditionCount} 条 · AND/OR`, 'textSub'],
-          ['命中', '待扫描', 'gold'],
+          [
+            '命中',
+            scanLoading && !scanData ? '扫描中…' : `${matched.length} 个`,
+            'gold',
+          ],
           [
             '路线',
             `${plan.routePlan.routes.length} 条 · ${rotationLabel}`,
             'gold',
           ],
-          ['扫描', `${plan.windowBinding.scanIntervalSeconds}s`, 'textSub'],
+          [
+            '扫描',
+            scanData
+              ? `${scanData.scanned} 进程 · ${scanData.elapsedMs} ms`
+              : `${plan.windowBinding.scanIntervalSeconds}s`,
+            'textSub',
+          ],
         ].map(([label, value, color], index) => (
           <Flex key={label} direction="column" gap="4px" flexShrink={0}>
             <Text fontSize="10.5px" color="textFaint" lineHeight="15px">
@@ -687,18 +732,10 @@ function BindingSection({
         </KButton>
       </Flex>
 
-      <Flex align="center" gap="5px">
-        <Text fontSize="10px" color="textFaint">
-          候选窗口
-        </Text>
-        <Text fontSize="10px" color="textFaint">
-          · 窗口扫描接口尚未接入
-        </Text>
-      </Flex>
       {groups.length === 0 ? (
         <Panel
-          height="498px"
-          flexShrink={0}
+          flex="1"
+          minH="0"
           display="flex"
           flexDirection="column"
           alignItems="center"
@@ -723,7 +760,7 @@ function BindingSection({
           <Flex gap="10px" mt="6px">
             <KButton
               size="lg"
-              onClick={() => toastError('窗口扫描接口尚未接入')}
+              onClick={() => toastError('请先配置匹配规则，或手动输入窗口名')}
             >
               扫描窗口
             </KButton>
@@ -756,16 +793,11 @@ function BindingSection({
           </Flex>
         </Panel>
       ) : (
-        <Panel
-          height="498px"
-          flexShrink={0}
-          display="flex"
-          flexDirection="column"
-        >
+        <Panel flex="1" minH="0" display="flex" flexDirection="column">
           <Flex
             align="center"
             gap="12px"
-            height="43px"
+            height="46px"
             px="18px"
             borderBottomWidth="1px"
             borderColor="lineSoft"
@@ -773,61 +805,191 @@ function BindingSection({
           >
             <GoldRule height="12px" />
             <Text fontSize="13px" color="textMain" whiteSpace="nowrap">
-              匹配规则
+              候选窗口
             </Text>
             <Text fontSize="10px" color="textFaint" whiteSpace="nowrap">
-              {groups.length} 组 · {conditionCount} 条条件
+              {matched.length} 个命中窗口 · 仅用于绑定配置预览
             </Text>
             <Box flex="1" />
             <MonoText fontSize="9px" color="textFaint">
-              AND WITHIN · OR ACROSS
+              RULE {groups[0]?.name ?? '—'} · TEMP SCAN
             </MonoText>
           </Flex>
-          <Box flex="1" minH="0" overflowY="auto">
-            {groups.map((group) => (
-              <Flex
-                key={group.id}
-                align="center"
-                gap="12px"
-                minH="46px"
-                px="18px"
-                borderBottomWidth="1px"
-                borderColor="lineSoft"
+
+          <Flex
+            align="center"
+            gap="10px"
+            height="29px"
+            px="18px"
+            borderBottomWidth="1px"
+            borderColor="lineSoft"
+            flexShrink={0}
+          >
+            {[
+              ['序号', '28px'],
+              ['进程 / 句柄', '140px'],
+              ['窗口标题', 'auto'],
+              ['尺寸', '92px'],
+              ['区服', '92px'],
+              ['指纹', '92px'],
+              ['状态 / 操作', '178px'],
+            ].map(([label, width]) => (
+              <Text
+                key={label}
+                width={width}
+                flex={width === 'auto' ? '1' : undefined}
+                minW={width === 'auto' ? '0' : undefined}
+                flexShrink={width === 'auto' ? undefined : 0}
+                fontSize="9px"
+                color="textFaint"
+                whiteSpace="nowrap"
               >
-                <MonoText fontSize="10px" color="gold">
-                  {group.id.slice(0, 6)}
-                </MonoText>
-                <Text fontSize="12px" color="textMain">
-                  {group.name}
-                </Text>
-                <Text fontSize="10px" color="textFaint">
-                  {group.conditions.length} 条条件
-                </Text>
-                <Box flex="1" />
-                <MonoText fontSize="9px" color="textFaint">
-                  AND
-                </MonoText>
-              </Flex>
+                {label}
+              </Text>
             ))}
+          </Flex>
+
+          <Box flex="1" minH="0" overflowY="auto">
+            {scanLoading && !scanData ? (
+              <Flex align="center" justify="center" height="140px">
+                <Text fontSize="10.5px" color="textSub">
+                  正在扫描窗口…
+                </Text>
+              </Flex>
+            ) : scanError ? (
+              <Flex
+                align="center"
+                justify="center"
+                height="140px"
+                px="30px"
+                direction="column"
+                gap="8px"
+              >
+                <Text fontSize="10.5px" color="red" textAlign="center">
+                  窗口扫描失败：{scanError}
+                </Text>
+                <KButton size="sm" onClick={onRescan}>
+                  重新扫描
+                </KButton>
+              </Flex>
+            ) : matched.length === 0 ? (
+              <Flex
+                align="center"
+                justify="center"
+                height="140px"
+                direction="column"
+                gap="8px"
+              >
+                <Text fontSize="12px" color="textMain">
+                  未扫描到命中规则的窗口
+                </Text>
+                <Text fontSize="9.5px" color="textFaint">
+                  检查匹配规则后重新扫描；临时扫描不会影响运行时。
+                </Text>
+              </Flex>
+            ) : (
+              matched.map((candidate, index) => (
+                <Flex
+                  key={candidate.fingerprint}
+                  data-testid="window-candidate-row"
+                  align="center"
+                  gap="10px"
+                  height="40px"
+                  px="18px"
+                  borderBottomWidth="1px"
+                  borderColor="lineSoft"
+                >
+                  <MonoText
+                    width="28px"
+                    flexShrink={0}
+                    fontSize="9px"
+                    color="textFaint"
+                  >
+                    {index + 1}
+                  </MonoText>
+                  <Text
+                    width="140px"
+                    flexShrink={0}
+                    fontSize="10px"
+                    color="textMain"
+                    truncate
+                  >
+                    {candidate.processName || candidate.appName || '未知进程'} ·{' '}
+                    {shortHandle(candidate.handle)}
+                  </Text>
+                  <Text
+                    flex="1"
+                    minW="0"
+                    fontSize="11px"
+                    color="textMain"
+                    truncate
+                  >
+                    {candidate.title}
+                  </Text>
+                  <MonoText
+                    width="92px"
+                    flexShrink={0}
+                    fontSize="9.5px"
+                    color="textSub"
+                  >
+                    {candidate.width} × {candidate.height}
+                  </MonoText>
+                  <Text
+                    width="92px"
+                    flexShrink={0}
+                    fontSize="9.5px"
+                    color="textSub"
+                    truncate
+                  >
+                    {zoneFromTitle(candidate.title)}
+                  </Text>
+                  <MonoText
+                    width="92px"
+                    flexShrink={0}
+                    fontSize="9px"
+                    color="textFaint"
+                  >
+                    {candidate.fingerprint}
+                  </MonoText>
+                  <Flex width="178px" flexShrink={0} align="center" gap="7px">
+                    <Dot tone="jade" size="4px" />
+                    <Text fontSize="9.5px" color="jade" truncate>
+                      命中「{candidate.matchedGroup}」
+                    </Text>
+                    <Box flex="1" />
+                    <Text
+                      fontSize="9.5px"
+                      color="gold"
+                      cursor="pointer"
+                      whiteSpace="nowrap"
+                      onClick={() => excludeWindow(candidate.fingerprint)}
+                    >
+                      排除
+                    </Text>
+                  </Flex>
+                </Flex>
+              ))
+            )}
           </Box>
-          <Flex align="center" gap="10px" height="42px" px="18px">
+
+          <Flex
+            align="center"
+            gap="10px"
+            height="42px"
+            px="18px"
+            flexShrink={0}
+          >
             <Text fontSize="9px" color="textFaint">
-              窗口扫描接口尚未接入；规则保存后由运行时扫描并接管窗口。
+              临时扫描，不影响运行时 ·
+              仅显示命中规则的窗口；加入排除名单后立即停止控制。
             </Text>
             <Box flex="1" />
             <Text
               fontSize="10px"
               color="gold"
               cursor="pointer"
-              onClick={() => setManualOpen(true)}
-            >
-              手动输入窗口名
-            </Text>
-            <Text
-              fontSize="10px"
-              color="gold"
-              cursor="pointer"
-              onClick={() => pushToast('窗口扫描接口尚未接入')}
+              whiteSpace="nowrap"
+              onClick={onRescan}
             >
               重新扫描
             </Text>
@@ -1300,7 +1462,9 @@ function RulesSection({
                     },
                   }),
                 '匹配规则已保存',
-              );
+              ).then((saved) => {
+                if (saved) onBack();
+              });
             }}
           >
             保存并应用
@@ -3428,6 +3592,17 @@ export function PlanPage({
     ? selectedPlan
     : plans[0]?.id;
   const { data: plan } = useQuery(planQuery(activePlanId));
+  const scanQuery = useQuery({
+    queryKey: ['plans', activePlanId, 'windows'],
+    queryFn: () =>
+      activePlanId ? planApi.scanWindows(activePlanId) : Promise.resolve(null),
+    enabled: section === 'binding' && Boolean(activePlanId),
+    staleTime: 0,
+    refetchInterval:
+      section === 'binding' && plan
+        ? plan.windowBinding.scanIntervalSeconds * 1000
+        : false,
+  });
 
   const refresh = async () => {
     await queryClient.invalidateQueries({ queryKey: ['plans'] });
@@ -3637,6 +3812,7 @@ export function PlanPage({
   const baseMeta = sectionMeta[section];
   const planOrdinal = plans.find((item) => item.id === plan.id)?.ordinal ?? 1;
   const planLabel = formatOrdinal(planOrdinal);
+  const matchedCount = scanQuery.data?.matched.length ?? 0;
   const groups = plan.windowBinding.matchRules.groups;
   const conditionCount = groups.reduce(
     (total, group) => total + group.conditions.length,
@@ -3651,7 +3827,7 @@ export function PlanPage({
     .map((route) => `${route.name}${route.enabled ? '' : '（关闭）'}`)
     .join(' → ');
   const subtitleBySection: Record<PlanSection, string> = {
-    binding: `方案 ${planLabel} · ${groups.length} 组匹配规则 · ${conditionCount} 条条件 · ${plan.routePlan.routes.length} 条路线`,
+    binding: `方案 ${planLabel} · ${matchedCount} 个实例共享 · 含 ${plan.routePlan.routes.length} 条路线 · 改动即时生效`,
     rules: `方案 ${planLabel} · ${groups.length} 组 · ${conditionCount} 条条件 · 规则变化实时重算`,
     templates: `${plan.mapTemplates.length} 个模板 · 默认「${defaultTemplate?.name ?? '未设置'}」 · 共 ${overrideCount} 项覆盖`,
     routes: `方案 ${planLabel} · ${routeNames || '尚未添加路线'} · 线内环节固定顺序`,
@@ -3659,7 +3835,7 @@ export function PlanPage({
     settings: `方案 ${planLabel} · 回城与周期参数 · 运行 ${plan.otherSettings.runCycle.runMinutes} 分 / 休息 ${plan.otherSettings.runCycle.restMinutes} 分`,
   };
   const hintBySection: Record<PlanSection, string> = {
-    binding: `${groups.length} 组规则 · 改动即时生效`,
+    binding: `${matchedCount} 个实例 · 改动即时生效`,
     rules: `${groups.length} 组规则 · 改动即时生效`,
     templates: `${plan.mapTemplates.length} 个模板 · 改动即时生效`,
     routes: `${plan.routePlan.routes.length} 条路线 · 改动即时生效`,
@@ -3694,6 +3870,9 @@ export function PlanPage({
           }}
           onNew={() => setPlanDialog({ mode: 'new' })}
           onContextMenu={(target, x, y) => setPlanMenu({ plan: target, x, y })}
+          scopeLabel={
+            section === 'binding' ? `${matchedCount} 个实例` : undefined
+          }
           description={
             section === 'binding'
               ? `一个实例只绑定一个方案；方案内的 ${plan.routePlan.routes.length} 条路线按顺序轮转。`
@@ -3764,7 +3943,8 @@ export function PlanPage({
                         <KButton
                           size="lg"
                           variant="primary"
-                          onClick={() => toastError('窗口扫描接口尚未接入')}
+                          disabled={scanQuery.isFetching}
+                          onClick={() => void scanQuery.refetch()}
                         >
                           重新扫描
                         </KButton>
@@ -3780,7 +3960,19 @@ export function PlanPage({
               />
               <Flex direction="column" flex="1" minH="0">
                 {section === 'binding' ? (
-                  <BindingSection onNavigate={onSectionChange} />
+                  <BindingSection
+                    onNavigate={onSectionChange}
+                    scanData={scanQuery.data ?? undefined}
+                    scanLoading={scanQuery.isPending}
+                    scanError={
+                      scanQuery.error instanceof Error
+                        ? scanQuery.error.message
+                        : scanQuery.error
+                          ? String(scanQuery.error)
+                          : null
+                    }
+                    onRescan={() => void scanQuery.refetch()}
+                  />
                 ) : null}
                 {section === 'templates' ? <TemplatesSection /> : null}
               </Flex>

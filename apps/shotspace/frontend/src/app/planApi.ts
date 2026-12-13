@@ -10,6 +10,7 @@ import type {
   Stage,
   Step,
   WindowBinding,
+  WindowScanResult,
 } from './planTypes';
 
 export const planApi = {
@@ -24,6 +25,8 @@ export const planApi = {
     invoke<void>('update_plan_meta', { id, name, enabled }),
   saveWindowBinding: (id: string, binding: WindowBinding) =>
     invoke<void>('save_window_binding', { id, binding }),
+  scanWindows: (id: string) =>
+    invoke<WindowScanResult>('scan_plan_windows', { id }),
   saveRotation: (id: string, rotation: RotationStrategy) =>
     invoke<void>('save_rotation', { id, rotation }),
   savePurchaseItems: (id: string, items: PurchaseItems) =>
