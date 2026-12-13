@@ -7,6 +7,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react';
 import type { RecognitionConfig } from '../src/app/planTypes';
 import {
@@ -608,7 +609,9 @@ describe('stage recording', () => {
       borderStyle: 'dashed',
     });
     expect(screen.getByText('自动生成 · 可改')).toBeInTheDocument();
-    expect(screen.getByLabelText('选择地图模板')).toHaveValue('tpl-default');
+    expect(
+      screen.getByRole('button', { name: '选择地图模板' }),
+    ).toHaveTextContent('模板 · 默认模板');
     expect(
       screen.getByText('至少 1 条坐标或键鼠 · 已满足（2）'),
     ).toBeInTheDocument();
@@ -617,6 +620,39 @@ describe('stage recording', () => {
     expect(await screen.findByLabelText('步骤 1 动作')).toHaveValue(
       '点击「传送员」',
     );
+  });
+
+  test('opens a styled template menu and applies the selection', async () => {
+    render(
+      <ChakraProvider value={system}>
+        <ToastProvider>
+          <StageDialog
+            mode="new"
+            templates={makePlanFixture().mapTemplates}
+            onClose={() => undefined}
+            onConfirm={() => undefined}
+          />
+        </ToastProvider>
+      </ChakraProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '选择地图模板' }));
+    await settle();
+    const menu = screen.getByRole('listbox', { name: '地图模板' });
+    expect(
+      within(menu).getByRole('option', { name: /默认模板/ }),
+    ).toHaveAttribute('aria-selected', 'true');
+
+    fireEvent.click(within(menu).getByRole('option', { name: /复古通用/ }));
+    await settle();
+
+    expect(screen.queryByRole('listbox', { name: '地图模板' })).toBeNull();
+    expect(
+      screen.getByRole('button', { name: '选择地图模板' }),
+    ).toHaveTextContent('模板 · 复古通用');
+    expect(
+      screen.getByText('使用模板「复古通用」· 可改绑'),
+    ).toBeInTheDocument();
   });
 
   test('converts a clicked ratio into a map coordinate step', async () => {

@@ -1,4 +1,4 @@
-import { Box, chakra, Flex, Text } from '@chakra-ui/react';
+import { Box, chakra, Flex, Popover, Portal, Text } from '@chakra-ui/react';
 import {
   Check,
   ChevronDown,
@@ -540,6 +540,129 @@ function StepKeyPill({ value }: { value: string }) {
   );
 }
 
+function TemplateMenu({
+  templates,
+  value,
+  onChange,
+}: {
+  templates: MapTemplate[];
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const selected = templates.find((template) => template.id === value);
+
+  return (
+    <Popover.Root
+      open={open}
+      onOpenChange={(details) => setOpen(details.open)}
+      positioning={{
+        placement: 'bottom-start',
+        offset: { mainAxis: 7, crossAxis: 0 },
+      }}
+    >
+      <Popover.Trigger asChild>
+        <chakra.button
+          type="button"
+          aria-label="选择地图模板"
+          display="flex"
+          alignItems="center"
+          gap="6px"
+          height="26px"
+          px="8px"
+          bg="goldWash"
+          borderWidth="1px"
+          borderColor="goldDim"
+          borderRadius="2px"
+          cursor="pointer"
+          flexShrink={0}
+          _hover={{ borderColor: 'gold' }}
+          _expanded={{ borderColor: 'gold' }}
+        >
+          <Link2 size={9} color="var(--chakra-colors-gold)" />
+          <Text
+            fontSize="9px"
+            color="gold"
+            whiteSpace="nowrap"
+            maxW="150px"
+            overflow="hidden"
+            textOverflow="ellipsis"
+          >
+            {selected ? `模板 · ${selected.name}` : '选择地图模板'}
+          </Text>
+          <ChevronDown size={9} color="var(--chakra-colors-gold)" />
+        </chakra.button>
+      </Popover.Trigger>
+      <Portal>
+        <Popover.Positioner>
+          <Popover.Content
+            width="220px"
+            p="4px 0"
+            bg="panelHi"
+            borderWidth="1px"
+            borderColor="goldDim"
+            borderRadius="0"
+            boxShadow="0 12px 32px rgba(0, 0, 0, 0.45)"
+            zIndex="1600"
+          >
+            <Box role="listbox" aria-label="地图模板">
+              {templates.length === 0 ? (
+                <Text px="12px" py="8px" fontSize="9.5px" color="textFaint">
+                  暂无地图模板
+                </Text>
+              ) : (
+                templates.map((template) => {
+                  const active = template.id === value;
+                  return (
+                    <chakra.button
+                      key={template.id}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      display="flex"
+                      alignItems="center"
+                      gap="8px"
+                      width="full"
+                      height="32px"
+                      px="12px"
+                      bg={active ? 'goldWash' : 'transparent'}
+                      cursor="pointer"
+                      textAlign="left"
+                      _hover={{ bg: active ? 'goldWash' : 'ink' }}
+                      onClick={() => {
+                        onChange(template.id);
+                        setOpen(false);
+                      }}
+                    >
+                      <Text
+                        flex="1"
+                        minW="0"
+                        fontSize="10.5px"
+                        lineHeight="15px"
+                        color={active ? 'gold' : 'textMain'}
+                        whiteSpace="nowrap"
+                        overflow="hidden"
+                        textOverflow="ellipsis"
+                      >
+                        {template.name}
+                      </Text>
+                      {template.isDefault ? (
+                        <Text fontSize="8px" color="textFaint" flexShrink={0}>
+                          默认
+                        </Text>
+                      ) : null}
+                    </chakra.button>
+                  );
+                })
+              )}
+            </Box>
+          </Popover.Content>
+        </Popover.Positioner>
+      </Portal>
+    </Popover.Root>
+  );
+}
+
 function StepActionChip({
   active,
   kind,
@@ -1048,41 +1171,11 @@ export function StageDialog({
               color="textMain"
               _focusVisible={{ outline: 'none' }}
             />
-            <Flex
-              align="center"
-              gap="6px"
-              px="8px"
-              py="4px"
-              bg="goldWash"
-              borderWidth="1px"
-              borderColor="goldDim"
-              borderRadius="2px"
-              flexShrink={0}
-            >
-              <Link2 size={9} color="var(--chakra-colors-gold)" />
-              <chakra.select
-                aria-label="选择地图模板"
-                value={templateId}
-                onChange={(event) => setTemplateId(event.currentTarget.value)}
-                appearance="none"
-                bg="transparent"
-                border="none"
-                p="0"
-                maxW="160px"
-                fontSize="9px"
-                color="gold"
-                cursor="pointer"
-                _focusVisible={{ outline: 'none' }}
-              >
-                {!templateId ? <option value="">选择地图模板</option> : null}
-                {(templates ?? []).map((template) => (
-                  <option key={template.id} value={template.id}>
-                    {`模板 · ${template.name}`}
-                  </option>
-                ))}
-              </chakra.select>
-              <ChevronDown size={9} color="var(--chakra-colors-gold)" />
-            </Flex>
+            <TemplateMenu
+              templates={templates ?? []}
+              value={templateId}
+              onChange={setTemplateId}
+            />
           </Flex>
         </Box>
         <Flex direction="column" gap="6px">
