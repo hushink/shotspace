@@ -1,0 +1,431 @@
+import { afterEach, describe, expect, test } from '@rstest/core';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from '@testing-library/react';
+import App from '../src/App';
+
+afterEach(() => {
+  cleanup();
+});
+
+async function settle() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+async function renderApp() {
+  render(<App />);
+  await settle();
+}
+
+async function activate() {
+  fireEvent.change(screen.getByLabelText('序列号'), {
+    target: { value: 'LA4F-9C2E-71BD-30A6' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: '激活并进入工作台' }));
+  await settle();
+}
+
+async function selectScenario(value: string) {
+  fireEvent.change(screen.getByLabelText('场景预览'), {
+    target: { value },
+  });
+  await settle();
+}
+
+describe('plan pages', () => {
+  test('renders every plan section', async () => {
+    await renderApp();
+    await activate();
+
+    await selectScenario('planBinding');
+    expect(
+      screen.getByRole('heading', { name: '窗口绑定' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('候选窗口')).toBeInTheDocument();
+    expect(screen.getByText('主号日常')).toBeInTheDocument();
+
+    await selectScenario('planRules');
+    expect(
+      screen.getByRole('heading', { name: '匹配规则' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('表达式预览')).toBeInTheDocument();
+    expect(screen.getByText('主窗口')).toBeInTheDocument();
+
+    await selectScenario('planRoutes');
+    expect(
+      screen.getByRole('heading', { name: '进图路线' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('白天刷图')).toBeInTheDocument();
+    expect(screen.getAllByText('回城补给').length).toBeGreaterThan(0);
+
+    await selectScenario('planPurchase');
+    expect(
+      screen.getByRole('heading', { name: '购买物品' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('补货清单')).toBeInTheDocument();
+    expect(screen.getByText('回城石')).toBeInTheDocument();
+
+    await selectScenario('planSettings');
+    expect(
+      screen.getByRole('heading', { name: '其他设置' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('回城与物品')).toBeInTheDocument();
+    expect(screen.getByText('运行周期')).toBeInTheDocument();
+
+    await selectScenario('planTemplates');
+    expect(
+      screen.getByRole('heading', { name: '地图模板' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('识别项')).toBeInTheDocument();
+    expect(screen.getByText('复古通用')).toBeInTheDocument();
+  });
+
+  test('opens the route dialog from the routes page', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('planRoutes');
+
+    fireEvent.click(screen.getByRole('button', { name: '新建路线' }));
+    const dialog = screen.getByRole('dialog', { name: '新建路线' });
+    fireEvent.change(within(dialog).getByLabelText('路线名称'), {
+      target: { value: '测试路线' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: '创建路线' }));
+
+    expect(screen.getByText('路线已创建')).toBeInTheDocument();
+  });
+
+  test('collapses and expands route stages by clicking the route row', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('planRoutes');
+
+    expect(screen.getByText('传送至中转地图')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('路线 01'));
+    expect(screen.queryByText('传送至中转地图')).toBeNull();
+
+    fireEvent.click(screen.getByText('路线 01'));
+    expect(screen.getByText('传送至中转地图')).toBeInTheDocument();
+  });
+
+  test('selects AND or OR without flipping to the opposite value', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('planRules');
+
+    const trigger = screen.getByRole('button', { name: '主窗口逻辑：AND' });
+    fireEvent.click(trigger);
+    await settle();
+    const menu = screen.getByRole('listbox', { name: '逻辑关系' });
+    expect(within(menu).getByRole('option', { name: /AND/ })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    fireEvent.click(within(menu).getByRole('option', { name: /AND/ }));
+    expect(
+      screen.getByRole('button', { name: '主窗口逻辑：AND' }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '主窗口逻辑：AND' }));
+    await settle();
+    fireEvent.click(
+      within(screen.getByRole('listbox', { name: '逻辑关系' })).getByRole(
+        'option',
+        { name: /OR/ },
+      ),
+    );
+    expect(
+      screen.getByRole('button', { name: '主窗口逻辑：OR' }),
+    ).toBeInTheDocument();
+  });
+
+  test('opens the purchase item dialog', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('planPurchase');
+
+    fireEvent.click(screen.getAllByRole('button', { name: '添加物品' })[0]);
+    const dialog = screen.getByRole('dialog', { name: '添加物品' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '添加到清单' }));
+
+    expect(screen.getByText('物品已加入清单')).toBeInTheDocument();
+  });
+});
+
+describe('map templates', () => {
+  test('requests ROI selection on the game window without an in-app overlay', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('planTemplates');
+
+    fireEvent.click(screen.getByRole('button', { name: /总HP/ }));
+    expect(screen.getByRole('heading', { name: '总HP' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '在实例窗口圈选' }));
+    await settle();
+
+    expect(screen.queryByRole('dialog', { name: '录制识别区域' })).toBeNull();
+    expect(
+      screen.getByText('请在游戏实例窗口中拖动圈选（F2 完成 · Esc 取消）'),
+    ).toBeInTheDocument();
+  });
+
+  test('renames a template from the context menu', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('planTemplates');
+
+    fireEvent.contextMenu(screen.getByText('比奇省 · GOM'));
+    const menu = screen.getByRole('menu', { name: '比奇省 · GOM' });
+    fireEvent.click(within(menu).getByRole('menuitem', { name: '重命名' }));
+
+    const dialog = screen.getByRole('dialog', { name: '重命名模板' });
+    fireEvent.change(within(dialog).getByLabelText('模板名称'), {
+      target: { value: '比奇省 · 新客户端' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存' }));
+
+    expect(
+      screen.getByText('已重命名为「比奇省 · 新客户端」'),
+    ).toBeInTheDocument();
+  });
+
+  test('switches parse rules and shows the template-match variant', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('planTemplates');
+
+    fireEvent.click(screen.getByRole('button', { name: /当前地图/ }));
+    fireEvent.click(screen.getByRole('button', { name: '解析方式：整段文本' }));
+    await settle();
+    fireEvent.click(
+      within(screen.getByRole('listbox', { name: '解析方式' })).getByRole(
+        'option',
+        { name: /正则提取/ },
+      ),
+    );
+    expect(screen.getByLabelText('正则')).toBeInTheDocument();
+    expect(screen.getByLabelText('捕获组')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /自动挂机/ }));
+    expect(screen.getAllByText('模板匹配').length).toBeGreaterThan(0);
+    expect(screen.getByLabelText('相似度阈值')).toBeInTheDocument();
+    expect(screen.getByText('颜色取值（可选）')).toBeInTheDocument();
+  });
+
+  test('offers every numeric parse method with horizontal parameter rows', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('planTemplates');
+    fireEvent.click(screen.getByRole('button', { name: /总HP/ }));
+
+    for (const label of ['分隔符', '段序', '去前缀', '测试值']) {
+      expect(screen.getByLabelText(label)).toBeInTheDocument();
+    }
+
+    const switchMethod = async (from: string, to: RegExp) => {
+      fireEvent.click(
+        screen.getByRole('button', { name: `解析方式：${from}` }),
+      );
+      await settle();
+      fireEvent.click(
+        within(screen.getByRole('listbox', { name: '解析方式' })).getByRole(
+          'option',
+          { name: to },
+        ),
+      );
+    };
+
+    await switchMethod('分段取值', /正则提取/);
+    for (const label of ['正则', '捕获组', '去千分位', '测试值']) {
+      expect(screen.getByLabelText(label)).toBeInTheDocument();
+    }
+
+    await switchMethod('正则提取', /第几个数字/);
+    for (const label of ['序位', '忽略小数', '忽略千分位', '测试值']) {
+      expect(screen.getByLabelText(label)).toBeInTheDocument();
+    }
+
+    await switchMethod('第几个数字', /整段文本/);
+    for (const label of ['保留', '小数位', '空值时', '测试值']) {
+      expect(screen.getByLabelText(label)).toBeInTheDocument();
+    }
+  });
+
+  test('offers every text parse method with horizontal parameter rows', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('planTemplates');
+    fireEvent.click(screen.getByRole('button', { name: /当前地图/ }));
+
+    for (const label of ['去空白', '去前后缀', '输出长度', '测试值']) {
+      expect(screen.getByLabelText(label)).toBeInTheDocument();
+    }
+
+    const switchMethod = async (from: string, to: RegExp) => {
+      fireEvent.click(
+        screen.getByRole('button', { name: `解析方式：${from}` }),
+      );
+      await settle();
+      fireEvent.click(
+        within(screen.getByRole('listbox', { name: '解析方式' })).getByRole(
+          'option',
+          { name: to },
+        ),
+      );
+    };
+
+    await switchMethod('整段文本', /分段取值/);
+    for (const label of ['分隔符', '段序', '去空白', '测试值']) {
+      expect(screen.getByLabelText(label)).toBeInTheDocument();
+    }
+
+    await switchMethod('分段取值', /关键词匹配/);
+    for (const label of ['关键词', '命中时', '未命中', '测试值']) {
+      expect(screen.getByLabelText(label)).toBeInTheDocument();
+    }
+  });
+
+  test('switches the boolean condition from the parse card', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('planTemplates');
+    fireEvent.click(screen.getByRole('button', { name: /自动捡物/ }));
+
+    expect(screen.getByText('判为真')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '条件：非空' }));
+    await settle();
+    const menu = screen.getByRole('listbox', { name: '解析条件' });
+    for (const condition of ['包含', '等于', '正则', '非空']) {
+      expect(
+        within(menu).getByRole('option', { name: new RegExp(condition) }),
+      ).toBeInTheDocument();
+    }
+    fireEvent.click(within(menu).getByRole('option', { name: /包含/ }));
+    expect(screen.getByLabelText('值')).toBeInTheDocument();
+  });
+});
+
+describe('workbench states', () => {
+  test('renders the unbound state', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('workbenchUnbound');
+
+    expect(
+      screen.getByRole('heading', { name: '还没有实例' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('0 个实例')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'AUTO-BIND 待启用 · 新建方案并配置规则后开始每 60 秒扫描',
+      ),
+    ).toBeInTheDocument();
+  });
+
+  test('renders the settled state', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('workbenchSettled');
+
+    expect(
+      screen.getByRole('heading', { name: '地狱杀神 · 谁家小猪' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('SETTLED')).toBeInTheDocument();
+    expect(screen.getByText('重跑本轮')).toBeInTheDocument();
+    expect(screen.getByText('20 / 20')).toBeInTheDocument();
+  });
+
+  test('renders random and AI rotation hints', async () => {
+    await renderApp();
+    await activate();
+
+    await selectScenario('workbenchRandom');
+    expect(screen.getByText('下一路线 · 待抽取')).toBeInTheDocument();
+
+    await selectScenario('workbenchAi');
+    expect(screen.getByText('AI 下一选 · 打宝专线 0.82')).toBeInTheDocument();
+  });
+});
+
+describe('license states', () => {
+  test('renders the grace period page', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('licenseGrace');
+
+    expect(
+      screen.getByRole('heading', { name: '授权已过期' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('宽限 4 / 7 天')).toBeInTheDocument();
+  });
+
+  test('walks through the change-key verification', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('licenseChange');
+
+    expect(
+      screen.getByRole('heading', { name: '更换密钥 · 只换号，不换机' }),
+    ).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('新序列号'), {
+      target: { value: 'LA4F-NEW-KEY' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '更换并激活' }));
+
+    expect(screen.getByText('正在校验')).toBeInTheDocument();
+    expect(await screen.findByText('授权已恢复')).toBeInTheDocument();
+  });
+});
+
+describe('update, feedback, tray and brand', () => {
+  test('shows the update dialog and download notification', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('update');
+
+    const dialog = screen.getByRole('dialog', { name: '发现新版本' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '立即更新' }));
+
+    expect(screen.getByText('正在下载 v1.5.0')).toBeInTheDocument();
+  });
+
+  test('shows the feedback gallery and danger confirm', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('feedback');
+
+    expect(
+      screen.getByRole('heading', { name: '弹窗与反馈' }),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '触发示例 Toast' }));
+    expect(
+      screen.getAllByText('窗口 01 已绑定 · 已载入方案 05（20 步）').length,
+    ).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getByRole('button', { name: '删除步骤 2' }));
+    const dialog = screen.getByRole('dialog', { name: '删除步骤 2？' });
+    fireEvent.click(within(dialog).getByRole('button', { name: '删除' }));
+    expect(screen.getByText('步骤已删除')).toBeInTheDocument();
+  });
+
+  test('renders the brand page', async () => {
+    await renderApp();
+    await activate();
+
+    await selectScenario('brand');
+    expect(
+      screen.getByRole('heading', { name: '墨金印章' }),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText('传奇助手').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('512 × 512').length).toBeGreaterThan(0);
+  });
+});

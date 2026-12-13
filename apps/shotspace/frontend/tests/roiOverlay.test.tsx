@@ -1,0 +1,375 @@
+import { ChakraProvider } from '@chakra-ui/react';
+import { afterEach, describe, expect, rs, test } from '@rstest/core';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from '@testing-library/react';
+import {
+  buildCoordinateOverlayUrl,
+  buildRoiOverlayUrl,
+  COORDINATE_RESULT_EVENT,
+  type CoordinateOverlayRequest,
+  normalizeRect,
+  openCoordinateOverlay,
+  openRoiOverlay,
+  ROI_RESULT_EVENT,
+  type RoiOverlayRequest,
+} from '../src/app/roiOverlay';
+import { ToastProvider } from '../src/components/ui/Toast';
+import { StageDialog } from '../src/features/plans/PlanDialogs';
+import { CoordinateRecordingWindow } from '../src/features/templates/CoordinateRecordingWindow';
+import { RoiSelectionWindow } from '../src/features/templates/RoiSelectionWindow';
+import { system } from '../src/theme/theme';
+
+type Call = Record<string, unknown> & { kind: string };
+
+rs.mock('@tauri-apps/api/webviewWindow', () => {
+  const globals = globalThis as { __roiOverlayCalls?: Call[] };
+  if (!globals.__roiOverlayCalls) globals.__roiOverlayCalls = [];
+  const calls = globals.__roiOverlayCalls;
+  class FakeWebviewWindow {
+    static async getByLabel() {
+      return null;
+    }
+    constructor(label: string, options: Record<string, unknown>) {
+      calls.push({ kind: 'create', label, options });
+    }
+    async once(event: string, handler: () => void) {
+      if (event === 'tauri://created') setTimeout(handler, 0);
+      return () => undefined;
+    }
+    async setPosition(position: { x: number; y: number }) {
+      calls.push({ kind: 'position', x: position.x, y: position.y });
+    }
+    async setSize(size: { width: number; height: number }) {
+      calls.push({ kind: 'size', width: size.width, height: size.height });
+    }
+    async show() {
+      calls.push({ kind: 'show' });
+    }
+    async setFocus() {
+      calls.push({ kind: 'focus' });
+    }
+    async close() {
+      calls.push({ kind: 'close' });
+    }
+    async destroy() {
+      calls.push({ kind: 'destroy' });
+    }
+  }
+  return { WebviewWindow: FakeWebviewWindow };
+});
+
+rs.mock('@tauri-apps/api/window', () => {
+  const globals = globalThis as { __roiOverlayCalls?: Call[] };
+  if (!globals.__roiOverlayCalls) globals.__roiOverlayCalls = [];
+  const calls = globals.__roiOverlayCalls;
+  class PhysicalPosition {
+    x: number;
+    y: number;
+    constructor(x: number, y: number) {
+      this.x = x;
+      this.y = y;
+    }
+  }
+  class PhysicalSize {
+    width: number;
+    height: number;
+    constructor(width: number, height: number) {
+      this.width = width;
+      this.height = height;
+    }
+  }
+  const current = {
+    async hide() {
+      calls?.push({ kind: 'hide-main' });
+    },
+    async show() {
+      calls?.push({ kind: 'show-main' });
+    },
+    async setFocus() {
+      calls?.push({ kind: 'focus-main' });
+    },
+    async destroy() {
+      calls?.push({ kind: 'destroy' });
+    },
+    async onCloseRequested() {
+      return () => undefined;
+    },
+  };
+  return {
+    WebviewWindow: undefined,
+    getCurrentWindow: () => current,
+    currentMonitor: async () => ({
+      position: { x: 0, y: 0 },
+      size: { width: 1920, height: 1080 },
+    }),
+    primaryMonitor: async () => null,
+    PhysicalPosition,
+    PhysicalSize,
+  };
+});
+
+rs.mock('@tauri-apps/api/event', () => {
+  const emits: { target: string; event: string; payload: unknown }[] = [];
+  (globalThis as { __roiEmits?: typeof emits }).__roiEmits = emits;
+  return {
+    emitTo: async (target: string, event: string, payload: unknown) => {
+      emits.push({ target, event, payload });
+    },
+  };
+});
+
+function calls() {
+  return (globalThis as { __roiOverlayCalls?: Call[] }).__roiOverlayCalls ?? [];
+}
+
+function emits() {
+  return (
+    (
+      globalThis as {
+        __roiEmits?: { target: string; event: string; payload: unknown }[];
+      }
+    ).__roiEmits ?? []
+  );
+}
+
+const request: RoiOverlayRequest = {
+  itemId: 'maxHp',
+  label: '总HP',
+  template: '比奇省 · GOM',
+  method: 'OCR',
+  roi: 'X 18 · Y 812 · W 100 · H 28',
+};
+
+const coordinateRequest: CoordinateOverlayRequest = {
+  label: '传送员',
+  template: '复古通用',
+};
+
+async function settle() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+afterEach(() => {
+  cleanup();
+  calls().length = 0;
+  emits().length = 0;
+  delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+});
+
+describe('roi overlay helpers', () => {
+  test('normalizes any drag direction to a top-left based rectangle', () => {
+    expect(normalizeRect({ x: 120, y: 180 }, { x: 20, y: 30 })).toEqual({
+      x: 20,
+      y: 30,
+      width: 100,
+      height: 150,
+    });
+  });
+
+  test('builds an overlay url carrying the selected item', () => {
+    const url = new URL(buildRoiOverlayUrl(request), 'http://localhost');
+    expect(url.pathname).toBe('/index.html');
+    expect(url.searchParams.get('roi')).toBe('1');
+    expect(url.searchParams.get('itemId')).toBe('maxHp');
+    expect(url.searchParams.get('label')).toBe('总HP');
+    expect(url.searchParams.get('template')).toBe('比奇省 · GOM');
+    expect(url.searchParams.get('currentRoi')).toBe(
+      'X 18 · Y 812 · W 100 · H 28',
+    );
+  });
+
+  test('opens a transparent always-on-top overlay over the monitor', async () => {
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      value: {},
+      configurable: true,
+    });
+
+    expect(await openRoiOverlay(request)).toBe(true);
+
+    const created = calls().find((call) => call.kind === 'create') as
+      | { options: Record<string, unknown> }
+      | undefined;
+    expect(created?.options.transparent).toBe(true);
+    expect(created?.options.alwaysOnTop).toBe(true);
+    expect(created?.options.decorations).toBe(false);
+    expect(String(created?.options.url)).toContain('roi=1');
+    expect(calls().map((call) => call.kind)).toEqual([
+      'create',
+      'position',
+      'size',
+      'show',
+      'focus',
+      'hide-main',
+    ]);
+    expect(calls().find((call) => call.kind === 'size')).toMatchObject({
+      width: 1920,
+      height: 1080,
+    });
+  });
+
+  test('builds a coordinate overlay url', () => {
+    const url = new URL(
+      buildCoordinateOverlayUrl(coordinateRequest),
+      'http://localhost',
+    );
+    expect(url.pathname).toBe('/index.html');
+    expect(url.searchParams.get('coordinate')).toBe('1');
+    expect(url.searchParams.get('label')).toBe('传送员');
+    expect(url.searchParams.get('template')).toBe('复古通用');
+  });
+
+  test('opens a coordinate overlay on the game monitor', async () => {
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      value: {},
+      configurable: true,
+    });
+
+    expect(await openCoordinateOverlay(coordinateRequest)).toBe(true);
+
+    const created = calls().find((call) => call.kind === 'create') as
+      | { label: string; options: Record<string, unknown> }
+      | undefined;
+    expect(created?.label).toBe('coordinate-overlay');
+    expect(String(created?.options.url)).toContain('coordinate=1');
+    expect(calls().map((call) => call.kind)).toContain('hide-main');
+  });
+});
+
+describe('roi selection window', () => {
+  test('draws a selection and reports it to the main window', async () => {
+    render(
+      <ChakraProvider value={system}>
+        <RoiSelectionWindow request={request} />
+      </ChakraProvider>,
+    );
+
+    const overlay = screen.getByTestId('roi-overlay');
+    fireEvent.pointerDown(overlay, {
+      clientX: 200,
+      clientY: 100,
+      button: 0,
+      pointerId: 1,
+    });
+    fireEvent.pointerMove(overlay, {
+      clientX: 320,
+      clientY: 180,
+      pointerId: 1,
+    });
+    fireEvent.pointerUp(overlay, {
+      clientX: 320,
+      clientY: 180,
+      pointerId: 1,
+    });
+
+    expect(screen.getByText('120 × 80')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '完成' }));
+    await settle();
+
+    expect(emits()).toContainEqual({
+      target: 'main',
+      event: ROI_RESULT_EVENT,
+      payload: {
+        itemId: 'maxHp',
+        rect: { x: 200, y: 100, width: 120, height: 80 },
+      },
+    });
+  });
+
+  test('cancels with Escape and reports no rectangle', async () => {
+    render(
+      <ChakraProvider value={system}>
+        <RoiSelectionWindow request={request} />
+      </ChakraProvider>,
+    );
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await settle();
+
+    expect(emits()).toContainEqual({
+      target: 'main',
+      event: ROI_RESULT_EVENT,
+      payload: { itemId: 'maxHp', rect: null },
+    });
+  });
+});
+
+describe('coordinate recording window', () => {
+  test('records the clicked live game coordinate', async () => {
+    render(
+      <ChakraProvider value={system}>
+        <CoordinateRecordingWindow request={coordinateRequest} />
+      </ChakraProvider>,
+    );
+
+    const overlay = screen.getByTestId('coordinate-overlay');
+    fireEvent.pointerMove(overlay, {
+      clientX: 137,
+      clientY: 462,
+      pointerId: 1,
+    });
+    fireEvent.pointerDown(overlay, {
+      clientX: 137,
+      clientY: 462,
+      button: 0,
+      pointerId: 1,
+    });
+    await settle();
+
+    expect(emits()).toContainEqual({
+      target: 'main',
+      event: COORDINATE_RESULT_EVENT,
+      payload: { point: { x: 137, y: 462 } },
+    });
+  });
+
+  test('cancels with the right mouse button', async () => {
+    render(
+      <ChakraProvider value={system}>
+        <CoordinateRecordingWindow request={coordinateRequest} />
+      </ChakraProvider>,
+    );
+
+    fireEvent.contextMenu(screen.getByTestId('coordinate-overlay'), {
+      clientX: 10,
+      clientY: 20,
+    });
+    await settle();
+
+    expect(emits()).toContainEqual({
+      target: 'main',
+      event: COORDINATE_RESULT_EVENT,
+      payload: { point: null },
+    });
+  });
+});
+
+describe('stage recording', () => {
+  test('requests coordinate recording on the game window', async () => {
+    render(
+      <ChakraProvider value={system}>
+        <ToastProvider>
+          <StageDialog
+            mode="new"
+            onClose={() => undefined}
+            onConfirm={() => undefined}
+          />
+        </ToastProvider>
+      </ChakraProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '录制坐标' }));
+    await settle();
+
+    expect(screen.queryByRole('dialog', { name: '录制坐标' })).toBeNull();
+    expect(
+      screen.getByText('请在游戏实例窗口中移动鼠标并左键取坐标（Esc 取消）'),
+    ).toBeInTheDocument();
+  });
+});

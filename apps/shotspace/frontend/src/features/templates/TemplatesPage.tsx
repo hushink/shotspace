@@ -1,0 +1,1443 @@
+import { Box, chakra, Flex, Popover, Portal, Text } from '@chakra-ui/react';
+import { useQuery } from '@tanstack/react-query';
+import {
+  Check,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  Crosshair,
+  Plus,
+  Scan,
+  Square,
+} from 'lucide-react';
+import { type ReactElement, useEffect, useState } from 'react';
+import { parseOptionsByType } from '../../app/planData';
+import { recognitionItemsQuery, templateRowsQuery } from '../../app/queries';
+import {
+  openRoiOverlay,
+  ROI_RESULT_EVENT,
+  type RoiSelectionResult,
+} from '../../app/roiOverlay';
+import type {
+  RecognitionItemRow,
+  RecognitionType,
+  TemplateRow,
+} from '../../app/types';
+import { isTauriWindow } from '../../app/windowControls';
+import {
+  Dot,
+  KButton,
+  Modal,
+  MonoText,
+  Switch,
+  Tag,
+  TextField,
+} from '../../components/ui/Primitives';
+import { useToast } from '../../components/ui/Toast';
+
+const ItemButton = chakra('button');
+const TemplateButton = chakra('button');
+const MenuItem = chakra('button');
+
+type TemplateMenuState = {
+  template: TemplateRow;
+  x: number;
+  y: number;
+} | null;
+
+type TemplateDialogState = {
+  type: 'rename' | 'copy' | 'delete' | 'create';
+  template?: TemplateRow;
+} | null;
+
+const typeLabel: Record<RecognitionType, string> = {
+  number: '数值',
+  text: '文本',
+  boolean: '布尔',
+};
+
+function TemplateContextMenu({
+  state,
+  onClose,
+  onAction,
+}: {
+  state: TemplateMenuState;
+  onClose: () => void;
+  onAction: (type: 'rename' | 'copy' | 'delete' | 'default') => void;
+}) {
+  if (!state) return null;
+  const { template, x, y } = state;
+  return (
+    <>
+      <Box position="fixed" inset="0" zIndex="140" onClick={onClose} />
+      <Flex
+        role="menu"
+        aria-label={template.name}
+        position="fixed"
+        left={`${x}px`}
+        top={`${y}px`}
+        width="200px"
+        bg="panel"
+        borderWidth="1px"
+        borderColor="line"
+        direction="column"
+        py="5px"
+        zIndex="150"
+        boxShadow="0 18px 40px rgba(0,0,0,0.45)"
+      >
+        <MenuItem
+          type="button"
+          role="menuitem"
+          textAlign="left"
+          height="32px"
+          px="12px"
+          color={template.isDefault ? 'textMain' : 'gold'}
+          _hover={{ bg: 'panelHi' }}
+          onClick={() => onAction('default')}
+        >
+          <Text fontSize="10.5px">
+            {template.isDefault ? '取消默认' : '设为默认模板'}
+          </Text>
+        </MenuItem>
+        <MenuItem
+          type="button"
+          role="menuitem"
+          textAlign="left"
+          height="32px"
+          px="12px"
+          color="textMain"
+          _hover={{ bg: 'panelHi' }}
+          onClick={() => onAction('rename')}
+        >
+          <Text fontSize="10.5px">重命名</Text>
+        </MenuItem>
+        <MenuItem
+          type="button"
+          role="menuitem"
+          textAlign="left"
+          height="32px"
+          px="12px"
+          color="textMain"
+          _hover={{ bg: 'panelHi' }}
+          onClick={() => onAction('copy')}
+        >
+          <Text fontSize="10.5px">复制模板</Text>
+        </MenuItem>
+        <Box height="1px" bg="lineSoft" />
+        <MenuItem
+          type="button"
+          role="menuitem"
+          textAlign="left"
+          height="32px"
+          px="12px"
+          color={template.isDefault ? 'textFaint' : 'red'}
+          cursor={template.isDefault ? 'not-allowed' : 'pointer'}
+          disabled={template.isDefault}
+          _hover={{ bg: template.isDefault ? 'transparent' : 'panelHi' }}
+          onClick={() => {
+            if (!template.isDefault) onAction('delete');
+          }}
+        >
+          <Text fontSize="10.5px">删除模板</Text>
+        </MenuItem>
+      </Flex>
+    </>
+  );
+}
+
+function TemplateDialog({
+  state,
+  onClose,
+  onConfirm,
+}: {
+  state: TemplateDialogState;
+  onClose: () => void;
+  onConfirm: (name: string) => void;
+}) {
+  const [name, setName] = useState(
+    state?.template ? state.template.name : '新模板',
+  );
+  if (!state) return null;
+  const isDelete = state.type === 'delete';
+  const title =
+    state.type === 'rename'
+      ? '重命名模板'
+      : state.type === 'copy'
+        ? '复制模板'
+        : state.type === 'delete'
+          ? '删除模板'
+          : '新建模板';
+  return (
+    <Modal
+      title={title}
+      eyebrow={
+        state.type === 'rename'
+          ? 'RENAME'
+          : state.type === 'copy'
+            ? 'DUPLICATE'
+            : state.type === 'delete'
+              ? 'DELETE'
+              : 'NEW'
+      }
+      tone={isDelete ? 'danger' : 'default'}
+      width="424px"
+      onClose={onClose}
+      footer={
+        <>
+          <KButton size="sm" onClick={onClose}>
+            取消
+          </KButton>
+          <KButton
+            size="sm"
+            variant={isDelete ? 'danger' : 'primary'}
+            onClick={() => {
+              if (isDelete) {
+                onConfirm(state.template?.name ?? '');
+                return;
+              }
+              if (name.trim()) onConfirm(name.trim());
+            }}
+          >
+            {state.type === 'delete'
+              ? '删除'
+              : state.type === 'copy'
+                ? '复制'
+                : '保存'}
+          </KButton>
+        </>
+      }
+    >
+      {isDelete ? (
+        <Flex direction="column" gap="12px">
+          <Flex
+            align="center"
+            gap="8px"
+            bg="redWash"
+            borderWidth="1px"
+            borderColor="red"
+            p="10px 12px"
+          >
+            <Square size={12} color="var(--chakra-colors-red)" />
+            <Text fontSize="10.5px" color="red">
+              删除后不可撤销，仅删除当前模板覆盖的区域。
+            </Text>
+          </Flex>
+          <Text fontSize="10.5px" color="textSub" lineHeight="1.7">
+            继承自默认模板的识别项不受影响；默认模板需先把其它模板设为默认才能删除。
+          </Text>
+        </Flex>
+      ) : (
+        <Flex direction="column" gap="12px">
+          <Text fontSize="10.5px" color="textSub" lineHeight="1.7">
+            {state.type === 'copy'
+              ? `复制「${state.template?.name}」为一份独立模板，包含它覆盖的区域与解析规则。`
+              : '只改显示名，引用它的环节不用重新绑定。'}
+          </Text>
+          <TextField
+            label="模板名称"
+            value={name}
+            onChange={(event) => setName(event.currentTarget.value)}
+          />
+        </Flex>
+      )}
+    </Modal>
+  );
+}
+
+function TypePills({ active }: { active: RecognitionType }) {
+  return (
+    <>
+      {(['number', 'text', 'boolean'] as const).map((type) => (
+        <Flex
+          key={type}
+          px="9px"
+          py="3px"
+          bg={active === type ? 'goldWash' : 'transparent'}
+          borderWidth="1px"
+          borderColor={active === type ? 'goldDim' : 'lineSoft'}
+        >
+          <Text fontSize="9px" color={active === type ? 'gold' : 'textFaint'}>
+            {typeLabel[type]}
+          </Text>
+        </Flex>
+      ))}
+    </>
+  );
+}
+
+type ParseSpec = {
+  desc: string;
+  example: string;
+  fields: [string, string][];
+  result: { value: string; note: string; tone: 'jade' | 'amber' };
+};
+
+const numericParseSpecs: Record<string, ParseSpec> = {
+  分段取值: {
+    desc: '按分隔符切段后取其中一段，段序从 1 开始。',
+    example: 'HP: 21139406/21139406',
+    fields: [
+      ['分隔符', '/'],
+      ['段序', '2'],
+      ['去前缀', 'HP:'],
+    ],
+    result: { value: '21139406', note: '第 2 段 · ✓ 解析成功', tone: 'jade' },
+  },
+  正则提取: {
+    desc: '用正则捕获组精确抠出目标。',
+    example: 'HP: 21139406/21139406',
+    fields: [
+      ['正则', '([\\d,]+)'],
+      ['捕获组', '1'],
+      ['去千分位', '开'],
+    ],
+    result: { value: '21139406', note: '✓ 匹配 1 处', tone: 'jade' },
+  },
+  第几个数字: {
+    desc: '从左到右数第 N 个数字。',
+    example: 'HP 21139406 / 21139406',
+    fields: [
+      ['序位', '2'],
+      ['忽略小数', '开'],
+      ['忽略千分位', '开'],
+    ],
+    result: { value: '21139406', note: '✓ 第 2 个数字', tone: 'jade' },
+  },
+  整段文本: {
+    desc: '整段只保留数字再转数值。',
+    example: 'HP: 21139406/21139406',
+    fields: [
+      ['保留', '仅数字'],
+      ['小数位', '0'],
+      ['空值时', '沿用上次'],
+    ],
+    result: {
+      value: '2113940621139406',
+      note: '⚠ 两个数被拼在一起，慎用',
+      tone: 'amber',
+    },
+  },
+};
+
+const textParseSpecs: Record<string, ParseSpec> = {
+  整段文本: {
+    desc: '整段保留，仅做去空白与前后缀清理。',
+    example: '★元素王座★',
+    fields: [
+      ['去空白', '开'],
+      ['去前后缀', '★'],
+      ['输出长度', '24 字'],
+    ],
+    result: { value: '元素王座', note: '已去 ★ · ✓ 解析成功', tone: 'jade' },
+  },
+  正则提取: {
+    desc: '用正则抠出被包裹的内容。',
+    example: '★元素王座★',
+    fields: [
+      ['正则', '★(.+?)★'],
+      ['捕获组', '1'],
+      ['去空白', '开'],
+    ],
+    result: { value: '元素王座', note: '✓ 匹配 1 处', tone: 'jade' },
+  },
+  分段取值: {
+    desc: '按分隔符切段后取一段。',
+    example: '★元素王座★ / 盟重',
+    fields: [
+      ['分隔符', '★'],
+      ['段序', '2'],
+      ['去空白', '开'],
+    ],
+    result: { value: '元素王座', note: '✓ 取第 2 段', tone: 'jade' },
+  },
+  关键词匹配: {
+    desc: '命中关键词才取整段。',
+    example: '元素王座 · BICHON',
+    fields: [
+      ['关键词', '王座'],
+      ['命中时', '取整段'],
+      ['未命中', '置空'],
+    ],
+    result: {
+      value: '元素王座 · BICHON',
+      note: '✓ 含「王座」',
+      tone: 'jade',
+    },
+  },
+};
+
+const booleanParseSpecs: Record<string, ParseSpec> = {
+  包含: {
+    desc: '文本里出现该词即为真。',
+    example: '复活中',
+    fields: [['值', '复活中']],
+    result: { value: '真', note: '包含「复活中」 · ✓ 判为真', tone: 'jade' },
+  },
+  等于: {
+    desc: '整段文本相等才为真。',
+    example: '复活中',
+    fields: [['值', '复活中']],
+    result: { value: '真', note: '等于「复活中」 · ✓ 判为真', tone: 'jade' },
+  },
+  正则: {
+    desc: '命中正则即为真。',
+    example: '复活中 03s',
+    fields: [['值', '复活中\\s*\\d+s']],
+    result: { value: '真', note: '正则命中 · ✓ 判为真', tone: 'jade' },
+  },
+  非空: {
+    desc: '区域里有字即为真。',
+    example: '复活中',
+    fields: [['值', '—']],
+    result: { value: '真', note: '非空 · ✓ 判为真', tone: 'jade' },
+  },
+};
+
+const parseOptionNotes: Record<string, string> = {
+  分段取值: '按分隔符切段取一段',
+  正则提取: '用捕获组抠出目标',
+  第几个数字: '数第 N 个数字',
+  整段文本: '整段保留，去空白与前后缀',
+  关键词匹配: '含关键词才取整段',
+  包含: '文本里出现该词即为真',
+  等于: '整段文本相等才为真',
+  正则: '命中正则即为真',
+  非空: '区域里有字即为真',
+};
+
+function ParseDropdown({
+  label,
+  options,
+  value,
+  onChange,
+  trigger,
+}: {
+  label: string;
+  options: readonly string[];
+  value: string;
+  onChange: (value: string) => void;
+  trigger: ReactElement;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Popover.Root
+      open={open}
+      onOpenChange={(details) => setOpen(details.open)}
+      positioning={{
+        placement: 'bottom-start',
+        offset: { mainAxis: 7, crossAxis: 0 },
+      }}
+    >
+      <Popover.Trigger asChild>{trigger}</Popover.Trigger>
+      <Portal>
+        <Popover.Positioner>
+          <Popover.Content
+            width="240px"
+            p="4px 0"
+            bg="panelHi"
+            borderWidth="1px"
+            borderColor="goldDim"
+            borderRadius="0"
+            boxShadow="0 12px 32px rgba(0, 0, 0, 0.45)"
+            zIndex="1600"
+          >
+            <Box role="listbox" aria-label={label}>
+              {options.map((option) => {
+                const selected = option === value;
+                return (
+                  <chakra.button
+                    key={option}
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    display="flex"
+                    alignItems="center"
+                    gap="10px"
+                    width="full"
+                    height="34px"
+                    px="12px"
+                    bg={selected ? 'goldWash' : 'transparent'}
+                    cursor="pointer"
+                    textAlign="left"
+                    _hover={{ bg: selected ? 'goldWash' : 'ink' }}
+                    onClick={() => {
+                      onChange(option);
+                      setOpen(false);
+                    }}
+                  >
+                    <Box
+                      flex="1"
+                      minW="0"
+                      display="flex"
+                      flexDirection="column"
+                      gap="2px"
+                    >
+                      <Text
+                        fontSize="10.5px"
+                        lineHeight="15px"
+                        color={selected ? 'gold' : 'textMain'}
+                      >
+                        {option}
+                      </Text>
+                      <Text
+                        fontSize="8.5px"
+                        lineHeight="12px"
+                        color="textFaint"
+                      >
+                        {parseOptionNotes[option]}
+                      </Text>
+                    </Box>
+                    {selected ? (
+                      <Check size={11} color="var(--chakra-colors-gold)" />
+                    ) : null}
+                  </chakra.button>
+                );
+              })}
+            </Box>
+            <Flex
+              height="26px"
+              px="12px"
+              align="center"
+              borderTopWidth="1px"
+              borderColor="lineSoft"
+            >
+              <Text fontSize="8.5px" color="textFaint">
+                切换后卡内参数随之变化
+              </Text>
+            </Flex>
+          </Popover.Content>
+        </Popover.Positioner>
+      </Portal>
+    </Popover.Root>
+  );
+}
+
+function ParseParamRow({
+  label,
+  value,
+  disabled = false,
+}: {
+  label: string;
+  value: string;
+  disabled?: boolean;
+}) {
+  return (
+    <Flex align="center" gap="10px" height="23px">
+      <Text width="64px" flexShrink={0} fontSize="9.5px" color="textFaint">
+        {label}
+      </Text>
+      <chakra.input
+        aria-label={label}
+        defaultValue={value}
+        disabled={disabled}
+        flex="1"
+        minW="0"
+        height="23px"
+        bg="panel"
+        borderWidth="1px"
+        borderColor="line"
+        borderRadius="0"
+        px="9px"
+        fontFamily="mono"
+        fontSize="10px"
+        color="textMain"
+        _disabled={{ color: 'textFaint' }}
+        _focusVisible={{ outline: '1px solid', outlineColor: 'goldDim' }}
+      />
+    </Flex>
+  );
+}
+
+function ParseTestRow({ value }: { value: string }) {
+  return (
+    <Flex align="center" gap="10px" height="23px">
+      <Text width="64px" flexShrink={0} fontSize="9.5px" color="textFaint">
+        测试值
+      </Text>
+      <Flex
+        flex="1"
+        minW="0"
+        height="23px"
+        bg="panel"
+        borderWidth="1px"
+        borderColor="goldDim"
+        px="9px"
+        align="center"
+        gap="8px"
+      >
+        <chakra.input
+          aria-label="测试值"
+          defaultValue={value}
+          flex="1"
+          minW="0"
+          height="full"
+          bg="transparent"
+          border="none"
+          p="0"
+          fontFamily="mono"
+          fontSize="10px"
+          color="textMain"
+          _focusVisible={{ outline: 'none' }}
+        />
+        <Text fontSize="8.5px" color="gold" flexShrink={0}>
+          取当前识别
+        </Text>
+      </Flex>
+    </Flex>
+  );
+}
+
+function ParseResultRow({ result }: { result: ParseSpec['result'] }) {
+  return (
+    <Flex
+      align="center"
+      gap="8px"
+      minH="29px"
+      bg="panel"
+      borderWidth="1px"
+      borderColor="lineSoft"
+      p="7px 10px"
+    >
+      <Text fontSize="8.5px" lineHeight="12px" color="textFaint">
+        得到
+      </Text>
+      <MonoText fontSize="11px" lineHeight="15px" color={result.tone}>
+        {result.value}
+      </MonoText>
+      <Box flex="1" />
+      <Text
+        fontSize="8.5px"
+        lineHeight="12px"
+        color={result.tone}
+        textAlign="right"
+      >
+        {result.note}
+      </Text>
+    </Flex>
+  );
+}
+
+function TemplateMatchCard() {
+  const [colorCheck, setColorCheck] = useState(true);
+  return (
+    <Box bg="ink" borderWidth="1px" borderColor="line" flexShrink={0}>
+      <Flex
+        align="center"
+        gap="10px"
+        height="40px"
+        px="14px"
+        borderBottomWidth="1px"
+        borderColor="lineSoft"
+      >
+        <Text fontSize="12.5px" color="textMain">
+          模板匹配
+        </Text>
+        <Tag tone="gold">布尔</Tag>
+        <Box flex="1" />
+        <Text fontSize="9px" color="textFaint">
+          相似度 ≥ 0.85 判为命中
+        </Text>
+      </Flex>
+      <Flex direction="column" gap="9px" p="12px">
+        <Flex
+          align="center"
+          gap="12px"
+          minH="60px"
+          px="10px"
+          py="8px"
+          borderWidth="1px"
+          borderColor="goldDim"
+        >
+          <Flex
+            boxSize="44px"
+            bg="panelHi"
+            borderWidth="1px"
+            borderColor="line"
+            align="center"
+            justify="center"
+          >
+            <Scan size={20} color="var(--chakra-colors-gold)" />
+          </Flex>
+          <Box
+            flex="1"
+            minW="0"
+            display="flex"
+            flexDirection="column"
+            gap="3px"
+          >
+            <MonoText fontSize="10px" lineHeight="13px" color="textMain">
+              auto_on.png
+            </MonoText>
+            <Text fontSize="8.5px" lineHeight="12px" color="textFaint">
+              44 × 44 · 已上传 · 拖入可替换
+            </Text>
+          </Box>
+          <KButton size="xs">替换模板</KButton>
+        </Flex>
+        <Flex align="center" gap="10px" height="23px">
+          <Text width="64px" flexShrink={0} fontSize="9.5px" color="textFaint">
+            相似度阈值
+          </Text>
+          <chakra.input
+            aria-label="相似度阈值"
+            defaultValue="0.85"
+            width="120px"
+            height="23px"
+            bg="panel"
+            borderWidth="1px"
+            borderColor="line"
+            borderRadius="0"
+            px="9px"
+            fontFamily="mono"
+            fontSize="10px"
+            color="textMain"
+            _focusVisible={{ outline: '1px solid', outlineColor: 'goldDim' }}
+          />
+          <Text fontSize="8.5px" lineHeight="12px" color="textFaint">
+            低于阈值视为未命中
+          </Text>
+        </Flex>
+        <Flex align="center" gap="8px" height="22px">
+          <Text fontSize="9.5px" color="textFaint">
+            颜色取值（可选）
+          </Text>
+          <Tag tone="gold" px="6px" py="1px" fontSize="8px">
+            已启用
+          </Tag>
+          <Box flex="1" />
+          <Text fontSize="8.5px" lineHeight="12px" color="textFaint">
+            模板相似度不足时，在整个 ROI 内做颜色确认
+          </Text>
+          <Switch
+            checked={colorCheck}
+            onChange={setColorCheck}
+            label="颜色确认"
+          />
+        </Flex>
+        <Flex gap="9px">
+          <Flex
+            flex="1"
+            minW="0"
+            direction="column"
+            gap="3px"
+            bg="panel"
+            borderWidth="1px"
+            borderColor="line"
+            p="6px 9px"
+          >
+            <Text fontSize="8.5px" lineHeight="12px" color="textFaint">
+              扫描范围
+            </Text>
+            <Text fontSize="9.5px" lineHeight="14px" color="textMain">
+              整个 ROI · 命中像素 ≥ 3%
+            </Text>
+          </Flex>
+          <Flex
+            flex="1"
+            minW="0"
+            gap="8px"
+            bg="panel"
+            borderWidth="1px"
+            borderColor="line"
+            p="6px 9px"
+          >
+            <Box
+              boxSize="16px"
+              bg="jade"
+              borderWidth="1px"
+              borderColor="lineSoft"
+              flexShrink={0}
+              mt="6px"
+            />
+            <Box minW="0" display="flex" flexDirection="column" gap="3px">
+              <Text fontSize="8.5px" lineHeight="12px" color="textFaint">
+                目标色 · 容差 ±12
+              </Text>
+              <MonoText fontSize="9.5px" lineHeight="14px" color="textMain">
+                #78B492 · 开启态
+              </MonoText>
+            </Box>
+          </Flex>
+        </Flex>
+        <ParseResultRow
+          result={{
+            value: '真',
+            note: '模板 0.62 未达阈值 → 颜色命中 12% 像素 ✓',
+            tone: 'jade',
+          }}
+        />
+      </Flex>
+    </Box>
+  );
+}
+
+function ParseCard({ item }: { item: RecognitionItemRow }) {
+  const options: readonly string[] = parseOptionsByType[item.type];
+  const templateMatch = item.type === 'boolean' && item.method === '模板匹配';
+  const initialCondition = (item.parse.split('·')[1] ?? '').trim();
+  const [condition, setCondition] = useState(
+    options.includes(initialCondition) ? initialCondition : '包含',
+  );
+  const [parse, setParse] = useState(() => {
+    if (templateMatch) return '模板匹配';
+    if (item.type === 'boolean') return '判为真';
+    return options.includes(item.parse) ? item.parse : options[0];
+  });
+
+  if (templateMatch) return <TemplateMatchCard />;
+
+  const spec =
+    item.type === 'number'
+      ? numericParseSpecs[parse]
+      : item.type === 'text'
+        ? textParseSpecs[parse]
+        : booleanParseSpecs[condition];
+
+  return (
+    <Box bg="ink" borderWidth="1px" borderColor="line" flexShrink={0}>
+      <Flex
+        align="center"
+        gap="10px"
+        height="40px"
+        px="14px"
+        borderBottomWidth="1px"
+        borderColor="lineSoft"
+      >
+        {item.type === 'boolean' ? (
+          <Text fontSize="12.5px" color="textMain">
+            判为真
+          </Text>
+        ) : (
+          <ParseDropdown
+            label="解析方式"
+            options={options}
+            value={parse}
+            onChange={setParse}
+            trigger={
+              <chakra.button
+                type="button"
+                aria-label={`解析方式：${parse}`}
+                display="flex"
+                alignItems="center"
+                gap="10px"
+                bg="transparent"
+                border="none"
+                p="0"
+                color="textMain"
+                fontSize="12.5px"
+                cursor="pointer"
+                _focusVisible={{ outline: '1px solid', outlineColor: 'gold' }}
+              >
+                {parse}
+                <ChevronDown size={11} color="var(--chakra-colors-gold)" />
+              </chakra.button>
+            }
+          />
+        )}
+        <Tag tone="gold">{typeLabel[item.type]}</Tag>
+        <Box flex="1" />
+        <MonoText fontSize="9px" color="textFaint">
+          {spec.example}
+        </MonoText>
+      </Flex>
+      <Flex key={parse + condition} direction="column" gap="12px" p="12px">
+        <Text fontSize="9.5px" color="textFaint" lineHeight="1.5">
+          {spec.desc}
+        </Text>
+        {item.type === 'boolean' ? (
+          <>
+            <Flex align="center" gap="10px" height="23px">
+              <Text
+                width="64px"
+                flexShrink={0}
+                fontSize="9.5px"
+                color="textFaint"
+              >
+                条件
+              </Text>
+              <Flex flex="1" minW="0">
+                <ParseDropdown
+                  label="解析条件"
+                  options={options}
+                  value={condition}
+                  onChange={setCondition}
+                  trigger={
+                    <chakra.button
+                      type="button"
+                      aria-label={`条件：${condition}`}
+                      display="flex"
+                      alignItems="center"
+                      justifyContent="space-between"
+                      width="full"
+                      height="23px"
+                      px="9px"
+                      bg="panel"
+                      borderWidth="1px"
+                      borderColor="line"
+                      cursor="pointer"
+                    >
+                      <MonoText fontSize="10px" color="textMain">
+                        {condition}
+                      </MonoText>
+                      <ChevronDown
+                        size={10}
+                        color="var(--chakra-colors-gold)"
+                      />
+                    </chakra.button>
+                  }
+                />
+              </Flex>
+            </Flex>
+            <ParseParamRow
+              label="值"
+              value={spec.fields[0][1]}
+              disabled={condition === '非空'}
+            />
+          </>
+        ) : (
+          spec.fields.map(([label, value]) => (
+            <ParseParamRow key={label} label={label} value={value} />
+          ))
+        )}
+        <ParseTestRow value={spec.example} />
+        <ParseResultRow result={spec.result} />
+      </Flex>
+    </Box>
+  );
+}
+
+function DetailPanel({
+  item,
+  onRequestRoi,
+  onToast,
+}: {
+  item: RecognitionItemRow;
+  onRequestRoi: () => void;
+  onToast: (message: string) => void;
+}) {
+  return (
+    <Flex
+      direction="column"
+      width="724px"
+      height="503px"
+      bg="panel"
+      borderWidth="1px"
+      borderColor="line"
+      flexShrink={0}
+      overflow="hidden"
+    >
+      <Flex
+        align="center"
+        gap="10px"
+        height="46px"
+        px="16px"
+        borderBottomWidth="1px"
+        borderColor="lineSoft"
+        flexShrink={0}
+      >
+        <Text as="h2" fontSize="13px" color="textMain">
+          {item.label}
+        </Text>
+        <Tag>{item.required ? '必录数据项' : '可选数据项'}</Tag>
+        <Box flex="1" />
+        <Text fontSize="9px" color="textFaint">
+          来源 · {item.source}
+        </Text>
+      </Flex>
+
+      <Flex
+        direction="column"
+        gap="14px"
+        p="14px"
+        flex="1"
+        minH="0"
+        overflowY="auto"
+        css={{
+          scrollbarWidth: 'none',
+          '&::-webkit-scrollbar': { display: 'none' },
+        }}
+      >
+        <Flex align="center" gap="8px" height="24px" flexShrink={0}>
+          <Text
+            width="56px"
+            fontSize="8.5px"
+            color="textFaint"
+            letterSpacing="0.8px"
+          >
+            数据类型
+          </Text>
+          <TypePills active={item.type} />
+          <Box flex="1" />
+          <Text fontSize="8.5px" color="textFaint">
+            由数据项定义，不可修改
+          </Text>
+        </Flex>
+        <Flex align="center" gap="8px" height="24px" flexShrink={0}>
+          <Text
+            width="56px"
+            fontSize="8.5px"
+            color="textFaint"
+            letterSpacing="0.8px"
+          >
+            识别方式
+          </Text>
+          {item.type === 'boolean' ? (
+            <>
+              <Tag tone={item.method === 'OCR' ? 'gold' : 'neutral'}>OCR</Tag>
+              <Tag tone={item.method === '模板匹配' ? 'gold' : 'neutral'}>
+                模板匹配
+              </Tag>
+            </>
+          ) : (
+            <Tag tone="gold">OCR</Tag>
+          )}
+        </Flex>
+        <Flex
+          align="center"
+          gap="10px"
+          minH="34px"
+          flexShrink={0}
+          bg="ink"
+          borderWidth="1px"
+          borderColor="line"
+          px="10px"
+        >
+          <Text width="56px" fontSize="8.5px" color="textFaint">
+            区域 · ROI
+          </Text>
+          <Crosshair size={11} color="var(--chakra-colors-gold)" />
+          <MonoText fontSize="10.5px" color="textMain">
+            {item.roi}
+          </MonoText>
+          <Box flex="1" />
+          <Text fontSize="8.5px" color="textFaint">
+            仅可叠层圈选 · 存为左上基点
+          </Text>
+          <KButton size="xs" onClick={onRequestRoi}>
+            <Scan size={9} />
+            在实例窗口圈选
+          </KButton>
+        </Flex>
+        <ParseCard item={item} />
+      </Flex>
+
+      <Flex
+        align="center"
+        gap="8px"
+        height="52px"
+        px="16px"
+        borderTopWidth="1px"
+        borderColor="lineSoft"
+        flexShrink={0}
+      >
+        <KButton
+          size="sm"
+          onClick={() => onToast(`${item.label} · 识别测试通过（示例）`)}
+        >
+          测试识别
+        </KButton>
+        <Box flex="1" />
+        <KButton
+          size="sm"
+          variant="primary"
+          onClick={() => onToast('识别规则已保存（示例）')}
+        >
+          保存规则
+        </KButton>
+      </Flex>
+    </Flex>
+  );
+}
+
+export function TemplatesSection() {
+  const { pushToast } = useToast();
+  const { data: templateData } = useQuery(templateRowsQuery);
+  const { data: recognitionItems } = useQuery(recognitionItemsQuery);
+  const [templates, setTemplates] = useState(templateData);
+  const [selectedTemplate, setSelectedTemplate] = useState('gom');
+  const [selectedItemId, setSelectedItemId] = useState('maxHp');
+  const [menu, setMenu] = useState<TemplateMenuState>(null);
+  const [dialog, setDialog] = useState<TemplateDialogState>(null);
+  const [roiOverrides, setRoiOverrides] = useState<Record<string, string>>({});
+  const baseItem =
+    recognitionItems.find((item) => item.id === selectedItemId) ??
+    recognitionItems[0];
+  const selectedItem = roiOverrides[baseItem.id]
+    ? { ...baseItem, roi: roiOverrides[baseItem.id] }
+    : baseItem;
+
+  useEffect(() => {
+    if (!isTauriWindow()) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void (async () => {
+      try {
+        const { listen } = await import('@tauri-apps/api/event');
+        const off = await listen<RoiSelectionResult>(
+          ROI_RESULT_EVENT,
+          (event) => {
+            const { itemId, rect } = event.payload;
+            if (rect) {
+              setRoiOverrides((current) => ({
+                ...current,
+                [itemId]: `X ${rect.x} · Y ${rect.y} · W ${rect.width} · H ${rect.height}`,
+              }));
+              pushToast('识别区域已更新');
+            }
+            void (async () => {
+              try {
+                const { getCurrentWindow } = await import(
+                  '@tauri-apps/api/window'
+                );
+                const main = getCurrentWindow();
+                await main.show();
+                await main.setFocus();
+              } catch {
+                // 预览环境中没有原生窗口。
+              }
+            })();
+          },
+        );
+        if (disposed) off();
+        else unlisten = off;
+      } catch {
+        // 预览环境中没有 Tauri 事件通道。
+      }
+    })();
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [pushToast]);
+
+  const requestRoi = async (item: RecognitionItemRow) => {
+    const template =
+      templates.find((row) => row.id === selectedTemplate)?.name ?? '';
+    const opened = await openRoiOverlay({
+      itemId: item.id,
+      label: item.label,
+      template,
+      method: item.type === 'boolean' ? item.method : 'OCR',
+      roi: item.roi,
+    });
+    if (!opened) {
+      pushToast('请在游戏实例窗口中拖动圈选（F2 完成 · Esc 取消）');
+    }
+  };
+
+  const handleMenuAction = (type: 'rename' | 'copy' | 'delete' | 'default') => {
+    const template = menu?.template;
+    setMenu(null);
+    if (!template) return;
+    if (type === 'default') {
+      setTemplates((rows) =>
+        rows.map((row) => ({ ...row, isDefault: row.id === template.id })),
+      );
+      pushToast(
+        template.isDefault
+          ? `已取消默认模板「${template.name}」`
+          : `已设为默认模板「${template.name}」`,
+      );
+      return;
+    }
+    setDialog({ type, template });
+  };
+
+  return (
+    <Flex direction="column" gap="14px" height="646px" flexShrink={0}>
+      <Flex align="center" gap="10px" height="60px" flexShrink={0}>
+        <Text width="24px" fontSize="10px" color="textFaint">
+          模板
+        </Text>
+        <Flex
+          gap="10px"
+          align="center"
+          width="660px"
+          flexShrink={0}
+          overflow="hidden"
+        >
+          {templates.slice(0, 5).map((template) => (
+            <TemplateButton
+              key={template.id}
+              type="button"
+              width="160px"
+              height="46px"
+              flexShrink={0}
+              textAlign="left"
+              px="12px"
+              py="7px"
+              bg={selectedTemplate === template.id ? 'goldWash' : 'panel'}
+              borderWidth="1px"
+              borderColor={
+                selectedTemplate === template.id ? 'goldDim' : 'line'
+              }
+              cursor="pointer"
+              onClick={() => setSelectedTemplate(template.id)}
+              onContextMenu={(event) => {
+                event.preventDefault();
+                setMenu({ template, x: event.clientX, y: event.clientY });
+              }}
+            >
+              <Flex align="center" gap="6px">
+                <Text
+                  fontSize="11px"
+                  color={selectedTemplate === template.id ? 'gold' : 'textMain'}
+                  truncate
+                >
+                  {template.name}
+                </Text>
+                {template.isDefault ? (
+                  <Flex
+                    px="5px"
+                    height="13px"
+                    align="center"
+                    bg="ink"
+                    borderWidth="1px"
+                    borderColor="line"
+                  >
+                    <Text fontSize="7.5px" color="textSub">
+                      默认
+                    </Text>
+                  </Flex>
+                ) : null}
+              </Flex>
+              <Text fontSize="8.5px" color="textFaint" mt="3px">
+                {template.ready}
+              </Text>
+            </TemplateButton>
+          ))}
+        </Flex>
+        <Flex gap="0" align="center">
+          <Flex boxSize="22px" align="center" justify="center" cursor="pointer">
+            <ChevronLeft size={11} color="var(--chakra-colors-text-sub)" />
+          </Flex>
+          <Flex boxSize="22px" align="center" justify="center" cursor="pointer">
+            <ChevronRight size={11} color="var(--chakra-colors-text-sub)" />
+          </Flex>
+        </Flex>
+        <chakra.button
+          type="button"
+          display="flex"
+          alignItems="center"
+          justifyContent="center"
+          boxSize="46px"
+          borderWidth="1px"
+          borderColor="line"
+          cursor="pointer"
+          onClick={() => setDialog({ type: 'create' })}
+        >
+          <Plus size={12} color="var(--chakra-colors-gold)" />
+        </chakra.button>
+        <Flex
+          align="center"
+          gap="6px"
+          height="26px"
+          px="10px"
+          bg="panel"
+          flex="1"
+          minW="0"
+          overflow="hidden"
+        >
+          <Dot tone="gold" size="4px" />
+          <Text fontSize="9px" color="textSub" truncate>
+            右键可设默认 / 删除 · 可滑动
+          </Text>
+        </Flex>
+      </Flex>
+
+      <Flex
+        align="center"
+        gap="10px"
+        height="35px"
+        px="14px"
+        bg="amberWash"
+        borderWidth="1px"
+        borderColor="#5A4222"
+        flexShrink={0}
+      >
+        <Text fontSize="10.5px" color="amber">
+          !
+        </Text>
+        <Text fontSize="10.5px" color="amber">
+          必录 4 项 · 已就绪 3 项 · 本模板缺「自动捡物」，其余继承默认模板
+        </Text>
+      </Flex>
+
+      <Flex gap="12px" height="503px" flexShrink={0}>
+        <Flex
+          width="320px"
+          height="503px"
+          direction="column"
+          bg="panel"
+          borderWidth="1px"
+          borderColor="line"
+          flexShrink={0}
+          overflow="hidden"
+        >
+          <Flex
+            align="center"
+            gap="8px"
+            height="40px"
+            px="14px"
+            borderBottomWidth="1px"
+            borderColor="lineSoft"
+          >
+            <Text fontSize="11.5px" color="textMain">
+              识别项
+            </Text>
+            <Box flex="1" />
+            <MonoText fontSize="9px" color="textFaint">
+              16 项
+            </MonoText>
+          </Flex>
+          <Box flex="1" overflowY="auto">
+            <Flex align="center" height="22px" px="14px">
+              <Text fontSize="8.5px" color="textFaint">
+                必录 · 4
+              </Text>
+            </Flex>
+            {recognitionItems
+              .filter((item) => item.required)
+              .map((item) => (
+                <ItemButton
+                  key={item.id}
+                  type="button"
+                  display="flex"
+                  alignItems="center"
+                  width="full"
+                  height="24px"
+                  px="14px"
+                  bg={selectedItemId === item.id ? 'goldWash' : 'panel'}
+                  border="none"
+                  cursor="pointer"
+                  onClick={() => setSelectedItemId(item.id)}
+                >
+                  <MonoText
+                    width="24px"
+                    fontSize="8.5px"
+                    color={selectedItemId === item.id ? 'gold' : 'textFaint'}
+                  >
+                    {String(recognitionItems.indexOf(item) + 1).padStart(
+                      2,
+                      '0',
+                    )}
+                  </MonoText>
+                  <Text
+                    flex="1"
+                    textAlign="left"
+                    fontSize="11px"
+                    color={selectedItemId === item.id ? 'textMain' : 'textSub'}
+                    truncate
+                  >
+                    {item.label}
+                  </Text>
+                  <Text
+                    width="32px"
+                    textAlign="right"
+                    fontSize="8.5px"
+                    color="textFaint"
+                  >
+                    {typeLabel[item.type]}
+                  </Text>
+                  <Box ml="8px">
+                    <Dot tone={item.status === '已就绪' ? 'jade' : 'amber'} />
+                  </Box>
+                </ItemButton>
+              ))}
+            <Flex align="center" height="22px" px="14px">
+              <Text fontSize="8.5px" color="textFaint">
+                可选 · 12
+              </Text>
+            </Flex>
+            {recognitionItems
+              .filter((item) => !item.required)
+              .map((item) => (
+                <ItemButton
+                  key={item.id}
+                  type="button"
+                  display="flex"
+                  alignItems="center"
+                  width="full"
+                  height="24px"
+                  px="14px"
+                  bg={selectedItemId === item.id ? 'goldWash' : 'panel'}
+                  border="none"
+                  cursor="pointer"
+                  onClick={() => setSelectedItemId(item.id)}
+                >
+                  <MonoText
+                    width="24px"
+                    fontSize="8.5px"
+                    color={selectedItemId === item.id ? 'gold' : 'textFaint'}
+                  >
+                    {String(recognitionItems.indexOf(item) + 1).padStart(
+                      2,
+                      '0',
+                    )}
+                  </MonoText>
+                  <Text
+                    flex="1"
+                    textAlign="left"
+                    fontSize="11px"
+                    color={selectedItemId === item.id ? 'textMain' : 'textSub'}
+                    truncate
+                  >
+                    {item.label}
+                  </Text>
+                  <Text
+                    width="32px"
+                    textAlign="right"
+                    fontSize="8.5px"
+                    color="textFaint"
+                  >
+                    {typeLabel[item.type]}
+                  </Text>
+                  <Box ml="8px">
+                    <Dot tone={item.status === '已就绪' ? 'jade' : 'faint'} />
+                  </Box>
+                </ItemButton>
+              ))}
+          </Box>
+        </Flex>
+
+        <DetailPanel
+          key={selectedItem.id}
+          item={selectedItem}
+          onRequestRoi={() => void requestRoi(selectedItem)}
+          onToast={pushToast}
+        />
+      </Flex>
+
+      <TemplateContextMenu
+        state={menu}
+        onClose={() => setMenu(null)}
+        onAction={handleMenuAction}
+      />
+      <TemplateDialog
+        key={`${dialog?.type ?? 'closed'}-${dialog?.template?.id ?? 'new'}`}
+        state={dialog}
+        onClose={() => setDialog(null)}
+        onConfirm={(name) => {
+          if (!dialog?.template) {
+            setDialog(null);
+            pushToast('模板已创建（示例）');
+            return;
+          }
+          if (dialog.type === 'rename') {
+            setTemplates((rows) =>
+              rows.map((row) =>
+                row.id === dialog.template?.id ? { ...row, name } : row,
+              ),
+            );
+            pushToast(`已重命名为「${name}」`);
+          } else if (dialog.type === 'copy') {
+            pushToast(`已复制模板「${name}」`);
+          } else if (dialog.type === 'delete') {
+            pushToast(`已删除模板「${name}」`);
+          }
+          setDialog(null);
+        }}
+      />
+    </Flex>
+  );
+}

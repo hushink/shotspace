@@ -48,7 +48,7 @@
 | --------------- | -------------------------------------------------------------------------------------------------------------- |
 | Cargo workspace | `apps/shotspace/host`（Tauri 2 主程序壳）、`apps/keygen/host`（授权签发）、`crates/license-core`（离线序列号） |
 | 前端            | React 19 + Rsbuild 2 + Chakra 3 + TanStack + React Flow；pnpm workspace                                        |
-| shotspace 前端  | ✅ 仍是 Rsbuild 模板占位；`theme.ts` 为空；无业务 UI                                                           |
+| shotspace 前端  | ✅ Chakra 墨金主题 + 23 个设计界面与弹窗（mock 数据）；待接 Tauri                                              |
 | keygen 前端     | ✅ overview / generate / keys / customers 四个功能区完整                                                       |
 | shotspace host  | ✅ 仅 `greet` 命令；`plan.rs` 为唯一业务模块；未依赖 `license-core`                                            |
 | keygen host     | ✅ SQLite + 8 个命令 + 签发/导入导出/验签                                                                      |
@@ -315,24 +315,24 @@ struct RuntimeStatus {            // 给 UI 的可序列化快照
 
 ## 6. 模块清单（现状 → 待建）
 
-| 模块                          | 现状                                                                            | 目标                                                            |
-| ----------------------------- | ------------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| `shotspace/frontend`          | ✅ 占位模板                                                                     | 23 个界面：工作台 / 方案 / 地图模板 / 授权 / 设置 / 弹窗 / 托盘 |
-| `shotspace/host` 命令层       | ✅ 仅 `greet`                                                                   | plan CRUD、窗口扫描、运行控制、授权、更新                       |
-| `plan.rs`                     | ✅ 域模型 + 29 测试（含模板三态）                                               | 补坐标语义、越界兜底、步骤条件                                  |
-| 运行态模型 `runtime.rs`       | ✅ 已建（状态机 / 检查点 / 实例 / 快照 / 租约 / 事件流 / AppRuntime；31 tests） | 扫描与识别 / 执行接入                                           |
-| 坐标层 `crates/legend-coords` | ✅ 已建（参考 `host_src/game-layout` 重写；35 tests）                           | 四套坐标双向转换 + `CaptureGeometry` + `UiRoi`                  |
-| 窗口扫描 / 匹配               | 🚧                                                                              | Win32 枚举 + 规则引擎 + 指纹                                    |
-| 截图                          | 🚧 `xcap` 依赖已声明                                                            | 每窗口 WGC 抓帧                                                 |
-| 识别                          | 🚧 `resources/ocr/ppocrv6_*.rten` 已就位                                        | `rusto-rs` OCR + 模板匹配 + 颜色兜底 + 并行 ROI                 |
-| 调度                          | 🚧                                                                              | 前台租约 + 队列 + 看门狗                                        |
-| 执行                          | 🚧 `playact` 依赖已声明                                                         | 行为树编译 / 执行 + 键鼠注入                                    |
-| 叠加层                        | 🚧 `winit` 依赖已声明                                                           | 透明置顶圈选 / 十字标                                           |
-| 存储                          | 🚧                                                                              | JSON profile + SQLite + 滚动日志                                |
-| 授权客户端                    | 🚧                                                                              | `license-core` Ed25519 验签                                     |
-| keygen                        | ✅ SQLite + 命令 + 前端                                                         | 签发 / 验签换 Ed25519                                           |
-| 更新                          | 🚧                                                                              | 自研增量 + 断点 + 轮末安装                                      |
-| 托盘                          | 🚧                                                                              | Tauri tray + 通知                                               |
+| 模块                          | 现状                                                                            | 目标                                            |
+| ----------------------------- | ------------------------------------------------------------------------------- | ----------------------------------------------- |
+| `shotspace/frontend`          | ✅ 23 个设计界面 + 弹窗/反馈/托盘/品牌（Chakra UI，mock 数据）                  | 接 Tauri 命令与真实数据                         |
+| `shotspace/host` 命令层       | ✅ 仅 `greet`                                                                   | plan CRUD、窗口扫描、运行控制、授权、更新       |
+| `plan.rs`                     | ✅ 域模型 + 29 测试（含模板三态）                                               | 补坐标语义、越界兜底、步骤条件                  |
+| 运行态模型 `runtime.rs`       | ✅ 已建（状态机 / 检查点 / 实例 / 快照 / 租约 / 事件流 / AppRuntime；31 tests） | 扫描与识别 / 执行接入                           |
+| 坐标层 `crates/legend-coords` | ✅ 已建（参考 `host_src/game-layout` 重写；35 tests）                           | 四套坐标双向转换 + `CaptureGeometry` + `UiRoi`  |
+| 窗口扫描 / 匹配               | 🚧                                                                              | Win32 枚举 + 规则引擎 + 指纹                    |
+| 截图                          | 🚧 `xcap` 依赖已声明                                                            | 每窗口 WGC 抓帧                                 |
+| 识别                          | 🚧 `resources/ocr/ppocrv6_*.rten` 已就位                                        | `rusto-rs` OCR + 模板匹配 + 颜色兜底 + 并行 ROI |
+| 调度                          | 🚧                                                                              | 前台租约 + 队列 + 看门狗                        |
+| 执行                          | 🚧 `playact` 依赖已声明                                                         | 行为树编译 / 执行 + 键鼠注入                    |
+| 叠加层                        | 🚧 `winit` 依赖已声明                                                           | 透明置顶圈选 / 十字标                           |
+| 存储                          | 🚧                                                                              | JSON profile + SQLite + 滚动日志                |
+| 授权客户端                    | 🚧                                                                              | `license-core` Ed25519 验签                     |
+| keygen                        | ✅ SQLite + 命令 + 前端                                                         | 签发 / 验签换 Ed25519                           |
+| 更新                          | 🚧                                                                              | 自研增量 + 断点 + 轮末安装                      |
+| 托盘                          | 🚧                                                                              | Tauri tray + 通知                               |
 
 ---
 
