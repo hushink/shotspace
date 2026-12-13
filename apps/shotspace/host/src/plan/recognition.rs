@@ -99,6 +99,28 @@ pub enum DataType {
 }
 
 impl RecognitionItemId {
+    /// 稳定键名（camelCase，与序列化名一致）；用于识别结果 Map 的键。
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::CurrentMap => "currentMap",
+            Self::CharacterPosition => "characterPosition",
+            Self::AutoGrind => "autoGrind",
+            Self::AutoLoot => "autoLoot",
+            Self::Hp => "hp",
+            Self::MaxHp => "maxHp",
+            Self::Mp => "mp",
+            Self::MaxMp => "maxMp",
+            Self::Level => "level",
+            Self::Lifesteal => "lifesteal",
+            Self::MonsterDamage => "monsterDamage",
+            Self::DropRate => "dropRate",
+            Self::SpiritMultiplier => "spiritMultiplier",
+            Self::ReviveAvailable => "reviveAvailable",
+            Self::IsDead => "isDead",
+            Self::NetworkSpeed => "networkSpeed",
+        }
+    }
+
     /// 中文显示名。
     pub fn display_name(self) -> &'static str {
         match self {
@@ -517,5 +539,13 @@ mod tests {
         assert_eq!(json["stripWrapper"], "★");
         assert_eq!(json["maxChars"], 24);
         assert!(json.get("strip_wrapper").is_none());
+    }
+
+    #[test]
+    fn recognition_item_keys_match_the_serialized_names() {
+        for item in RECOGNITION_ITEMS {
+            let serialized = serde_json::to_value(item).unwrap();
+            assert_eq!(item.key(), serialized.as_str().unwrap());
+        }
     }
 }

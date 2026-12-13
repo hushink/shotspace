@@ -3,6 +3,7 @@ pub mod commands;
 pub mod db;
 pub mod entity;
 pub mod ocr;
+pub mod ocr_pipeline;
 pub mod plan;
 pub mod recognition;
 pub mod runtime;
@@ -89,6 +90,7 @@ pub fn run() {
             commands::plan::template::save_template,
             commands::plan::template::delete_template,
             commands::plan::template::ocr_region,
+            commands::plan::template::recognize_template_rois,
             commands::plan::template::evaluate_recognition,
             commands::plan::route::save_route,
             commands::plan::route::delete_route,

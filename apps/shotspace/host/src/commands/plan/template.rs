@@ -1,12 +1,14 @@
 //! 地图模板命令。
 
+use std::collections::HashSet;
+
 use legend_coords::BaseRect;
 use tauri::State;
 
-use crate::capture;
 use crate::db::Database;
 use crate::ocr::OcrPool;
-use crate::plan::{MapTemplate, RecognitionConfig, Rect};
+use crate::ocr_pipeline::{self, OcrTexts, RoiSpec};
+use crate::plan::{MapTemplate, Plan, RecognitionConfig, RecognitionItemId, Rect, TemplateId};
 use crate::recognition::{ConfiguredItemProcessor, RecognitionOutcome};
 use crate::window_scan;
 
@@ -51,16 +53,77 @@ pub async fn ocr_region(
         .ok_or_else(|| "未找到匹配窗口，请先启动游戏并检查匹配规则".to_string())?;
     let pool = (*ocr).clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let png = capture::capture_base_roi(
-            &window.handle,
+        let rois = [RoiSpec::new(
+            "roi",
             BaseRect::new(
                 roi.x as f32,
                 roi.y as f32,
                 roi.width as f32,
                 roi.height as f32,
             ),
-        )?;
-        pool.recognize_png(png)
+        )];
+        ocr_pipeline::capture_and_recognize(&window.handle, &rois, &pool)?
+            .remove("roi")
+            .ok_or_else(|| "ROI 识别结果缺失".to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+/// 从模板的有效配置生成待识别 ROI；跳过禁用与未配置项，并按标识去重。
+fn template_roi_specs(
+    plan: &Plan,
+    template_id: &str,
+    items: &[RecognitionItemId],
+) -> Result<Vec<RoiSpec>, String> {
+    let template_id = TemplateId::from(template_id);
+    if plan.template(&template_id).is_none() {
+        return Err("地图模板不存在".to_string());
+    }
+
+    let mut seen = HashSet::new();
+    let mut rois = Vec::new();
+    for item in items.iter().copied().filter(|item| seen.insert(*item)) {
+        let Some(effective) = plan.effective_config(&template_id, item) else {
+            continue;
+        };
+        let roi = effective.config.roi();
+        rois.push(RoiSpec::new(
+            item.key(),
+            BaseRect::new(
+                roi.x as f32,
+                roi.y as f32,
+                roi.width as f32,
+                roi.height as f32,
+            ),
+        ));
+    }
+    Ok(rois)
+}
+
+/// 一次截图识别多个识别项；返回 ROI 标识（camelCase）到 OCR 原始文本的 Map。
+#[tauri::command]
+pub async fn recognize_template_rois(
+    db: State<'_, Database>,
+    ocr: State<'_, OcrPool>,
+    id: String,
+    template_id: String,
+    items: Vec<RecognitionItemId>,
+) -> Result<OcrTexts, String> {
+    let plan = db
+        .load_plan(&id)
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "方案不存在".to_string())?;
+    let rois = template_roi_specs(&plan, &template_id, &items)?;
+    if rois.is_empty() {
+        return Ok(OcrTexts::new());
+    }
+    let window = window_scan::first_matched_window(&plan.window_binding)
+        .ok_or_else(|| "未找到匹配窗口，请先启动游戏并检查匹配规则".to_string())?;
+    let pool = (*ocr).clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        ocr_pipeline::capture_and_recognize(&window.handle, &rois, &pool)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -72,4 +135,128 @@ pub fn evaluate_recognition(
     text: String,
 ) -> Result<RecognitionOutcome, String> {
     ConfiguredItemProcessor.evaluate(&config, &text)
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::plan::{
+        FailureFallback, MapTemplate, NumberParseRule, NumberRecognition, RecognitionItemConfig,
+        TextParseRule, TextRecognition,
+    };
+
+    use super::*;
+
+    fn text_config(item: RecognitionItemId, x: u32) -> RecognitionItemConfig {
+        RecognitionItemConfig {
+            item,
+            config: RecognitionConfig::Text(TextRecognition {
+                roi: Rect {
+                    x,
+                    y: 12,
+                    width: 180,
+                    height: 24,
+                },
+                parse: TextParseRule::Whole {
+                    trim: true,
+                    strip_wrapper: None,
+                    max_chars: None,
+                },
+            }),
+            fallback: FailureFallback::default(),
+        }
+    }
+
+    fn number_config(item: RecognitionItemId, x: u32) -> RecognitionItemConfig {
+        RecognitionItemConfig {
+            item,
+            config: RecognitionConfig::Number(NumberRecognition {
+                roi: Rect {
+                    x,
+                    y: 812,
+                    width: 100,
+                    height: 28,
+                },
+                parse: NumberParseRule::Segment {
+                    delimiter: "/".into(),
+                    segment: 1,
+                    strip_prefix: None,
+                },
+            }),
+            fallback: FailureFallback::default(),
+        }
+    }
+
+    fn plan_with_templates() -> Plan {
+        let mut plan = Plan::new("plan-1", "测试方案");
+        plan.map_templates[0]
+            .recognition_items
+            .push(text_config(RecognitionItemId::CurrentMap, 18));
+        plan.map_templates[0]
+            .recognition_items
+            .push(number_config(RecognitionItemId::Hp, 18));
+        plan.map_templates.push(MapTemplate {
+            id: TemplateId::from("other"),
+            name: "其他模板".into(),
+            is_default: false,
+            recognition_items: Vec::new(),
+            disabled_items: vec![RecognitionItemId::Hp],
+        });
+        plan
+    }
+
+    #[test]
+    fn builds_roi_specs_from_the_effective_template_config() {
+        let plan = plan_with_templates();
+        let rois = template_roi_specs(
+            &plan,
+            "other",
+            &[
+                RecognitionItemId::CurrentMap,
+                RecognitionItemId::Hp,
+                RecognitionItemId::CurrentMap,
+            ],
+        )
+        .expect("模板存在");
+
+        assert_eq!(
+            rois,
+            vec![RoiSpec::new(
+                "currentMap",
+                BaseRect::new(18.0, 12.0, 180.0, 24.0)
+            )]
+        );
+    }
+
+    #[test]
+    fn includes_own_overrides_and_skips_unconfigured_items() {
+        let plan = plan_with_templates();
+        let rois = template_roi_specs(
+            &plan,
+            "default",
+            &[
+                RecognitionItemId::CurrentMap,
+                RecognitionItemId::Hp,
+                RecognitionItemId::Mp,
+            ],
+        )
+        .expect("模板存在");
+
+        assert_eq!(
+            rois,
+            vec![
+                RoiSpec::new("currentMap", BaseRect::new(18.0, 12.0, 180.0, 24.0)),
+                RoiSpec::new("hp", BaseRect::new(18.0, 812.0, 100.0, 28.0)),
+            ]
+        );
+    }
+
+    #[test]
+    fn rejects_an_unknown_template() {
+        let plan = plan_with_templates();
+
+        assert_eq!(
+            template_roi_specs(&plan, "missing", &[RecognitionItemId::Hp]),
+            Err("地图模板不存在".to_string())
+        );
+    }
 }

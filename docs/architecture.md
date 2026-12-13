@@ -53,13 +53,15 @@
 | shotspace host  | ✅ `plan/` 域模型、`runtime/` 运行态、`db.rs` 方案持久化、`tray.rs` 托盘；命令层含方案 CRUD；未依赖 `license-core`                                                                                              |
 | keygen host     | ✅ SeaORM 2 + sqlx-sqlite + 8 个业务命令 + 签发/导入导出/验签                                                                                                                                                   |
 | license-core    | ✅ HMAC-SHA256 + 机器码 + 套餐（待换 Ed25519）                                                                                                                                                                  |
-| 测试            | 185 个默认运行的 Rust（shotspace 132：plan 53 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 3 / recognition 7 / commands 3；legend-coords 33；license-core 10；keygen 10）；前端 21 keygen + 97 shotspace |
+| 测试            | 197 个默认运行的 Rust（shotspace 144：plan 54 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 3 / recognition 7 / commands 6 / ocr_pipeline 8；legend-coords 33；license-core 10；keygen 10）；前端 21 keygen + 97 shotspace |
 
 ### 3.2 已声明但未落地
 
 `xcap`、`image`、`rusto-rs` 已用于**方案页配置期链路**：坐标录制识别人物坐标锚点；地图模板页圈选后 OCR 填入测试值，再按解析规则求值。`capture` 负责截图与 ROI 裁剪，`ocr::OcrPool` 负责 OCR；人物坐标由模板「人物坐标」识别项的解析规则先得到 `X:Y` 文本，`PlayerCoordinateProcessor` 只做坐标转换。该链路不参与运行时识别调度。仅声明未引用的能力：`rustautogui` / `enigo` / `playact`（输入与行为树）、`winit`（叠加层）。Tauri 插件中 `clipboard-manager` / `dialog` / `fs` / `store` / `log` 已初始化并写入 capability；`updater` / `autostart` 待接入。
 
 OCR 模型资源已就位并已接入配置期识别：`apps/shotspace/host/resources/ocr/ppocrv6_*.rten`。
+
+识别管线 `ocr_pipeline` 固定为：一次整窗截图 → 整图灰度化 + 对比度拉伸 → 按 ROI 基准矩形切分并放大 2× → 各 ROI 小图并行 OCR（引擎由 `OcrPool` 分配）→ 等全部完成后返回 `Map<ROI 标识, OCR 原始文本>`。`recognize_template_rois` 按所选模板的有效配置生成 ROI 列表；任一 ROI 失败时整批返回带标识的错误。管线只产出原始文本，解析与类型转换仍由 `recognition` / `plan` 完成。
 
 ### 3.3 系统上下文
 
@@ -154,8 +156,8 @@ OCR 模型资源已就位并已接入配置期识别：`apps/shotspace/host/reso
   - **Screen（桌面像素）**：`ViewContext.origin` 为客户区左上角屏幕坐标，可为负（多屏）。
   - **换算对**：Map ↔ Internal（人物坐标 + 瓦片）、Internal ↔ Client（客户区宽高）、Client ↔ Screen（origin）、Map ↔ Client、Map ↔ Screen、Screen ↔ Map；Internal ↔ Screen 也要显式提供（组合 client）。
   - **录制**：模板 ROI 以叠层视口比例 → 1024×768 `Internal` 矩形保存；步骤点击以叠层视口比例 → `Internal` → OCR 人物坐标锚点 → `internal_to_map`，落库为 `MapPoint`。**执行**：`map_to_screen`，目标不在可视区 → 小地图 / 分段。
-  - **配置期识别管线** 🧭：`capture`（窗口 → ROI PNG）→ `ocr::OcrPool`（PNG → 原始文本字符串）→ `parse`（原始文本 + 解析规则 → 解析字符串）→ `convert`（解析字符串 + 数据类型 → 数值 / 文本 / 布尔）。截图、OCR、解析、类型转换互不耦合；该链路不进入 `runtime/`。
-  - **截图层**：`capture::capture_window` / `capture_base_roi` / `capture_ui_roi` 使用 `xcap` 抓窗口并裁剪 ROI；不包含 OCR 或解析。
+  - **批量识别管线** 🧭：`ocr_pipeline`（整窗截图 → 灰度 + 对比度拉伸 → 按 ROI 切分放大 → 并行 OCR → `Map<ROI 标识, 原始文本>`）→ `parse`（原始文本 + 解析规则 → 解析字符串）→ `convert`（解析字符串 + 数据类型 → 数值 / 文本 / 布尔）。截图、预处理、OCR、解析、类型转换互不耦合；当前服务于配置期，运行时会复用同一管线。
+  - **截图层**：`capture::capture_window` 使用 `xcap` 抓取整窗，`encode_region` 把像素区域放大编码为 PNG；不包含 OCR 或解析。
   - **OCR 资源层**：`ocr::OcrPool` 只负责模型初始化、引擎分配与回收（默认容量 2，超出容量时等待归还）；不感知窗口、ROI、识别项或解析规则。
   - **识别处理器**：`recognition::PlayerCoordinateProcessor` 只把模板解析出的 `X:Y` 文本转换为地图格坐标；`recognition::ConfiguredItemProcessor` 只把原始文本按配置解析并转换为目标类型。两者都不做截图或 OCR。
   - **ROI**：`CaptureGeometry::roi_to_region` 把 1024×768 基准矩形映射到截图像素；`CaptureGeometry::detect` 每实例自动检测 internal + DPI + canvas_top（Q37 B，不做模板配置）。

@@ -5,7 +5,7 @@
 use std::io::Cursor;
 
 use image::{DynamicImage, ImageFormat, RgbaImage};
-use legend_coords::{BaseRect, CaptureGeometry, Region, UiRoi};
+use legend_coords::Region;
 
 /// 截取指定窗口的原始图像。
 pub fn capture_window(handle: &str) -> Result<RgbaImage, String> {
@@ -19,20 +19,6 @@ pub fn capture_window(handle: &str) -> Result<RgbaImage, String> {
     window
         .capture_image()
         .map_err(|error| format!("截取游戏窗口失败：{error}"))
-}
-
-/// 截取窗口并裁剪 1024×768 基准 ROI。
-pub fn capture_base_roi(handle: &str, rect: BaseRect) -> Result<Vec<u8>, String> {
-    let image = capture_window(handle)?;
-    let geometry = CaptureGeometry::detect(image.width(), image.height());
-    encode_region(&image, geometry.roi_to_region(rect))
-}
-
-/// 截取窗口并裁剪内置 UI 固定区域。
-pub fn capture_ui_roi(handle: &str, roi: UiRoi) -> Result<Vec<u8>, String> {
-    let image = capture_window(handle)?;
-    let geometry = CaptureGeometry::detect(image.width(), image.height());
-    encode_region(&image, roi.region(geometry))
 }
 
 /// 裁剪截图像素区域，放大后编码为 PNG。

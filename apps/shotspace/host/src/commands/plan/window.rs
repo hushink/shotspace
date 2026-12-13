@@ -4,9 +4,9 @@ use legend_coords::{BaseRect, MapPoint};
 use serde::Serialize;
 use tauri::State;
 
-use crate::capture;
 use crate::db::Database;
 use crate::ocr::OcrPool;
+use crate::ocr_pipeline::{self, RoiSpec};
 use crate::plan::{Plan, RecognitionConfig, RecognitionItemId, TemplateId, parse_value};
 use crate::recognition::PlayerCoordinateProcessor;
 use crate::window_scan::{self, WindowScanResult, WindowTarget};
@@ -81,16 +81,24 @@ fn resolve_player_anchor(config: &RecognitionConfig, raw_text: &str) -> Result<M
     PlayerCoordinateProcessor.convert(&parsed_text)
 }
 
-fn capture_coordinate_roi(handle: &str, roi: crate::plan::Rect) -> Result<Vec<u8>, String> {
-    capture::capture_base_roi(
-        handle,
+fn recognize_coordinate(
+    pool: &OcrPool,
+    handle: &str,
+    config: &RecognitionConfig,
+) -> Result<String, String> {
+    let roi = config.roi();
+    let spec = RoiSpec::new(
+        "coordinate",
         BaseRect::new(
             roi.x as f32,
             roi.y as f32,
             roi.width as f32,
             roi.height as f32,
         ),
-    )
+    );
+    ocr_pipeline::capture_and_recognize(handle, &[spec], pool)?
+        .remove("coordinate")
+        .ok_or_else(|| "人物坐标识别结果缺失".to_string())
 }
 
 #[tauri::command]
@@ -110,8 +118,7 @@ pub async fn read_player_anchor(
         .ok_or_else(|| "未找到匹配窗口，请先启动游戏并检查匹配规则".to_string())?;
     let pool = (*ocr).clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<PlayerAnchorResult, String> {
-        let png = capture_coordinate_roi(&window.handle, config.roi())?;
-        let raw_text = pool.recognize_png(png)?;
+        let raw_text = recognize_coordinate(&pool, &window.handle, &config)?;
         let point = resolve_player_anchor(&config, &raw_text)?;
         Ok(PlayerAnchorResult {
             x: point.x,
@@ -145,8 +152,7 @@ pub async fn resolve_step_coordinate(
         .ok_or_else(|| "未找到匹配窗口，请先启动游戏并检查匹配规则".to_string())?;
     let pool = (*ocr).clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<StepCoordinateResult, String> {
-        let png = capture_coordinate_roi(&window.handle, config.roi())?;
-        let raw_text = pool.recognize_png(png)?;
+        let raw_text = recognize_coordinate(&pool, &window.handle, &config)?;
         let anchor = resolve_player_anchor(&config, &raw_text)?;
         let map = window_scan::map_point_from_ratio(anchor, x_ratio, y_ratio);
         Ok(StepCoordinateResult {
