@@ -2,10 +2,12 @@
 //!
 //! 仅用于本机性能测量，不参与应用构建与运行。
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use legend_coords::{BaseRect, CaptureGeometry, UiRoi};
+use imageproc::contrast::{ThresholdType, otsu_level, threshold};
+use legend_coords::{BaseRect, CaptureGeometry, Region, UiRoi};
 use shotspace_lib::capture;
 use shotspace_lib::db::Database;
 use shotspace_lib::ocr::{DEFAULT_POOL_SIZE, OcrPool};
@@ -193,16 +195,15 @@ fn main() -> Result<(), String> {
                     Some(RoiSpec::new(item.key(), to_base(roi)))
                 })
                 .collect::<Vec<_>>();
-            let started = Instant::now();
-            let all = ocr_pipeline::capture_and_recognize(&target.handle, &specs, &pool)?;
-            println!(
-                "\n全识别项批量（{} 个 ROI，并行）：{:.1} ms",
-                specs.len(),
-                millis(started.elapsed())
-            );
-            for (id, text) in all {
-                println!("  {id}: {text}");
-            }
+            let comparison_image = capture::capture_window(&target.handle)?;
+            compare_strategies("单 ROI", &comparison_image, &[spec.clone()], &pool, runs)?;
+            compare_strategies(
+                &format!("{} 个 ROI", specs.len()),
+                &comparison_image,
+                &specs,
+                &pool,
+                3,
+            )?;
         }
     }
 
@@ -268,6 +269,201 @@ fn rect_from_base(rect: BaseRect) -> Rect {
         width: rect.width.round() as u32,
         height: rect.height.round() as u32,
     }
+}
+
+#[derive(Default)]
+struct StageTimes {
+    split: Duration,
+    preprocess: Duration,
+    encode: Duration,
+    ocr: Duration,
+}
+
+/// 在同一帧上对比三种策略，避免截图耗时抖动影响结论。
+fn compare_strategies(
+    label: &str,
+    image: &image::RgbaImage,
+    rois: &[RoiSpec],
+    pool: &OcrPool,
+    runs: usize,
+) -> Result<(), String> {
+    let mut a_totals = Vec::with_capacity(runs);
+    let mut b_totals = Vec::with_capacity(runs);
+    let mut c_totals = Vec::with_capacity(runs);
+    let mut b_splits = Vec::with_capacity(runs);
+    let mut b_preprocesses = Vec::with_capacity(runs);
+    let mut b_encodes = Vec::with_capacity(runs);
+    let mut b_ocrs = Vec::with_capacity(runs);
+    let mut c_splits = Vec::with_capacity(runs);
+    let mut c_preprocesses = Vec::with_capacity(runs);
+    let mut c_encodes = Vec::with_capacity(runs);
+    let mut c_ocrs = Vec::with_capacity(runs);
+    let mut a_texts = BTreeMap::new();
+    let mut b_texts = BTreeMap::new();
+    let mut c_texts = BTreeMap::new();
+
+    for _ in 0..runs {
+        let started = Instant::now();
+        a_texts = ocr_pipeline::recognize_image(pool, image, rois)?;
+        a_totals.push(started.elapsed());
+
+        let started = Instant::now();
+        let (texts, stages) = roi_first_recognize_image(image, rois, pool, true)?;
+        b_totals.push(started.elapsed());
+        b_splits.push(stages.split);
+        b_preprocesses.push(stages.preprocess);
+        b_encodes.push(stages.encode);
+        b_ocrs.push(stages.ocr);
+        b_texts = texts;
+
+        let started = Instant::now();
+        let (texts, stages) = roi_first_recognize_image(image, rois, pool, false)?;
+        c_totals.push(started.elapsed());
+        c_splits.push(stages.split);
+        c_preprocesses.push(stages.preprocess);
+        c_encodes.push(stages.encode);
+        c_ocrs.push(stages.ocr);
+        c_texts = texts;
+    }
+
+    println!("\n{label}（同一帧，不含截图；{runs} 次中位数）：");
+    println!(
+        "  A 整图灰度 → 切分 → 并行 OCR：{:.1} ms",
+        median(&mut a_totals)
+    );
+    println!(
+        "  B 切分 → 每 ROI 灰度+Otsu → 并行 OCR：{:.1} ms（切分 {:.1} / 灰度+Otsu {:.1} / 编码 {:.1} / OCR {:.1}）",
+        median(&mut b_totals),
+        median(&mut b_splits),
+        median(&mut b_preprocesses),
+        median(&mut b_encodes),
+        median(&mut b_ocrs)
+    );
+    println!(
+        "  C 切分 → 每 ROI 仅灰度 → 并行 OCR：{:.1} ms（切分 {:.1} / 灰度 {:.1} / 编码 {:.1} / OCR {:.1}）",
+        median(&mut c_totals),
+        median(&mut c_splits),
+        median(&mut c_preprocesses),
+        median(&mut c_encodes),
+        median(&mut c_ocrs)
+    );
+    println!(
+        "  characterPosition：A={} │ B={} │ C={}",
+        a_texts
+            .get("characterPosition")
+            .cloned()
+            .unwrap_or_default(),
+        b_texts
+            .get("characterPosition")
+            .cloned()
+            .unwrap_or_default(),
+        c_texts
+            .get("characterPosition")
+            .cloned()
+            .unwrap_or_default()
+    );
+    println!(
+        "  B 与 A 文本不一致：{:?}",
+        differing_ids(&a_texts, &b_texts)
+    );
+    println!(
+        "  C 与 A 文本不一致：{:?}",
+        differing_ids(&a_texts, &c_texts)
+    );
+
+    Ok(())
+}
+
+fn differing_ids(
+    baseline: &BTreeMap<String, String>,
+    candidate: &BTreeMap<String, String>,
+) -> Vec<String> {
+    baseline
+        .iter()
+        .filter(|(id, text)| candidate.get(*id) != Some(*text))
+        .map(|(id, _)| (*id).clone())
+        .collect()
+}
+
+/// 策略 B/C：先切分 ROI，再对每个小图做预处理，最后并行 OCR。
+fn roi_first_recognize_image(
+    image: &image::RgbaImage,
+    rois: &[RoiSpec],
+    pool: &OcrPool,
+    binarize: bool,
+) -> Result<(BTreeMap<String, String>, StageTimes), String> {
+    let mut stages = StageTimes::default();
+    let geometry = CaptureGeometry::detect(image.width(), image.height());
+
+    let split_start = Instant::now();
+    let mut crops = Vec::with_capacity(rois.len());
+    for roi in rois {
+        let region = geometry.roi_to_region(roi.rect);
+        let x = region.x.min(image.width().saturating_sub(1));
+        let y = region.y.min(image.height().saturating_sub(1));
+        let width = region.width.min(image.width().saturating_sub(x)).max(1);
+        let height = region.height.min(image.height().saturating_sub(y)).max(1);
+        let crop = image::imageops::crop_imm(image, x, y, width, height).to_image();
+        crops.push((roi.id.clone(), crop));
+    }
+    stages.split = split_start.elapsed();
+
+    let preprocess_start = Instant::now();
+    let mut preprocessed = Vec::with_capacity(crops.len());
+    for (id, crop) in crops {
+        let processed = if binarize {
+            grayscale_otsu(&crop)
+        } else {
+            grayscale_only(&crop)
+        };
+        preprocessed.push((id, processed));
+    }
+    stages.preprocess = preprocess_start.elapsed();
+
+    let encode_start = Instant::now();
+    let mut prepared = Vec::with_capacity(preprocessed.len());
+    for (id, crop) in preprocessed {
+        let region = Region::new(0, 0, crop.width(), crop.height());
+        prepared.push((id, capture::encode_region(&crop, region)?));
+    }
+    stages.encode = encode_start.elapsed();
+
+    let ocr_start = Instant::now();
+    let texts = parallel_ocr(pool, prepared)?;
+    stages.ocr = ocr_start.elapsed();
+
+    Ok((texts, stages))
+}
+
+fn grayscale_otsu(image: &image::RgbaImage) -> image::RgbaImage {
+    let gray = image::DynamicImage::ImageRgba8(image.clone()).to_luma8();
+    let level = otsu_level(&gray);
+    let binary = threshold(&gray, level, ThresholdType::Binary);
+    image::DynamicImage::ImageLuma8(binary).to_rgba8()
+}
+
+fn grayscale_only(image: &image::RgbaImage) -> image::RgbaImage {
+    let gray = image::DynamicImage::ImageRgba8(image.clone()).to_luma8();
+    image::DynamicImage::ImageLuma8(gray).to_rgba8()
+}
+
+fn parallel_ocr(
+    pool: &OcrPool,
+    prepared: Vec<(String, Vec<u8>)>,
+) -> Result<BTreeMap<String, String>, String> {
+    std::thread::scope(|scope| {
+        let handles = prepared
+            .into_iter()
+            .map(|(id, png)| scope.spawn(move || (id, pool.recognize_png(png))))
+            .collect::<Vec<_>>();
+        let mut texts = BTreeMap::new();
+        for handle in handles {
+            let (id, result) = handle.join().map_err(|_| "OCR 线程异常".to_string())?;
+            let text = result.map_err(|error| format!("{id} 识别失败：{error}"))?;
+            texts.insert(id, text);
+        }
+        Ok(texts)
+    })
 }
 
 fn millis(duration: Duration) -> f64 {
