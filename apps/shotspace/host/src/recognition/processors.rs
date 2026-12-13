@@ -222,6 +222,52 @@ mod tests {
     }
 
     #[test]
+    fn accepts_the_frontend_text_regex_config() {
+        let config: RecognitionConfig = serde_json::from_str(
+            r#"{
+                "dataType": "text",
+                "roi": { "x": 0, "y": 550, "width": 125, "height": 23 },
+                "parse": {
+                    "method": "regex",
+                    "pattern": "([\\u4e00-\\u9fa5]+)",
+                    "captureGroup": 1,
+                    "trim": true
+                }
+            }"#,
+        )
+        .expect("前端 camelCase 配置应能反序列化");
+
+        assert_eq!(
+            evaluate_config(&config, "盟重省 133:172")
+                .expect("中文正则应可解析")
+                .value,
+            "盟重省"
+        );
+    }
+
+    #[test]
+    fn reports_a_missing_capture_group_for_the_frontend_pattern() {
+        let config: RecognitionConfig = serde_json::from_str(
+            r#"{
+                "dataType": "text",
+                "roi": { "x": 0, "y": 550, "width": 125, "height": 23 },
+                "parse": {
+                    "method": "regex",
+                    "pattern": "[\\u4e00-\\u9fa5]+",
+                    "captureGroup": 1,
+                    "trim": true
+                }
+            }"#,
+        )
+        .expect("前端 camelCase 配置应能反序列化");
+
+        assert_eq!(
+            evaluate_config(&config, "盟重省 133:172"),
+            Err("正则没有第 1 个捕获组，请用括号分组或把捕获组改为 0".to_string())
+        );
+    }
+
+    #[test]
     fn rejects_an_empty_roi_before_capturing() {
         let processor = ConfiguredItemProcessor::new(OcrPool::new(
             "det.rten".into(),

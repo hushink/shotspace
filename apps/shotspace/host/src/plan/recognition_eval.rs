@@ -2,7 +2,7 @@
 //!
 //! 仅用于模板配置页的「测试识别」，不进入运行时调度。
 
-use regex::Regex;
+use regex::{Captures, Regex};
 
 use crate::plan::{
     BooleanParseRule, BooleanRecognitionMethod, NumberParseRule, RecognitionConfig, TextParseRule,
@@ -57,6 +57,12 @@ pub enum RecognitionEvalError {
     /// 分段 / 捕获组不存在。
     #[error("未找到匹配内容")]
     MissingSegment,
+    /// 正则没有请求的捕获组。
+    #[error("正则没有第 {0} 个捕获组，请用括号分组或把捕获组改为 0")]
+    NoCaptureGroup(u16),
+    /// 捕获组存在但未匹配到内容。
+    #[error("捕获组 {0} 未匹配到内容")]
+    UnmatchedCapture(u16),
     /// 分隔符为空。
     #[error("分隔符不能为空")]
     EmptyDelimiter,
@@ -113,10 +119,7 @@ fn parse_number(rule: &NumberParseRule, text: &str) -> Result<f64, RecognitionEv
             let captures = regex
                 .captures(text)
                 .ok_or(RecognitionEvalError::MissingSegment)?;
-            let value = captures
-                .get(usize::from(*capture_group))
-                .map(|group| group.as_str())
-                .ok_or(RecognitionEvalError::MissingSegment)?;
+            let value = selected_capture(&regex, &captures, *capture_group)?;
             let value = if *strip_thousands {
                 value.replace(',', "")
             } else {
@@ -205,10 +208,7 @@ fn parse_text(rule: &TextParseRule, text: &str) -> Result<String, RecognitionEva
             let captures = regex
                 .captures(text)
                 .ok_or(RecognitionEvalError::MissingSegment)?;
-            let value = captures
-                .get(usize::from(*capture_group))
-                .map(|group| group.as_str())
-                .ok_or(RecognitionEvalError::MissingSegment)?;
+            let value = selected_capture(&regex, &captures, *capture_group)?;
             Ok(if *trim {
                 value.trim().to_string()
             } else {
@@ -265,6 +265,21 @@ fn parse_boolean(rule: &BooleanParseRule, text: &str) -> Result<bool, Recognitio
 
 fn compile(pattern: &str) -> Result<Regex, RecognitionEvalError> {
     Regex::new(pattern).map_err(|error| RecognitionEvalError::InvalidRegex(error.to_string()))
+}
+
+fn selected_capture<'text>(
+    regex: &Regex,
+    captures: &Captures<'text>,
+    group: u16,
+) -> Result<&'text str, RecognitionEvalError> {
+    let index = usize::from(group);
+    if index >= regex.captures_len() {
+        return Err(RecognitionEvalError::NoCaptureGroup(group));
+    }
+    captures
+        .get(index)
+        .map(|value| value.as_str())
+        .ok_or(RecognitionEvalError::UnmatchedCapture(group))
 }
 
 fn parse_numeric(text: &str) -> Result<f64, RecognitionEvalError> {
@@ -354,6 +369,36 @@ mod tests {
             max_chars: Some(2),
         };
         assert_eq!(parse_text(&rule, "★元素王座★"), Ok("元素".to_string()));
+    }
+
+    #[test]
+    fn regex_requires_the_configured_capture_group() {
+        let ungrouped = TextParseRule::Regex {
+            pattern: r"[一-龥]+".into(),
+            capture_group: 1,
+            trim: true,
+        };
+        assert_eq!(
+            parse_text(&ungrouped, "盟重省 133:172"),
+            Err(RecognitionEvalError::NoCaptureGroup(1))
+        );
+
+        let grouped = TextParseRule::Regex {
+            pattern: r"([一-龥]+)".into(),
+            capture_group: 1,
+            trim: true,
+        };
+        assert_eq!(parse_text(&grouped, "盟重省 133:172"), Ok("盟重省".into()));
+
+        let optional = TextParseRule::Regex {
+            pattern: r"([一-龥]+)?x".into(),
+            capture_group: 1,
+            trim: true,
+        };
+        assert_eq!(
+            parse_text(&optional, "x"),
+            Err(RecognitionEvalError::UnmatchedCapture(1))
+        );
     }
 
     #[test]

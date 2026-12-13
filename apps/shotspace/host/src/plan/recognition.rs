@@ -252,7 +252,11 @@ impl RecognitionConfig {
 
 /// 数值解析方式（OCR）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "method", rename_all = "camelCase")]
+#[serde(
+    tag = "method",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum NumberParseRule {
     /// 分段取值：按分隔符切段后取第 N 段。
     Segment {
@@ -261,6 +265,7 @@ pub enum NumberParseRule {
         /// 段序（从 1 开始）。
         segment: u16,
         /// 去前缀（如 `HP:`）。
+        #[serde(alias = "strip_prefix")]
         strip_prefix: Option<String>,
     },
     /// 正则提取：用捕获组抠出目标。
@@ -268,8 +273,10 @@ pub enum NumberParseRule {
         /// 正则表达式。
         pattern: String,
         /// 捕获组序号。
+        #[serde(alias = "capture_group")]
         capture_group: u16,
         /// 去千分位。
+        #[serde(alias = "strip_thousands")]
         strip_thousands: bool,
     },
     /// 第几个数字：从左到右取第 N 个数字。
@@ -277,32 +284,42 @@ pub enum NumberParseRule {
         /// 序位（从 1 开始）。
         index: u16,
         /// 忽略小数。
+        #[serde(alias = "ignore_decimals")]
         ignore_decimals: bool,
         /// 忽略千分位。
+        #[serde(alias = "ignore_thousands")]
         ignore_thousands: bool,
     },
     /// 整段文本：只保留数字再转数值。
     WholeText {
         /// 仅保留数字。
+        #[serde(alias = "digits_only")]
         digits_only: bool,
         /// 小数位。
         decimals: u8,
         /// 空值时沿用上次。
+        #[serde(alias = "keep_last_on_empty")]
         keep_last_on_empty: bool,
     },
 }
 
 /// 文本解析方式（OCR）。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "method", rename_all = "camelCase")]
+#[serde(
+    tag = "method",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum TextParseRule {
     /// 整段文本：保留整段，仅做去空白与前后缀。
     Whole {
         /// 去空白。
         trim: bool,
         /// 去前后缀（如 `★`）。
+        #[serde(alias = "strip_wrapper")]
         strip_wrapper: Option<String>,
         /// 输出长度上限（字）。
+        #[serde(alias = "max_chars")]
         max_chars: Option<u16>,
     },
     /// 正则提取：用捕获组抠出目标。
@@ -310,6 +327,7 @@ pub enum TextParseRule {
         /// 正则表达式。
         pattern: String,
         /// 捕获组序号。
+        #[serde(alias = "capture_group")]
         capture_group: u16,
         /// 去空白。
         trim: bool,
@@ -328,8 +346,10 @@ pub enum TextParseRule {
         /// 关键词。
         keyword: String,
         /// 命中时取整段。
+        #[serde(alias = "keep_whole_on_hit")]
         keep_whole_on_hit: bool,
         /// 未命中时置空。
+        #[serde(alias = "empty_on_miss")]
         empty_on_miss: bool,
     },
 }
@@ -458,4 +478,44 @@ impl RecognitionItemConfig {
 fn is_hex_color(value: &str) -> bool {
     let bytes = value.as_bytes();
     bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(|byte| byte.is_ascii_hexdigit())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn number_parse_rules_use_camel_case_and_accept_legacy_snake_case() {
+        let camel: NumberParseRule = serde_json::from_str(
+            r#"{"method":"regex","pattern":"(\\d+)","captureGroup":1,"stripThousands":true}"#,
+        )
+        .unwrap();
+        let legacy: NumberParseRule = serde_json::from_str(
+            r#"{"method":"regex","pattern":"(\\d+)","capture_group":1,"strip_thousands":true}"#,
+        )
+        .unwrap();
+
+        assert_eq!(camel, legacy);
+        let json = serde_json::to_value(&camel).unwrap();
+        assert_eq!(json["captureGroup"], 1);
+        assert!(json.get("capture_group").is_none());
+    }
+
+    #[test]
+    fn text_parse_rules_use_camel_case_and_accept_legacy_snake_case() {
+        let camel: TextParseRule = serde_json::from_str(
+            r#"{"method":"whole","trim":true,"stripWrapper":"★","maxChars":24}"#,
+        )
+        .unwrap();
+        let legacy: TextParseRule = serde_json::from_str(
+            r#"{"method":"whole","trim":true,"strip_wrapper":"★","max_chars":24}"#,
+        )
+        .unwrap();
+
+        assert_eq!(camel, legacy);
+        let json = serde_json::to_value(&camel).unwrap();
+        assert_eq!(json["stripWrapper"], "★");
+        assert_eq!(json["maxChars"], 24);
+        assert!(json.get("strip_wrapper").is_none());
+    }
 }
