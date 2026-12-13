@@ -360,6 +360,51 @@ describe('roi selection window', () => {
     });
   });
 
+  test('shows the designed recording status without blocking selection', () => {
+    render(
+      <ChakraProvider value={system}>
+        <RoiSelectionWindow request={request} />
+      </ChakraProvider>,
+    );
+
+    const title = screen.getByText('录制中 · 总HP');
+    const status = screen.getByTestId('roi-status');
+    expect(status).toContainElement(title);
+    expect(screen.getByText('比奇省 · GOM · OCR')).toBeInTheDocument();
+    expect(screen.getByText('按住左键拖动 · 松开即完成')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '完成' })).toBeNull();
+    expect(status).toHaveStyle({ pointerEvents: 'none' });
+  });
+
+  test('draws the designed thick dashed selection box', () => {
+    render(
+      <ChakraProvider value={system}>
+        <RoiSelectionWindow request={request} />
+      </ChakraProvider>,
+    );
+
+    const overlay = screen.getByTestId('roi-overlay');
+    fireEvent.pointerDown(overlay, {
+      clientX: 200,
+      clientY: 100,
+      button: 0,
+      pointerId: 1,
+    });
+    fireEvent.pointerMove(overlay, {
+      clientX: 320,
+      clientY: 180,
+      pointerId: 1,
+    });
+
+    const selection = screen.getByTestId('roi-selection');
+    const border = selection.querySelector('[data-role="border"]');
+    expect(border).toHaveAttribute('stroke-width', '4');
+    expect(border).toHaveAttribute('stroke-dasharray', '8 5');
+    const handles = selection.querySelectorAll('[data-role="handle"]');
+    expect(handles).toHaveLength(4);
+    expect(handles[0]).toHaveAttribute('width', '9');
+  });
+
   test('ignores a click that does not select an area', async () => {
     render(
       <ChakraProvider value={system}>

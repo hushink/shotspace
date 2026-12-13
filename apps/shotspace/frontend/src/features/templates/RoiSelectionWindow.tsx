@@ -1,4 +1,5 @@
-import { Box } from '@chakra-ui/react';
+import { Box, Flex, Text } from '@chakra-ui/react';
+import { MousePointer2 } from 'lucide-react';
 import {
   type PointerEvent as ReactPointerEvent,
   useEffect,
@@ -18,14 +19,7 @@ import { MonoText } from '../../components/ui/Primitives';
 
 type Point = { x: number; y: number };
 
-function corners(rect: RoiRect) {
-  return [
-    { left: -4, top: -4 },
-    { left: rect.width - 3, top: -4 },
-    { left: -4, top: rect.height - 3 },
-    { left: rect.width - 3, top: rect.height - 3 },
-  ];
-}
+const HANDLE_SIZE = 9;
 
 export function RoiSelectionWindow({
   request,
@@ -44,6 +38,9 @@ export function RoiSelectionWindow({
   const baseSelection = selection
     ? toBaseRoi(selection, window.innerWidth, window.innerHeight)
     : null;
+  const config = [request.template, request.method]
+    .filter((part) => part.length > 0)
+    .join(' · ');
 
   const finish = async (value: RoiRect | null) => {
     if (done.current) return;
@@ -164,28 +161,106 @@ export function RoiSelectionWindow({
         </>
       ) : null}
 
+      <Flex
+        data-testid="roi-status"
+        position="absolute"
+        top="74px"
+        left="50%"
+        transform="translateX(-50%)"
+        width="440px"
+        maxW="calc(100vw - 32px)"
+        height="34px"
+        px="12px"
+        gap="10px"
+        align="center"
+        bg="panel"
+        borderWidth="1px"
+        borderColor="goldDim"
+        borderRadius="2px"
+        pointerEvents="none"
+      >
+        <Box boxSize="5px" bg="gold" borderRadius="3px" flexShrink={0} />
+        <Text
+          fontSize="11px"
+          color="textMain"
+          whiteSpace="nowrap"
+          flexShrink={0}
+        >
+          录制中 · {request.label}
+        </Text>
+        {config ? (
+          <>
+            <Box width="1px" height="12px" bg="line" flexShrink={0} />
+            <Text
+              fontFamily="mono"
+              fontSize="9px"
+              color="textFaint"
+              whiteSpace="nowrap"
+            >
+              {config}
+            </Text>
+          </>
+        ) : null}
+        <Box flex="1" />
+        <MousePointer2
+          size={11}
+          color="var(--chakra-colors-gold-dim)"
+          style={{ flexShrink: 0 }}
+        />
+        <Text fontSize="9.5px" color="textSub" whiteSpace="nowrap">
+          按住左键拖动 · 松开即完成
+        </Text>
+      </Flex>
+
       {selection ? (
         <Box
+          data-testid="roi-selection"
           position="absolute"
           left={`${selection.x}px`}
           top={`${selection.y}px`}
           width={`${selection.width}px`}
           height={`${selection.height}px`}
-          borderWidth="1px"
-          borderColor="gold"
-          bg="#C8A46912"
           pointerEvents="none"
         >
-          {corners(selection).map((corner) => (
-            <Box
-              key={`${corner.left}-${corner.top}`}
-              position="absolute"
-              left={`${corner.left}px`}
-              top={`${corner.top}px`}
-              boxSize="7px"
-              bg="gold"
+          <svg
+            aria-hidden="true"
+            width={selection.width}
+            height={selection.height}
+            viewBox={`0 0 ${selection.width} ${selection.height}`}
+            style={{
+              position: 'absolute',
+              inset: 0,
+              overflow: 'visible',
+            }}
+          >
+            <rect
+              data-role="border"
+              x="0"
+              y="0"
+              width={selection.width}
+              height={selection.height}
+              fill="none"
+              stroke="var(--chakra-colors-gold)"
+              strokeWidth="4"
+              strokeDasharray="8 5"
             />
-          ))}
+            {[
+              [0, 0],
+              [selection.width, 0],
+              [0, selection.height],
+              [selection.width, selection.height],
+            ].map(([x, y]) => (
+              <rect
+                key={`${x}-${y}`}
+                data-role="handle"
+                x={x - HANDLE_SIZE / 2}
+                y={y - HANDLE_SIZE / 2}
+                width={HANDLE_SIZE}
+                height={HANDLE_SIZE}
+                fill="var(--chakra-colors-gold)"
+              />
+            ))}
+          </svg>
           <MonoText
             position="absolute"
             right="-70px"
