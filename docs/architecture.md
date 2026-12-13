@@ -53,7 +53,7 @@
 | shotspace host  | ✅ `plan/` 域模型、`runtime/` 运行态、`db.rs` 方案持久化、`tray.rs` 托盘；命令层含方案 CRUD；未依赖 `license-core`                                                                                                                                                                                  |
 | keygen host     | ✅ SeaORM 2 + sqlx-sqlite + 8 个业务命令 + 签发/导入导出/验签                                                                                                                                                                                                                                       |
 | license-core    | ✅ HMAC-SHA256 + 机器码 + 套餐（待换 Ed25519）                                                                                                                                                                                                                                                      |
-| 测试            | 228 个默认运行的 Rust（shotspace 175：plan 55 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 4 / recognition 7 / commands 14 / roi_pipeline 16 / recognition_cache 3 / template_store 3 / persistent_capture 7；legend-coords 33；license-core 10；keygen 10）；前端 21 keygen + 118 shotspace |
+| 测试            | 229 个默认运行的 Rust（shotspace 176：plan 55 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 4 / recognition 7 / commands 15 / roi_pipeline 16 / recognition_cache 3 / template_store 3 / persistent_capture 7；legend-coords 33；license-core 10；keygen 10）；前端 21 keygen + 118 shotspace |
 
 ### 3.2 已声明但未落地
 

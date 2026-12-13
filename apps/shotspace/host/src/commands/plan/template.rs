@@ -608,6 +608,29 @@ mod tests {
     }
 
     #[test]
+    fn deserializes_draft_roi_overrides_from_the_frontend_payload() {
+        let overrides: Vec<RecognitionRoiOverride> = serde_json::from_value(serde_json::json!([
+            {
+                "item": "hp",
+                "roi": { "x": 18, "y": 812, "width": 100, "height": 28 }
+            }
+        ]))
+        .expect("草稿 ROI 应可反序列化");
+
+        assert_eq!(overrides.len(), 1);
+        assert_eq!(overrides[0].item, RecognitionItemId::Hp);
+        assert_eq!(
+            overrides[0].roi,
+            Rect {
+                x: 18,
+                y: 812,
+                width: 100,
+                height: 28,
+            }
+        );
+    }
+
+    #[test]
     fn draft_roi_overrides_exclude_saved_template_match_items() {
         let override_roi = RecognitionRoiOverride {
             item: RecognitionItemId::AutoGrind,
