@@ -80,6 +80,7 @@ fn main() -> Result<(), String> {
         "人物坐标 ROI：X {:.0} · Y {:.0} · W {:.0} · H {:.0}",
         target.roi.x, target.roi.y, target.roi.width, target.roi.height
     );
+    report_memory("启动基线");
 
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("resources")
@@ -93,15 +94,26 @@ fn main() -> Result<(), String> {
 
     let spec = RoiSpec::new("characterPosition", target.roi);
 
+    let capture_started = Instant::now();
+    let capture_image = capture::capture_window(&target.handle)?;
+    let (capture_width, capture_height) = (capture_image.width(), capture_image.height());
+    drop(capture_image);
+    println!(
+        "\n捕获会话预热：{:.1} ms · {capture_width} × {capture_height}",
+        millis(capture_started.elapsed())
+    );
+    report_memory("捕获会话启动后");
+
     let started = Instant::now();
     let cold =
         roi_pipeline::capture_and_recognize(&target.handle, std::slice::from_ref(&spec), &pool);
     let cold_elapsed = started.elapsed();
     println!(
-        "\n首次调用（含 OCR 引擎初始化）：{:.1} ms → {:?}",
+        "\n首次识别调用（含 OCR 引擎初始化）：{:.1} ms → {:?}",
         millis(cold_elapsed),
         cold
     );
+    report_memory("首次识别调用后");
 
     let runs = 10;
     let mut captures = Vec::with_capacity(runs);
@@ -164,6 +176,7 @@ fn main() -> Result<(), String> {
         roi_pipeline::capture_and_recognize(&target.handle, std::slice::from_ref(&spec), &pool)?;
     let pipeline_elapsed = pipeline_start.elapsed();
 
+    report_memory("热态截图 10 次后");
     println!(
         "\n旧方案中位数：截图 {:.1} ms │ 预处理 {:.1} ms │ 切分 {:.1} ms │ OCR {:.1} ms │ 合计 {:.1} ms",
         median(&mut captures),
@@ -197,6 +210,11 @@ fn main() -> Result<(), String> {
                 })
                 .collect::<Vec<_>>();
             let comparison_image = capture::capture_window(&target.handle)?;
+            println!(
+                "\n截图尺寸：{} × {}",
+                comparison_image.width(),
+                comparison_image.height()
+            );
             compare_strategies("单 ROI", &comparison_image, &[spec.clone()], &pool, runs)?;
             compare_strategies(
                 &format!("{} 个 ROI", specs.len()),
@@ -233,10 +251,41 @@ fn main() -> Result<(), String> {
                 millis(first),
                 millis(second)
             );
+            report_memory("全部测量后");
         }
     }
 
     Ok(())
+}
+
+#[cfg(windows)]
+fn memory_mb() -> Option<(f64, f64)> {
+    use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+    use windows::Win32::System::Threading::GetCurrentProcess;
+
+    let mut counters = PROCESS_MEMORY_COUNTERS::default();
+    counters.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    unsafe {
+        GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb).ok()?;
+    }
+    Some((
+        counters.WorkingSetSize as f64 / 1_048_576.0,
+        counters.PeakWorkingSetSize as f64 / 1_048_576.0,
+    ))
+}
+
+#[cfg(not(windows))]
+fn memory_mb() -> Option<(f64, f64)> {
+    None
+}
+
+fn report_memory(label: &str) {
+    match memory_mb() {
+        Some((working, peak)) => {
+            println!("{label} 内存：工作集 {working:.1} MB · 峰值 {peak:.1} MB");
+        }
+        None => println!("{label} 内存：不可用"),
+    }
 }
 
 struct Target {

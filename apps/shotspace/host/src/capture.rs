@@ -11,6 +11,10 @@ use legend_coords::Region;
 pub fn capture_window(handle: &str) -> Result<RgbaImage, String> {
     let address = usize::from_str_radix(handle.trim_start_matches("0x"), 16)
         .map_err(|error| format!("窗口句柄无效：{error}"))?;
+    #[cfg(windows)]
+    if let Ok(image) = crate::persistent_capture::capture_window(address) {
+        return Ok(image);
+    }
     let windows = xcap::Window::all().map_err(|error| format!("枚举窗口失败：{error}"))?;
     let window = windows
         .into_iter()

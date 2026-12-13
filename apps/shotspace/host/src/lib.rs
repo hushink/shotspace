@@ -3,6 +3,8 @@ pub mod commands;
 pub mod db;
 pub mod entity;
 pub mod ocr;
+#[cfg(windows)]
+pub mod persistent_capture;
 pub mod plan;
 pub mod recognition;
 pub mod recognition_cache;
