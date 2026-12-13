@@ -1,5 +1,10 @@
 import { Box, chakra, Flex, Popover, Portal, Text } from '@chakra-ui/react';
 import {
+  getKeyStateTracker,
+  useHeldKeys,
+  useHotkey,
+} from '@tanstack/react-hotkeys';
+import {
   Check,
   ChevronDown,
   CircleAlert,
@@ -15,9 +20,21 @@ import {
   SquareCheckBig,
   X,
 } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  firstMouseButton,
+  formatDelay,
+  keyEventsAt,
+  mouseButtonFromEvent,
+  mouseButtonLabel,
+  summarizeInput,
+  type TimedInputEvent,
+  totalDelay,
+  withDelays,
+} from '../../app/inputRecording';
 import { planApi } from '../../app/planApi';
 import type {
+  InputEvent,
   MapTemplate,
   Plan,
   Stage,
@@ -502,7 +519,7 @@ function StepStatPill({ axis, value }: { axis: string; value: string }) {
   );
 }
 
-function StepKeyPill({ value }: { value: string }) {
+function StepMetaPill({ label, value }: { label: string; value: string }) {
   return (
     <Flex
       height="22px"
@@ -516,13 +533,17 @@ function StepKeyPill({ value }: { value: string }) {
       flexShrink={0}
     >
       <Text fontSize="8px" color="textFaint">
-        键
+        {label}
       </Text>
       <MonoText fontSize="9.5px" color="textMain">
         {value}
       </MonoText>
     </Flex>
   );
+}
+
+function StepKeyPill({ value }: { value: string }) {
+  return <StepMetaPill label="键" value={value} />;
 }
 
 function TemplateMenu({
@@ -653,11 +674,13 @@ function StepActionChip({
   kind,
   onClick,
   onRemove,
+  disabled = false,
 }: {
   active: boolean;
   kind: 'coordinate' | 'input';
   onClick: () => void;
   onRemove?: () => void;
+  disabled?: boolean;
 }) {
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(
@@ -678,15 +701,17 @@ function StepActionChip({
     <chakra.button
       type="button"
       aria-label={label}
+      disabled={disabled}
+      aria-disabled={disabled}
       onClick={() => {
-        if (timer.current) return;
+        if (disabled || timer.current) return;
         timer.current = setTimeout(() => {
           timer.current = null;
           onClick();
         }, 220);
       }}
       onDoubleClick={() => {
-        if (!onRemove) return;
+        if (disabled || !onRemove) return;
         if (timer.current) {
           clearTimeout(timer.current);
           timer.current = null;
@@ -696,14 +721,15 @@ function StepActionChip({
       display="flex"
       alignItems="center"
       gap="4px"
-      height="18px"
-      px="6px"
+      height="22px"
+      px="7px"
       borderWidth="1px"
       borderColor={active ? 'goldDim' : 'line'}
       bg={active ? 'goldWash' : 'transparent'}
       borderRadius="2px"
       color={active ? 'gold' : 'textFaint'}
-      cursor="pointer"
+      cursor={disabled ? 'not-allowed' : 'pointer'}
+      opacity={disabled ? 0.45 : 1}
       flexShrink={0}
     >
       {active ? (
@@ -740,6 +766,15 @@ export function StageDialog({
   }) => void;
 }) {
   const { pushToast } = useToast();
+  const heldKeys = useHeldKeys();
+  const [inputRecording, setInputRecording] = useState<{
+    targetId: string | null;
+  } | null>(null);
+  const [recordedInput, setRecordedInput] = useState<TimedInputEvent[]>([]);
+  const recordedInputRef = useRef<TimedInputEvent[]>([]);
+  const inputRecordingRef = useRef(false);
+  const previousHeldRef = useRef<string[]>([]);
+  const recordedMouseButtonsRef = useRef<Set<number>>(new Set());
   const defaultTemplate = templates?.find((template) => template.isDefault);
   const initialTemplate = stage?.templateId
     ? templates?.some((template) => template.id === stage.templateId)
@@ -765,6 +800,159 @@ export function StageDialog({
       ),
     );
   };
+
+  const cancelInputRecording = useCallback(() => {
+    if (!inputRecordingRef.current) return;
+    inputRecordingRef.current = false;
+    previousHeldRef.current = [];
+    recordedInputRef.current = [];
+    recordedMouseButtonsRef.current = new Set();
+    setRecordedInput([]);
+    setInputRecording(null);
+    pushToast('已取消键鼠录制');
+  }, [pushToast]);
+
+  const startInputRecording = (stepId?: string) => {
+    if (inputRecordingRef.current) return;
+    inputRecordingRef.current = true;
+    previousHeldRef.current = getKeyStateTracker().getHeldKeys();
+    recordedInputRef.current = [];
+    recordedMouseButtonsRef.current = new Set();
+    setRecordedInput([]);
+    setInputRecording({ targetId: stepId ?? null });
+  };
+
+  const finishInputRecording = useCallback(() => {
+    if (!inputRecordingRef.current) return;
+    const targetId = inputRecording?.targetId ?? null;
+    const input = withDelays(recordedInputRef.current);
+    inputRecordingRef.current = false;
+    previousHeldRef.current = [];
+    recordedInputRef.current = [];
+    recordedMouseButtonsRef.current = new Set();
+    setRecordedInput([]);
+    setInputRecording(null);
+    if (input.length === 0) {
+      pushToast('未录到键鼠事件', { tone: 'red' });
+      return;
+    }
+    const newStepId = `step-${Date.now().toString(36)}`;
+    setSteps((current) =>
+      targetId
+        ? current.map((step) =>
+            step.id === targetId ? { ...step, input } : step,
+          )
+        : [
+            ...current,
+            {
+              id: newStepId,
+              name: summarizeInput(input),
+              coordinate: null,
+              input,
+            },
+          ],
+    );
+    setSelectedStepId(targetId ?? newStepId);
+    const actionCount = input.filter((event) => event.kind !== 'delay').length;
+    const delay = totalDelay(input);
+    pushToast('已录制键鼠', {
+      description:
+        delay > 0
+          ? `${actionCount} 个操作 · 延迟 ${formatDelay(delay)}`
+          : `${actionCount} 个操作 · 无间隔延迟`,
+    });
+  }, [inputRecording, pushToast]);
+
+  useEffect(() => {
+    if (!inputRecording) return;
+    const tracker = getKeyStateTracker();
+    previousHeldRef.current = tracker.getHeldKeys();
+    const subscription = tracker.store.subscribe(() => {
+      if (!inputRecordingRef.current) return;
+      const next = tracker.getHeldKeys();
+      const events = keyEventsAt(
+        previousHeldRef.current,
+        next,
+        performance.now(),
+      );
+      previousHeldRef.current = next;
+      if (events.length === 0) return;
+      const escapePressed = events.some(
+        (item) =>
+          item.event.kind === 'key' &&
+          item.event.key === 'Escape' &&
+          item.event.pressed,
+      );
+      if (escapePressed) {
+        cancelInputRecording();
+        return;
+      }
+      recordedInputRef.current = [...recordedInputRef.current, ...events];
+      setRecordedInput(recordedInputRef.current);
+    });
+    return () => subscription.unsubscribe();
+  }, [inputRecording, cancelInputRecording]);
+
+  useEffect(() => {
+    if (!inputRecording) return;
+    const isRecorderControl = (event: MouseEvent) => {
+      const target = event.target;
+      return (
+        target instanceof Element &&
+        Boolean(target.closest('[data-recording-control]'))
+      );
+    };
+    const append = (event: InputEvent) => {
+      recordedInputRef.current = [
+        ...recordedInputRef.current,
+        { at: performance.now(), event },
+      ];
+      setRecordedInput(recordedInputRef.current);
+    };
+    const onMouseDown = (event: MouseEvent) => {
+      if (isRecorderControl(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.button === 2) {
+        cancelInputRecording();
+        return;
+      }
+      const button = mouseButtonFromEvent(event.button);
+      if (!button) return;
+      recordedMouseButtonsRef.current.add(event.button);
+      append({ kind: 'mouseButton', button, pressed: true });
+    };
+    const onMouseUp = (event: MouseEvent) => {
+      if (!recordedMouseButtonsRef.current.has(event.button)) return;
+      recordedMouseButtonsRef.current.delete(event.button);
+      if (!isRecorderControl(event)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      const button = mouseButtonFromEvent(event.button);
+      if (button) append({ kind: 'mouseButton', button, pressed: false });
+    };
+    const onContextMenu = (event: MouseEvent) => {
+      if (isRecorderControl(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    window.addEventListener('mousedown', onMouseDown, true);
+    window.addEventListener('mouseup', onMouseUp, true);
+    window.addEventListener('contextmenu', onContextMenu, true);
+    return () => {
+      window.removeEventListener('mousedown', onMouseDown, true);
+      window.removeEventListener('mouseup', onMouseUp, true);
+      window.removeEventListener('contextmenu', onContextMenu, true);
+    };
+  }, [inputRecording, cancelInputRecording]);
+
+  useHotkey('Escape', () => cancelInputRecording(), {
+    enabled: inputRecording !== null,
+    capture: true,
+    preventDefault: true,
+    stopPropagation: true,
+  });
 
   useEffect(() => {
     if (!isTauriWindow()) return;
@@ -915,6 +1103,10 @@ export function StageDialog({
   };
 
   const requestCoordinate = async (stepId?: string) => {
+    if (inputRecordingRef.current) {
+      pushToast('请先结束键鼠录制', { tone: 'amber' });
+      return;
+    }
     if (!templateId) {
       pushToast('请先选择地图模板', { tone: 'red' });
       return;
@@ -1187,6 +1379,7 @@ export function StageDialog({
               size="xs"
               variant="goldGhost"
               bg="goldWash"
+              disabled={Boolean(inputRecording)}
               onClick={() => void requestCoordinate()}
             >
               <Crosshair size={9} />
@@ -1196,17 +1389,59 @@ export function StageDialog({
               size="xs"
               variant="goldGhost"
               bg="goldWash"
-              onClick={() => pushToast('键鼠录制接口尚未接入')}
+              disabled={Boolean(inputRecording)}
+              onClick={() => startInputRecording()}
             >
               <Keyboard size={9} />
               录制键鼠
             </KButton>
           </Flex>
+          {inputRecording ? (
+            <Flex
+              data-testid="input-recorder"
+              data-recording-control
+              align="center"
+              gap="9px"
+              minH="34px"
+              px="12px"
+              bg="redWash"
+              borderWidth="1px"
+              borderColor="red"
+              flexShrink={0}
+            >
+              <Box boxSize="5px" borderRadius="full" bg="red" />
+              <Text fontSize="10.5px" color="textMain" whiteSpace="nowrap">
+                正在录制键鼠
+              </Text>
+              <Text fontSize="9px" color="textFaint" whiteSpace="nowrap">
+                {
+                  recordedInput.filter((item) => item.event.kind !== 'delay')
+                    .length
+                }{' '}
+                个操作 · 延迟{' '}
+                {formatDelay(totalDelay(withDelays(recordedInput)))}
+                {heldKeys.length > 0 ? ` · 按住 ${heldKeys.join(' + ')}` : ''}
+              </Text>
+              <Box flex="1" />
+              <Text fontSize="9px" color="textFaint" whiteSpace="nowrap">
+                ESC / 鼠标右键取消
+              </Text>
+              <KButton
+                size="xs"
+                variant="danger"
+                onClick={finishInputRecording}
+              >
+                结束录制
+              </KButton>
+            </Flex>
+          ) : null}
           <Flex direction="column" gap="6px">
             {steps.map((step, index) => {
               const key = firstStepKey(step);
               const hasCoordinate = Boolean(step.coordinate);
               const hasInput = Boolean(step.input && step.input.length > 0);
+              const delay = totalDelay(step.input);
+              const mouse = firstMouseButton(step.input);
               const selected = selectedStepId === step.id;
               return (
                 <Flex
@@ -1214,8 +1449,8 @@ export function StageDialog({
                   position="relative"
                   align="center"
                   gap="8px"
-                  height="33px"
-                  px="10px"
+                  height="38px"
+                  px="12px"
                   bg="ink"
                   borderWidth="1px"
                   borderColor={selected ? 'gold' : 'line'}
@@ -1286,9 +1521,19 @@ export function StageDialog({
                     </Flex>
                   ) : null}
                   {key ? <StepKeyPill value={key} /> : null}
+                  {delay > 0 ? (
+                    <StepMetaPill label="延迟" value={formatDelay(delay)} />
+                  ) : null}
+                  {mouse ? (
+                    <StepMetaPill
+                      label="鼠标"
+                      value={mouseButtonLabel(mouse)}
+                    />
+                  ) : null}
                   <StepActionChip
                     active={hasCoordinate}
                     kind="coordinate"
+                    disabled={Boolean(inputRecording)}
                     onClick={() => void requestCoordinate(step.id)}
                     onRemove={
                       hasCoordinate
@@ -1299,7 +1544,8 @@ export function StageDialog({
                   <StepActionChip
                     active={hasInput}
                     kind="input"
-                    onClick={() => pushToast('键鼠录制接口尚未接入')}
+                    disabled={Boolean(inputRecording)}
+                    onClick={() => startInputRecording(step.id)}
                     onRemove={
                       hasInput
                         ? () => removeStepItem(step.id, 'input')
@@ -1352,8 +1598,8 @@ export function StageDialog({
           </chakra.button>
         </Flex>
         <Text fontSize="10px" color="textFaint" lineHeight="1.7">
-          点「录制坐标」「录制键鼠」开始录制，结束后自动新增一条步骤并填入数据；录制中按
-          ESC 或鼠标右键取消。ESC
+          点「录制坐标」「录制键鼠」开始录制，结束后自动新增一条步骤并填入数据；键鼠录制会同时记录按键、鼠标与操作间隔延迟。录制中按
+          ESC 或鼠标右键取消，点「结束录制」提交；ESC
           与鼠标右键为保留键，不能录制进步骤；已录制的行可点「重录…」覆盖，在标签上双击即移除该项，至少保留
           1 条。
         </Text>

@@ -9,7 +9,7 @@ import {
   waitFor,
   within,
 } from '@testing-library/react';
-import type { RecognitionConfig } from '../src/app/planTypes';
+import type { RecognitionConfig, Step } from '../src/app/planTypes';
 import {
   buildCoordinateOverlayUrl,
   buildRoiOverlayUrl,
@@ -815,6 +815,130 @@ describe('stage recording', () => {
     expect(
       screen.getByText('请在游戏实例窗口中移动鼠标并左键取坐标（Esc 取消）'),
     ).toBeInTheDocument();
+  });
+
+  test('records keyboard, mouse and delay into a new step', async () => {
+    let confirmed: { steps: Step[] } | null = null;
+    render(
+      <ChakraProvider value={system}>
+        <ToastProvider>
+          <StageDialog
+            mode="new"
+            templates={makePlanFixture().mapTemplates}
+            onClose={() => undefined}
+            onConfirm={(value) => {
+              confirmed = value;
+            }}
+          />
+        </ToastProvider>
+      </ChakraProvider>,
+    );
+
+    fireEvent.click(screen.getAllByRole('button', { name: '录制键鼠' })[0]);
+    expect(screen.getByText('正在录制键鼠')).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: 'F2', code: 'F2' });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 80));
+    });
+    fireEvent.keyUp(window, { key: 'F2', code: 'F2' });
+    fireEvent.mouseDown(window, { button: 0 });
+    fireEvent.mouseUp(window, { button: 0 });
+
+    fireEvent.click(screen.getByRole('button', { name: '结束录制' }));
+    expect(screen.getByText(/延迟 \d+ms/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '创建环节' }));
+    expect(confirmed).not.toBeNull();
+    const input = confirmed?.steps[0].input ?? [];
+    expect(input).toEqual(
+      expect.arrayContaining([
+        { kind: 'key', key: 'F2', pressed: true },
+        { kind: 'key', key: 'F2', pressed: false },
+        { kind: 'mouseButton', button: 'left', pressed: true },
+        { kind: 'mouseButton', button: 'left', pressed: false },
+      ]),
+    );
+    expect(
+      input.some((event) => event.kind === 'delay' && event.milliseconds >= 50),
+    ).toBe(true);
+  });
+
+  test('escape cancels input recording without closing the dialog', async () => {
+    render(
+      <ChakraProvider value={system}>
+        <ToastProvider>
+          <StageDialog
+            mode="new"
+            templates={makePlanFixture().mapTemplates}
+            onClose={() => undefined}
+            onConfirm={() => undefined}
+          />
+        </ToastProvider>
+      </ChakraProvider>,
+    );
+
+    fireEvent.click(screen.getAllByRole('button', { name: '录制键鼠' })[0]);
+    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    await settle();
+
+    expect(screen.queryByText('正在录制键鼠')).toBeNull();
+    expect(
+      screen.getByRole('dialog', { name: '新建环节' }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('已取消键鼠录制')).toBeInTheDocument();
+    fireEvent.keyUp(window, { key: 'Escape', code: 'Escape' });
+  });
+
+  test('re-records an existing step and keeps its coordinate', async () => {
+    let confirmed: { steps: Step[] } | null = null;
+    render(
+      <ChakraProvider value={system}>
+        <ToastProvider>
+          <StageDialog
+            mode="edit"
+            templates={makePlanFixture().mapTemplates}
+            stage={{
+              id: 'stage-1',
+              name: '测试环节',
+              kind: 'grind',
+              mapName: '比奇省',
+              templateId: null,
+              steps: [
+                {
+                  id: 'step-1',
+                  name: '点击「传送员」',
+                  coordinate: { x: 311, y: 340 },
+                  input: null,
+                },
+              ],
+            }}
+            onClose={() => undefined}
+            onConfirm={(value) => {
+              confirmed = value;
+            }}
+          />
+        </ToastProvider>
+      </ChakraProvider>,
+    );
+
+    const recordButtons = screen.getAllByRole('button', { name: '录制键鼠' });
+    fireEvent.click(recordButtons[recordButtons.length - 1]);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    });
+    fireEvent.keyDown(window, { key: 'G', code: 'KeyG' });
+    fireEvent.keyUp(window, { key: 'G', code: 'KeyG' });
+    fireEvent.click(screen.getByRole('button', { name: '结束录制' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+
+    expect(confirmed?.steps[0].coordinate).toEqual({ x: 311, y: 340 });
+    expect(confirmed?.steps[0].input).toEqual(
+      expect.arrayContaining([
+        { kind: 'key', key: 'G', pressed: true },
+        { kind: 'key', key: 'G', pressed: false },
+      ]),
+    );
   });
 
   test('reads the player anchor through the selected template before recording', async () => {

@@ -16,6 +16,7 @@
     "@chakra-ui/react": "catalog:app",
     "@emotion/react": "catalog:app",
     "@tanstack/ai": "catalog:app",
+    "@tanstack/react-hotkeys": "catalog:app",
     "@tanstack/react-query": "catalog:app",
     "@tanstack/react-router": "catalog:app",
     "@tanstack/react-store": "catalog:app",
