@@ -570,12 +570,14 @@ mod tests {
                                 id: StepId::from("step-1"),
                                 name: "点击「传送员」".into(),
                                 coordinate: Some(Point { x: 311, y: 340 }),
+                                delay_ms: Some(500),
                                 input: None,
                             },
                             Step {
                                 id: StepId::from("step-2"),
                                 name: "按 F2 打开背包".into(),
                                 coordinate: None,
+                                delay_ms: None,
                                 input: Some(vec![
                                     InputEvent::Key {
                                         key: "F2".into(),
@@ -644,6 +646,10 @@ mod tests {
             311
         );
         assert_eq!(
+            json["routePlan"]["routes"][0]["stages"][0]["steps"][0]["delayMs"],
+            500
+        );
+        assert_eq!(
             json["routePlan"]["routes"][0]["stages"][0]["steps"][1]["input"][0]["kind"],
             "key"
         );
@@ -698,6 +704,7 @@ mod tests {
             id: StepId::from("step-both"),
             name: "先点坐标再用快捷键".into(),
             coordinate: Some(Point { x: 128, y: 96 }),
+            delay_ms: Some(300),
             input: Some(vec![InputEvent::Key {
                 key: "F2".into(),
                 pressed: true,
@@ -710,6 +717,50 @@ mod tests {
         let step = &json["routePlan"]["routes"][0]["stages"][0]["steps"][2];
         assert_eq!(step["coordinate"]["x"], 128);
         assert_eq!(step["input"][0]["key"], "F2");
+    }
+
+    #[test]
+    fn delay_alone_satisfies_the_step_requirement() {
+        let mut plan = sample_plan();
+        plan.route_plan.routes[0].stages[0].steps.push(Step {
+            id: StepId::from("step-delay"),
+            name: "等待 1200 ms 后继续".into(),
+            coordinate: None,
+            delay_ms: Some(1200),
+            input: None,
+        });
+
+        assert!(plan.validate().is_ok());
+        let json = serde_json::to_value(&plan).expect("方案应能序列化");
+        let step = &json["routePlan"]["routes"][0]["stages"][0]["steps"][2];
+        assert_eq!(step["delayMs"], 1200);
+        assert!(step["input"].is_null());
+    }
+
+    #[test]
+    fn zero_delay_does_not_count_as_a_recording() {
+        let mut plan = sample_plan();
+        plan.route_plan.routes[0].stages[0].steps.push(Step {
+            id: StepId::from("step-zero-delay"),
+            name: "零延迟".into(),
+            coordinate: None,
+            delay_ms: Some(0),
+            input: None,
+        });
+
+        assert!(matches!(
+            plan.validate(),
+            Err(PlanError::StepWithoutAction(id)) if id == "step-zero-delay"
+        ));
+    }
+
+    #[test]
+    fn input_events_no_longer_carry_delay() {
+        let json = serde_json::json!({
+            "kind": "delay",
+            "milliseconds": 500
+        });
+        assert!(serde_json::from_value::<InputEvent>(json).is_err());
     }
 
     #[test]
@@ -736,6 +787,7 @@ mod tests {
             id: StepId::from("step-empty"),
             name: "空步骤".into(),
             coordinate: None,
+            delay_ms: None,
             input: None,
         });
 
@@ -752,6 +804,7 @@ mod tests {
             id: StepId::from("step-empty-input"),
             name: "空键鼠".into(),
             coordinate: None,
+            delay_ms: None,
             input: Some(Vec::new()),
         });
 

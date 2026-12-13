@@ -34,11 +34,10 @@ import {
   hasKeyMouseInput,
   keyEventsAt,
   mouseButtonFromEvent,
+  recordedDelay,
   summarizeInput,
   summarizeInputActions,
   type TimedInputEvent,
-  totalDelay,
-  withDelays,
 } from '../../app/inputRecording';
 import { planApi } from '../../app/planApi';
 import type {
@@ -843,20 +842,18 @@ export function StageDialog({
   const inputCount = steps.filter((step) =>
     hasKeyMouseInput(step.input),
   ).length;
-  const delayCount = steps.filter((step) => totalDelay(step.input) > 0).length;
+  const delayCount = steps.filter((step) => (step.delayMs ?? 0) > 0).length;
   const readyStepCount = steps.filter(
     (step) =>
       Boolean(step.coordinate) ||
       hasKeyMouseInput(step.input) ||
-      totalDelay(step.input) > 0,
+      (step.delayMs ?? 0) > 0,
   ).length;
   const allStepsReady = steps.length > 0 && readyStepCount === steps.length;
   const delayEditorStep = delayEditor?.stepId
     ? steps.find((step) => step.id === delayEditor.stepId)
     : undefined;
-  const delayEditorHasDelay = Boolean(
-    delayEditorStep && totalDelay(delayEditorStep.input) > 0,
-  );
+  const delayEditorHasDelay = (delayEditorStep?.delayMs ?? 0) > 0;
 
   const updateStepName = (stepId: string, nextName: string) => {
     setSteps((current) =>
@@ -873,23 +870,25 @@ export function StageDialog({
     setSteps((current) =>
       current.flatMap((step) => {
         if (step.id !== stepId) return [step];
-        const input = (step.input ?? []).filter((event) => {
-          if (part === 'input') return event.kind === 'delay';
-          if (part === 'delay') return event.kind !== 'delay';
-          return true;
-        });
         const coordinate = part === 'coordinate' ? null : step.coordinate;
-        const nextInput = input.length > 0 ? input : null;
-        if (!coordinate && !nextInput) return [];
+        const rawInput =
+          part === 'input'
+            ? null
+            : step.input && step.input.length > 0
+              ? step.input
+              : null;
+        const delayMs = part === 'delay' ? null : (step.delayMs ?? null);
+        if (!coordinate && !rawInput && !(delayMs && delayMs > 0)) return [];
         return [
           {
             ...step,
             coordinate,
-            input: nextInput,
+            input: rawInput,
+            delayMs,
             name:
               part === 'delay' && isAutoDelayName(step.name)
-                ? nextInput
-                  ? summarizeInput(nextInput)
+                ? rawInput
+                  ? summarizeInput(rawInput)
                   : '点击地图坐标'
                 : step.name,
           },
@@ -905,7 +904,7 @@ export function StageDialog({
     }
     const targetId = stepId ?? selectedStepId ?? null;
     const step = steps.find((item) => item.id === targetId);
-    const current = step ? totalDelay(step.input) : 0;
+    const current = step?.delayMs ?? 0;
     setDelayDraft(String(current > 0 ? current : 300));
     setDelayError(null);
     setDelayEditor({ stepId: targetId });
@@ -922,17 +921,13 @@ export function StageDialog({
       return;
     }
     const targetId = delayEditor?.stepId ?? null;
-    const delayEvent: InputEvent = { kind: 'delay', milliseconds };
     if (targetId) {
       setSteps((current) =>
         current.map((step) => {
           if (step.id !== targetId) return step;
-          const rest = (step.input ?? []).filter(
-            (event) => event.kind !== 'delay',
-          );
           return {
             ...step,
-            input: [...rest, delayEvent],
+            delayMs: milliseconds,
             name: isAutoDelayName(step.name)
               ? `等待 ${milliseconds} ms 后继续`
               : step.name,
@@ -949,7 +944,8 @@ export function StageDialog({
           id,
           name: `等待 ${milliseconds} ms 后继续`,
           coordinate: null,
-          input: [delayEvent],
+          delayMs: milliseconds,
+          input: null,
         },
       ]);
       setSelectedStepId(id);
@@ -964,15 +960,13 @@ export function StageDialog({
       setSteps((current) =>
         current.flatMap((step) => {
           if (step.id !== targetId) return [step];
-          const input = (step.input ?? []).filter(
-            (event) => event.kind !== 'delay',
-          );
-          const nextInput = input.length > 0 ? input : null;
+          const nextInput =
+            step.input && step.input.length > 0 ? step.input : null;
           if (!step.coordinate && !nextInput) return [];
           return [
             {
               ...step,
-              input: nextInput,
+              delayMs: null,
               name: isAutoDelayName(step.name)
                 ? nextInput
                   ? summarizeInput(nextInput)
@@ -1011,7 +1005,9 @@ export function StageDialog({
   const finishInputRecording = useCallback(() => {
     if (!inputRecordingRef.current) return;
     const targetId = inputRecording?.targetId ?? null;
-    const recorded = withDelays(recordedInputRef.current);
+    const timed = recordedInputRef.current;
+    const recorded = timed.map((item) => item.event);
+    const measuredDelay = recordedDelay(timed);
     inputRecordingRef.current = false;
     previousHeldRef.current = [];
     recordedInputRef.current = [];
@@ -1027,22 +1023,17 @@ export function StageDialog({
       targetId
         ? current.map((step) => {
             if (step.id !== targetId) return step;
-            const existingDelay = totalDelay(step.input);
-            const input =
-              existingDelay > 0
-                ? [
-                    ...recorded,
-                    {
-                      kind: 'delay' as const,
-                      milliseconds: existingDelay,
-                    },
-                  ]
-                : recorded;
             return {
               ...step,
-              input,
+              input: recorded,
+              delayMs:
+                step.delayMs && step.delayMs > 0
+                  ? step.delayMs
+                  : measuredDelay > 0
+                    ? measuredDelay
+                    : null,
               name: isAutoDelayName(step.name)
-                ? summarizeInput(input)
+                ? summarizeInput(recorded)
                 : step.name,
             };
           })
@@ -1052,20 +1043,17 @@ export function StageDialog({
               id: newStepId,
               name: summarizeInput(recorded),
               coordinate: null,
+              delayMs: measuredDelay > 0 ? measuredDelay : null,
               input: recorded,
             },
           ],
     );
     setSelectedStepId(targetId ?? newStepId);
-    const actionCount = recorded.filter(
-      (event) => event.kind !== 'delay',
-    ).length;
-    const delay = totalDelay(recorded);
     pushToast('已录制键鼠', {
       description:
-        delay > 0
-          ? `${actionCount} 个操作 · 间隔 ${formatDelay(delay)}`
-          : `${actionCount} 个操作 · 无间隔延迟`,
+        measuredDelay > 0
+          ? `${recorded.length} 个操作 · 间隔 ${formatDelay(measuredDelay)}`
+          : `${recorded.length} 个操作 · 无间隔延迟`,
     });
   }, [inputRecording, pushToast]);
 
@@ -1613,12 +1601,8 @@ export function StageDialog({
                   正在录制键鼠
                 </Text>
                 <Text fontSize="9px" color="textFaint" whiteSpace="nowrap">
-                  {
-                    recordedInput.filter((item) => item.event.kind !== 'delay')
-                      .length
-                  }{' '}
-                  个操作 · 延迟{' '}
-                  {formatDelay(totalDelay(withDelays(recordedInput)))}
+                  {recordedInput.length} 个操作 · 延迟{' '}
+                  {formatDelay(recordedDelay(recordedInput))}
                   {heldKeys.length > 0
                     ? ` · 按住 ${heldKeys.map(displayKeyName).join(' + ')}`
                     : ''}
@@ -1648,7 +1632,7 @@ export function StageDialog({
                 const actions = summarizeInputActions(step.input);
                 const hasCoordinate = Boolean(step.coordinate);
                 const hasInput = hasKeyMouseInput(step.input);
-                const delay = totalDelay(step.input);
+                const delay = step.delayMs ?? 0;
                 const selected = selectedStepId === step.id;
                 return (
                   <Flex

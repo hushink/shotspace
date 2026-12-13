@@ -165,6 +165,14 @@ fn to_u8(value: i64, field: &'static str) -> Result<u8, StoreError> {
     u8::try_from(value).map_err(|_| StoreError::InvalidData(format!("{field} 超出范围")))
 }
 
+fn to_u64(value: i64, field: &'static str) -> Result<u64, StoreError> {
+    u64::try_from(value).map_err(|_| StoreError::InvalidData(format!("{field} 超出范围")))
+}
+
+fn delay_to_i64(value: u64) -> Result<i64, StoreError> {
+    i64::try_from(value).map_err(|_| StoreError::InvalidData("步骤延迟超出范围".into()))
+}
+
 fn rotation_mode_to_str(mode: RouteRotationMode) -> &'static str {
     match mode {
         RouteRotationMode::Sequential => "sequential",
@@ -345,6 +353,7 @@ async fn insert_steps<C: ConnectionTrait>(
             None => (None, None),
         };
         let input_json = step.input.as_ref().map(to_json).transpose()?;
+        let delay_ms = step.delay_ms.map(delay_to_i64).transpose()?;
         step::ActiveModel {
             stage_ref: Set(stage_ref),
             step_id: Set(step.id.0.clone()),
@@ -352,6 +361,7 @@ async fn insert_steps<C: ConnectionTrait>(
             position: Set(position as i64),
             coordinate_x: Set(coordinate_x),
             coordinate_y: Set(coordinate_y),
+            delay_ms: Set(delay_ms),
             input_json: Set(input_json),
             ..Default::default()
         }
@@ -443,10 +453,16 @@ fn step_from_row(row: step::Model) -> Result<Step, StoreError> {
         .input_json
         .map(|json| from_json::<Vec<InputEvent>>(&json))
         .transpose()?;
+    let delay_ms = row
+        .delay_ms
+        .map(|value| to_u64(value, "步骤延迟"))
+        .transpose()?
+        .filter(|milliseconds| *milliseconds > 0);
     Ok(Step {
         id: StepId::from(row.step_id),
         name: row.name,
         coordinate,
+        delay_ms,
         input,
     })
 }
@@ -1090,6 +1106,7 @@ impl Database {
             None => (None, None),
         };
         let input_json = step.input.as_ref().map(to_json).transpose()?;
+        let delay_ms = step.delay_ms.map(delay_to_i64).transpose()?;
 
         if let Some(row) = step::Entity::find()
             .filter(step::COLUMN.stage_ref.eq(stage_ref))
@@ -1101,6 +1118,7 @@ impl Database {
             active.name = Set(step.name.clone());
             active.coordinate_x = Set(coordinate_x);
             active.coordinate_y = Set(coordinate_y);
+            active.delay_ms = Set(delay_ms);
             active.input_json = Set(input_json);
             active.update(&transaction).await?;
         } else {
@@ -1117,6 +1135,7 @@ impl Database {
                 position: Set(position),
                 coordinate_x: Set(coordinate_x),
                 coordinate_y: Set(coordinate_y),
+                delay_ms: Set(delay_ms),
                 input_json: Set(input_json),
                 ..Default::default()
             }
@@ -1362,19 +1381,18 @@ mod tests {
                     id: StepId::from("step-1"),
                     name: "点击".into(),
                     coordinate: Some(Point { x: 10, y: 20 }),
+                    delay_ms: Some(500),
                     input: None,
                 },
                 Step {
                     id: StepId::from("step-2"),
                     name: "按键".into(),
                     coordinate: None,
-                    input: Some(vec![
-                        InputEvent::Key {
-                            key: "F2".into(),
-                            pressed: true,
-                        },
-                        InputEvent::Delay { milliseconds: 100 },
-                    ]),
+                    delay_ms: None,
+                    input: Some(vec![InputEvent::Key {
+                        key: "F2".into(),
+                        pressed: true,
+                    }]),
                 },
             ],
         });
@@ -1454,12 +1472,14 @@ mod tests {
                     id: StepId::from("step-1"),
                     name: "一".into(),
                     coordinate: Some(Point { x: 1, y: 2 }),
+                    delay_ms: None,
                     input: None,
                 },
                 Step {
                     id: StepId::from("step-1"),
                     name: "二".into(),
                     coordinate: Some(Point { x: 3, y: 4 }),
+                    delay_ms: None,
                     input: None,
                 },
             ],
@@ -1502,12 +1522,14 @@ mod tests {
             id: StepId::from("step-1"),
             name: "点击".into(),
             coordinate: Some(Point { x: 1, y: 2 }),
+            delay_ms: Some(300),
             input: None,
         };
         let second = Step {
             id: StepId::from("step-2"),
             name: "按键".into(),
             coordinate: None,
+            delay_ms: None,
             input: Some(vec![InputEvent::Key {
                 key: "F2".into(),
                 pressed: true,
@@ -1568,6 +1590,7 @@ mod tests {
             id: StepId::from(""),
             name: "空 ID".into(),
             coordinate: Some(Point { x: 1, y: 2 }),
+            delay_ms: None,
             input: None,
         };
         assert_eq!(
@@ -1581,6 +1604,7 @@ mod tests {
             id: StepId::from("step-1"),
             name: "无动作".into(),
             coordinate: None,
+            delay_ms: None,
             input: Some(Vec::new()),
         };
         assert_eq!(

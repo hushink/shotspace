@@ -22,6 +22,8 @@ pub struct Model {
     pub coordinate_x: Option<i64>,
     /// 点击坐标 Y。
     pub coordinate_y: Option<i64>,
+    /// 步骤执行后等待（毫秒）。
+    pub delay_ms: Option<i64>,
     /// 键鼠事件（JSON 数组）。
     pub input_json: Option<String>,
     /// 所属环节。

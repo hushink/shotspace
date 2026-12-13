@@ -207,7 +207,7 @@ impl Stage {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-/// 步骤：坐标与键鼠录制可同时存在，但至少一项。
+/// 步骤：坐标、键鼠录制与延迟可同时存在，但至少一项。
 pub struct Step {
     /// 步骤唯一标识。
     pub id: StepId,
@@ -215,14 +215,24 @@ pub struct Step {
     pub name: String,
     /// 叠层圈选经人物坐标锚点换算后的地图格坐标。
     pub coordinate: Option<Point>,
+    /// 执行后等待的毫秒数；与坐标、键鼠平级。
+    #[serde(default)]
+    pub delay_ms: Option<u64>,
     /// 键盘 / 鼠标录制序列。
     pub input: Option<Vec<InputEvent>>,
 }
 
 impl Step {
-    /// 坐标与键鼠可同时存在；至少一项且键鼠序列不能为空。
+    /// 是否配置了大于 0 的步骤延迟。
+    pub fn has_delay(&self) -> bool {
+        self.delay_ms.is_some_and(|milliseconds| milliseconds > 0)
+    }
+
+    /// 坐标、键鼠与延迟可同时存在；至少一项且键鼠序列不能为空。
     pub fn has_recording(&self) -> bool {
-        self.coordinate.is_some() || self.input.as_ref().is_some_and(|events| !events.is_empty())
+        self.coordinate.is_some()
+            || self.has_delay()
+            || self.input.as_ref().is_some_and(|events| !events.is_empty())
     }
 }
 
@@ -253,11 +263,6 @@ pub enum InputEvent {
         button: MouseButton,
         /// true = 按下，false = 抬起。
         pressed: bool,
-    },
-    /// 事件间延迟。
-    Delay {
-        /// 毫秒数。
-        milliseconds: u64,
     },
 }
 

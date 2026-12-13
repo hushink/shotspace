@@ -272,8 +272,7 @@ export type MouseButton = 'left' | 'right' | 'middle';
 
 export type InputEvent =
   | { kind: 'key'; key: string; pressed: boolean }
-  | { kind: 'mouseButton'; button: MouseButton; pressed: boolean }
-  | { kind: 'delay'; milliseconds: number };
+  | { kind: 'mouseButton'; button: MouseButton; pressed: boolean };
 
 export interface Point {
   x: number;
@@ -284,6 +283,7 @@ export interface Step {
   id: StepId;
   name: string;
   coordinate?: Point | null;
+  delayMs?: number | null;
   input?: InputEvent[] | null;
 }
 

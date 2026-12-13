@@ -869,9 +869,7 @@ describe('stage recording', () => {
         { kind: 'mouseButton', button: 'left', pressed: false },
       ]),
     );
-    expect(
-      input.some((event) => event.kind === 'delay' && event.milliseconds >= 50),
-    ).toBe(true);
+    expect(confirmed?.steps[0].delayMs).toBeGreaterThanOrEqual(50);
   });
 
   test('sets and overwrites a step delay from the design controls', async () => {
@@ -964,12 +962,12 @@ describe('stage recording', () => {
                   id: 'step-1',
                   name: '组合步骤',
                   coordinate: { x: 128, y: 96 },
+                  delayMs: 500,
                   input: [
                     { kind: 'key', key: 'Control', pressed: true },
                     { kind: 'key', key: 'F2', pressed: true },
                     { kind: 'key', key: 'F2', pressed: false },
                     { kind: 'key', key: 'Control', pressed: false },
-                    { kind: 'delay', milliseconds: 500 },
                   ],
                 },
               ],

@@ -53,24 +53,21 @@ export function keyEventsAt(
   ];
 }
 
-/** 按录制时间插入延迟事件；过短的间隔不记录。 */
-export function withDelays(
+/** 汇总录制中达到阈值的事件间隔，作为步骤级延迟。 */
+export function recordedDelay(
   events: readonly TimedInputEvent[],
   minDelayMs = MIN_RECORDED_DELAY_MS,
-): InputEvent[] {
-  const result: InputEvent[] = [];
+): number {
+  let total = 0;
   let previousAt: number | null = null;
   for (const item of events) {
     if (previousAt !== null) {
       const delay = Math.round(item.at - previousAt);
-      if (delay >= minDelayMs) {
-        result.push({ kind: 'delay', milliseconds: delay });
-      }
+      if (delay >= minDelayMs) total += delay;
     }
-    result.push(item.event);
     previousAt = item.at;
   }
-  return result;
+  return total;
 }
 
 /** 浏览器 MouseEvent.button 映射到方案模型。 */
@@ -79,15 +76,6 @@ export function mouseButtonFromEvent(button: number): MouseButton | null {
   if (button === 1) return 'middle';
   if (button === 2) return 'right';
   return null;
-}
-
-/** 键鼠序列中的延迟总时长。 */
-export function totalDelay(input?: readonly InputEvent[] | null): number {
-  return (input ?? []).reduce(
-    (total, event) =>
-      event.kind === 'delay' ? total + event.milliseconds : total,
-    0,
-  );
 }
 
 /** 延迟的紧凑显示，与设计图一致始终使用毫秒。 */

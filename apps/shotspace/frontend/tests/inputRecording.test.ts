@@ -5,10 +5,9 @@ import {
   hasKeyMouseInput,
   keyEventsAt,
   mouseButtonFromEvent,
+  recordedDelay,
   summarizeInput,
   summarizeInputActions,
-  totalDelay,
-  withDelays,
 } from '../src/app/inputRecording';
 import type { InputEvent } from '../src/app/planTypes';
 
@@ -31,32 +30,27 @@ describe('input recording', () => {
     ]);
   });
 
-  test('inserts delays between recordings above the threshold', () => {
-    const events = withDelays(
-      [
-        {
-          at: 60,
-          event: { kind: 'key', key: 'F2', pressed: true },
+  test('sums recorded intervals above the threshold', () => {
+    const events = [
+      {
+        at: 60,
+        event: { kind: 'key' as const, key: 'F2', pressed: true },
+      },
+      {
+        at: 140,
+        event: { kind: 'key' as const, key: 'F2', pressed: false },
+      },
+      {
+        at: 220,
+        event: {
+          kind: 'mouseButton' as const,
+          button: 'left' as const,
+          pressed: true,
         },
-        {
-          at: 120,
-          event: { kind: 'key', key: 'F2', pressed: false },
-        },
-        {
-          at: 180,
-          event: { kind: 'mouseButton', button: 'left', pressed: true },
-        },
-      ],
-      40,
-    );
+      },
+    ];
 
-    expect(events).toEqual([
-      { kind: 'key', key: 'F2', pressed: true },
-      { kind: 'delay', milliseconds: 60 },
-      { kind: 'key', key: 'F2', pressed: false },
-      { kind: 'delay', milliseconds: 60 },
-      { kind: 'mouseButton', button: 'left', pressed: true },
-    ]);
+    expect(recordedDelay(events, 40)).toBe(160);
   });
 
   test('maps browser mouse buttons and ignores the rest', () => {
@@ -66,16 +60,13 @@ describe('input recording', () => {
     expect(mouseButtonFromEvent(4)).toBeNull();
   });
 
-  test('summarizes total delays and the first action', () => {
+  test('formats delays in milliseconds and summarizes the full sequence', () => {
     const input: InputEvent[] = [
       { kind: 'key', key: 'F2', pressed: true },
-      { kind: 'delay', milliseconds: 320 },
       { kind: 'key', key: 'F2', pressed: false },
-      { kind: 'delay', milliseconds: 80 },
       { kind: 'mouseButton', button: 'left', pressed: true },
     ];
 
-    expect(totalDelay(input)).toBe(400);
     expect(formatDelay(400)).toBe('400 ms');
     expect(formatDelay(1200)).toBe('1200 ms');
     expect(summarizeInput(input)).toBe('键鼠 F2 + 左键');
@@ -118,16 +109,16 @@ describe('input recording', () => {
     expect(summarizeInputActions([])).toBeNull();
   });
 
-  test('distinguishes key/mouse input from delay-only input', () => {
+  test('detects key and mouse input', () => {
+    expect(hasKeyMouseInput([{ kind: 'key', key: 'F2', pressed: true }])).toBe(
+      true,
+    );
     expect(
       hasKeyMouseInput([
-        { kind: 'key', key: 'F2', pressed: true },
-        { kind: 'delay', milliseconds: 500 },
+        { kind: 'mouseButton', button: 'right', pressed: true },
       ]),
     ).toBe(true);
-    expect(hasKeyMouseInput([{ kind: 'delay', milliseconds: 500 }])).toBe(
-      false,
-    );
+    expect(hasKeyMouseInput([])).toBe(false);
     expect(hasKeyMouseInput(null)).toBe(false);
   });
 });
