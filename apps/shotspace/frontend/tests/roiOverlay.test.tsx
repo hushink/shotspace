@@ -995,7 +995,50 @@ describe('stage recording', () => {
     expect(screen.getByTestId('stage-step-summary')).toHaveTextContent('0 步');
   });
 
-  test('escape cancels input recording without closing the dialog', async () => {
+  test('records ESC and right mouse while keeping the dialog open', async () => {
+    let confirmed: { steps: Step[] } | null = null;
+    render(
+      <ChakraProvider value={system}>
+        <ToastProvider>
+          <StageDialog
+            mode="new"
+            templates={makePlanFixture().mapTemplates}
+            onClose={() => undefined}
+            onConfirm={(value) => {
+              confirmed = value;
+            }}
+          />
+        </ToastProvider>
+      </ChakraProvider>,
+    );
+
+    fireEvent.click(screen.getAllByRole('button', { name: '录制键鼠' })[0]);
+    fireEvent.keyDown(document.body, { key: 'Escape', code: 'Escape' });
+    fireEvent.keyUp(document.body, { key: 'Escape', code: 'Escape' });
+    fireEvent.mouseDown(window, { button: 2 });
+    fireEvent.mouseUp(window, { button: 2 });
+    await settle();
+
+    expect(screen.getByText('正在录制键鼠')).toBeInTheDocument();
+    expect(
+      screen.getByRole('dialog', { name: '新建环节' }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '结束录制' }));
+    expect(screen.getByText('Escape + 右键')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '创建环节' }));
+
+    expect(confirmed?.steps[0].input).toEqual(
+      expect.arrayContaining([
+        { kind: 'key', key: 'Escape', pressed: true },
+        { kind: 'key', key: 'Escape', pressed: false },
+        { kind: 'mouseButton', button: 'right', pressed: true },
+        { kind: 'mouseButton', button: 'right', pressed: false },
+      ]),
+    );
+  });
+
+  test('cancels input recording from the cancel button', async () => {
     render(
       <ChakraProvider value={system}>
         <ToastProvider>
@@ -1010,15 +1053,14 @@ describe('stage recording', () => {
     );
 
     fireEvent.click(screen.getAllByRole('button', { name: '录制键鼠' })[0]);
-    fireEvent.keyDown(window, { key: 'Escape', code: 'Escape' });
+    fireEvent.keyDown(window, { key: 'F2', code: 'F2' });
+    fireEvent.keyUp(window, { key: 'F2', code: 'F2' });
+    fireEvent.click(screen.getByRole('button', { name: '取消录制' }));
     await settle();
 
     expect(screen.queryByText('正在录制键鼠')).toBeNull();
-    expect(
-      screen.getByRole('dialog', { name: '新建环节' }),
-    ).toBeInTheDocument();
     expect(screen.getByText('已取消键鼠录制')).toBeInTheDocument();
-    fireEvent.keyUp(window, { key: 'Escape', code: 'Escape' });
+    expect(screen.getByTestId('stage-step-summary')).toHaveTextContent('0 步');
   });
 
   test('re-records an existing step and keeps its coordinate', async () => {

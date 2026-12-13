@@ -29,6 +29,7 @@ import {
   useState,
 } from 'react';
 import {
+  displayKeyName,
   formatDelay,
   hasKeyMouseInput,
   keyEventsAt,
@@ -1082,16 +1083,6 @@ export function StageDialog({
       );
       previousHeldRef.current = next;
       if (events.length === 0) return;
-      const escapePressed = events.some(
-        (item) =>
-          item.event.kind === 'key' &&
-          item.event.key === 'Escape' &&
-          item.event.pressed,
-      );
-      if (escapePressed) {
-        cancelInputRecording();
-        return;
-      }
       recordedInputRef.current = [...recordedInputRef.current, ...events];
       setRecordedInput(recordedInputRef.current);
     });
@@ -1118,10 +1109,6 @@ export function StageDialog({
       if (isRecorderControl(event)) return;
       event.preventDefault();
       event.stopPropagation();
-      if (event.button === 2) {
-        cancelInputRecording();
-        return;
-      }
       const button = mouseButtonFromEvent(event.button);
       if (!button) return;
       recordedMouseButtonsRef.current.add(event.button);
@@ -1152,7 +1139,8 @@ export function StageDialog({
     };
   }, [inputRecording, cancelInputRecording]);
 
-  useHotkey('Escape', () => cancelInputRecording(), {
+  // 录制中拦截 ESC，避免关闭环节对话框；ESC 本身仍由 KeyStateTracker 录入。
+  useHotkey('Escape', () => undefined, {
     enabled: inputRecording !== null,
     capture: true,
     preventDefault: true,
@@ -1631,12 +1619,21 @@ export function StageDialog({
                   }{' '}
                   个操作 · 延迟{' '}
                   {formatDelay(totalDelay(withDelays(recordedInput)))}
-                  {heldKeys.length > 0 ? ` · 按住 ${heldKeys.join(' + ')}` : ''}
+                  {heldKeys.length > 0
+                    ? ` · 按住 ${heldKeys.map(displayKeyName).join(' + ')}`
+                    : ''}
                 </Text>
                 <Box flex="1" />
                 <Text fontSize="9px" color="textFaint" whiteSpace="nowrap">
-                  ESC / 鼠标右键取消
+                  ESC / 右键均会录入
                 </Text>
+                <KButton
+                  size="xs"
+                  variant="ghost"
+                  onClick={cancelInputRecording}
+                >
+                  取消录制
+                </KButton>
                 <KButton
                   size="xs"
                   variant="danger"
@@ -1828,9 +1825,9 @@ export function StageDialog({
             </chakra.button>
           </Flex>
           <Text fontSize="10px" color="textFaint" lineHeight="1.7">
-            点「录制坐标」「录制键鼠」开始录制，结束后自动新增一条步骤并填入数据；录制中按
+            点「录制坐标」「录制键鼠」开始录制，结束后自动新增一条步骤并填入数据；录制中
             ESC
-            或鼠标右键取消，二者为保留键、不能录制进步骤。一个步骤可同时有坐标、键鼠与
+            与鼠标右键会作为普通输入记录，点「取消录制」放弃本次录制。一个步骤可同时有坐标、键鼠与
             延迟，三者至少留一项；「设置延迟」给当前步骤加时间，「重录…」「改延迟」覆盖已有值，在标签上双击即移除该项。
           </Text>
         </Flex>
