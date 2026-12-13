@@ -1,0 +1,171 @@
+use serde::{Deserialize, Serialize};
+
+use super::ids::{RouteId, StageId, StepId, TemplateId};
+use super::time::TimeWindow;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+/// 路线间轮转模式。
+pub enum RouteRotationMode {
+    /// 按路线顺序轮转。
+    Sequential,
+    /// 在启用的路线间随机抽取。
+    Random,
+    /// 按收益 / 时段 / 失败率由 AI 择优。
+    Ai,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+/// 路线间轮转策略。
+pub struct RotationStrategy {
+    /// 轮转模式。
+    pub mode: RouteRotationMode,
+    /// 是否无限循环。
+    pub loop_forever: bool,
+    /// 失败重试次数。
+    pub retries: u8,
+    /// 是否允许路线覆盖窗口槽位分配（设计稿「Slot 覆盖 · 允许」）。
+    pub allow_slot_override: bool,
+}
+
+impl Default for RotationStrategy {
+    fn default() -> Self {
+        Self {
+            mode: RouteRotationMode::Sequential,
+            loop_forever: true,
+            retries: 2,
+            allow_slot_override: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+/// 一条进图路线。
+pub struct Route {
+    /// 路线唯一标识。
+    pub id: RouteId,
+    /// 路线名称（≤16 字）。
+    pub name: String,
+    /// 是否启用；关闭后不参与轮转。
+    pub enabled: bool,
+    /// 生效时段；留空表示不限时段。
+    pub time_window: Option<TimeWindow>,
+    /// 环节从属于路线，`Vec` 顺序即线内执行顺序。
+    pub stages: Vec<Stage>,
+}
+
+/// 进图路线：路线间轮转策略 + 路线列表。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutePlan {
+    /// 路线间轮转策略。
+    pub rotation: RotationStrategy,
+    /// 路线列表；顺序即轮转顺序。
+    pub routes: Vec<Route>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+/// 环节类型（设计稿：传送 / 挂机 / 购物 / 拾物 / 回城 / 其他）。
+pub enum StageKind {
+    /// 传送。
+    Transfer,
+    /// 挂机。
+    Grind,
+    /// 购物。
+    Purchase,
+    /// 拾物。
+    Loot,
+    /// 回城。
+    Return,
+    /// 其他。
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+/// 环节：属于某条路线，线内按步骤顺序执行。
+pub struct Stage {
+    /// 环节唯一标识。
+    pub id: StageId,
+    /// 环节名称（≤24 字）。
+    pub name: String,
+    /// 环节类型。
+    pub kind: StageKind,
+    /// 当前地图名（如「★元素王座★」）。
+    pub map_name: String,
+    /// 绑定的地图模板；留空表示使用方案默认模板。
+    pub template_id: Option<TemplateId>,
+    /// 步骤列表；至少 1 条，顺序即执行顺序。
+    pub steps: Vec<Step>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+/// 步骤：坐标与键鼠录制可同时存在，但至少一项。
+pub struct Step {
+    /// 步骤唯一标识。
+    pub id: StepId,
+    /// 步骤说明（如「点击传送员」）。
+    pub name: String,
+    /// 叠层圈选得到的窗口坐标。
+    pub coordinate: Option<Point>,
+    /// 键盘 / 鼠标录制序列。
+    pub input: Option<Vec<InputEvent>>,
+}
+
+impl Step {
+    /// 坐标与键鼠可同时存在；至少一项且键鼠序列不能为空。
+    pub fn has_recording(&self) -> bool {
+        self.coordinate.is_some() || self.input.as_ref().is_some_and(|events| !events.is_empty())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+/// 窗口坐标点（左上角为原点）。
+pub struct Point {
+    /// X 坐标。
+    pub x: u32,
+    /// Y 坐标。
+    pub y: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+/// 键鼠录制事件。
+pub enum InputEvent {
+    /// 键盘按键。
+    Key {
+        /// 键名（如 `F2`）。
+        key: String,
+        /// true = 按下，false = 抬起。
+        pressed: bool,
+    },
+    /// 鼠标按钮。
+    MouseButton {
+        /// 按钮。
+        button: MouseButton,
+        /// true = 按下，false = 抬起。
+        pressed: bool,
+    },
+    /// 事件间延迟。
+    Delay {
+        /// 毫秒数。
+        milliseconds: u64,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+/// 鼠标按钮。
+pub enum MouseButton {
+    /// 左键。
+    Left,
+    /// 右键（录制时保留为取消键）。
+    Right,
+    /// 中键。
+    Middle,
+}

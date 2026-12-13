@@ -1,5 +1,7 @@
 mod commands;
 mod db;
+mod entity;
+mod models;
 
 use tauri::Manager;
 
@@ -22,20 +24,21 @@ pub fn run() {
                 .map_err(|error| std::io::Error::other(error.to_string()))?;
             std::fs::create_dir_all(&data_dir)?;
             let database =
-                Database::open(&data_dir.join("keygen.sqlite3")).map_err(std::io::Error::other)?;
+                tauri::async_runtime::block_on(Database::open(&data_dir.join("keygen.sqlite3")))
+                    .map_err(std::io::Error::other)?;
             app.manage(database);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             greet,
-            commands::load_store,
-            commands::save_store,
-            commands::issue_license,
-            commands::delete_license,
-            commands::delete_customer,
-            commands::export_store,
-            commands::import_store,
-            commands::verify_license
+            commands::store::load_store,
+            commands::store::save_store,
+            commands::license::issue_license,
+            commands::license::delete_license,
+            commands::customer::delete_customer,
+            commands::store::export_store,
+            commands::store::import_store,
+            commands::license::verify_license
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

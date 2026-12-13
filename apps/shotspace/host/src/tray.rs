@@ -1,11 +1,11 @@
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Serialize;
 use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindowBuilder, Wry,
     image::Image,
     tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindowBuilder, Wry,
 };
 
 pub const TRAY_ID: &str = "main-tray";
@@ -126,24 +126,20 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .on_tray_icon_event(handle_tray_event)
         .build(app)?;
 
-    WebviewWindowBuilder::new(
-        app,
-        TRAY_WINDOW_LABEL,
-        WebviewUrl::App("index.html".into()),
-    )
-    .title("传奇助手")
-    .inner_size(TRAY_MENU_WIDTH, TRAY_MENU_HEIGHT)
-    .resizable(false)
-    .decorations(false)
-    .transparent(true)
-    .background_color(tauri::window::Color(0, 0, 0, 0))
-    .always_on_top(true)
-    .skip_taskbar(true)
-    .shadow(false)
-    .visible(false)
-    .focused(true)
-    .initialization_script("window.__SHOTSPACE_TRAY__ = true;")
-    .build()?;
+    WebviewWindowBuilder::new(app, TRAY_WINDOW_LABEL, WebviewUrl::App("index.html".into()))
+        .title("传奇助手")
+        .inner_size(TRAY_MENU_WIDTH, TRAY_MENU_HEIGHT)
+        .resizable(false)
+        .decorations(false)
+        .transparent(true)
+        .background_color(tauri::window::Color(0, 0, 0, 0))
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .shadow(false)
+        .visible(false)
+        .focused(true)
+        .initialization_script("window.__SHOTSPACE_TRAY__ = true;")
+        .build()?;
 
     app.manage(TrayRuntime {
         tray,

@@ -2,99 +2,19 @@
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{Duration, Local, NaiveDate};
-use rusqlite::{Connection, params};
+use sea_orm::{
+    ActiveModelTrait, ConnectOptions, ConnectionTrait, Database as SeaDatabase, DatabaseConnection,
+    DbErr, EntityTrait, QueryFilter, QueryOrder, Set, SqlErr, TransactionTrait,
+};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Customer {
-    pub id: String,
-    pub code: String,
-    pub name: String,
-    pub contact_type: String,
-    pub contact: String,
-    pub backup: String,
-    pub gender: String,
-    pub age: String,
-    pub region: String,
-    pub game_account: String,
-    pub server: String,
-    pub role: String,
-    pub note: String,
-    pub tags: Vec<String>,
-    pub first_purchase: String,
-    pub last_sold: String,
-    pub purchased_count: u32,
-    pub active_count: u32,
-    pub status: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct LicenseKey {
-    pub id: String,
-    pub serial: String,
-    pub plan: String,
-    pub days: u32,
-    pub windows: u32,
-    pub machine: String,
-    pub customer_id: String,
-    pub sold_at: String,
-    pub expires: String,
-    pub status: String,
-    pub note: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct Stats {
-    pub total_keys: u32,
-    pub active_keys: u32,
-    pub expiring_keys: u32,
-    pub expired_keys: u32,
-    pub total_customers: u32,
-    pub new_customers: u32,
-    pub repeat_customers: u32,
-    pub expiring_customers: u32,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct Snapshot {
-    pub customers: Vec<Customer>,
-    pub keys: Vec<LicenseKey>,
-    pub stats: Stats,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SaveSnapshotInput {
-    pub customers: Vec<Customer>,
-    pub keys: Vec<LicenseKey>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IssueLicenseInput {
-    pub customer_id: String,
-    pub plan: String,
-    pub start: String,
-    pub days: u32,
-    pub windows: u32,
-    pub machine: String,
-    pub note: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct IssueLicenseResult {
-    pub snapshot: Snapshot,
-    pub key: LicenseKey,
-}
+use crate::entity::{app_meta, customer, license};
+use crate::models::{
+    Customer, IssueLicenseInput, IssueLicenseResult, LicenseKey, SaveSnapshotInput, Snapshot, Stats,
+};
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -105,55 +25,74 @@ struct StoreEnvelope {
 }
 
 pub struct Database {
-    conn: Mutex<Connection>,
+    db: DatabaseConnection,
 }
 
-const SCHEMA: &str = r#"
-PRAGMA foreign_keys = ON;
-CREATE TABLE IF NOT EXISTS app_meta (
-    key TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS customers (
-    id TEXT PRIMARY KEY,
-    code TEXT NOT NULL,
-    name TEXT NOT NULL,
-    contact_type TEXT NOT NULL,
-    contact TEXT NOT NULL,
-    backup TEXT NOT NULL DEFAULT '',
-    gender TEXT NOT NULL DEFAULT '保密',
-    age TEXT NOT NULL DEFAULT '',
-    region TEXT NOT NULL DEFAULT '',
-    game_account TEXT NOT NULL,
-    server TEXT NOT NULL DEFAULT '',
-    role TEXT NOT NULL DEFAULT '',
-    note TEXT NOT NULL DEFAULT '',
-    tags TEXT NOT NULL DEFAULT '[]',
-    first_purchase TEXT NOT NULL,
-    last_sold TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS licenses (
-    id TEXT PRIMARY KEY,
-    serial TEXT NOT NULL UNIQUE,
-    plan TEXT NOT NULL,
-    days INTEGER NOT NULL,
-    windows INTEGER NOT NULL,
-    machine TEXT NOT NULL,
-    customer_id TEXT NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
-    sold_at TEXT NOT NULL,
-    expires TEXT NOT NULL,
-    note TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_licenses_customer ON licenses(customer_id);
-CREATE INDEX IF NOT EXISTS idx_licenses_expires ON licenses(expires);
-CREATE INDEX IF NOT EXISTS idx_licenses_sold_at ON licenses(sold_at DESC);
-"#;
+async fn ensure_schema(db: &DatabaseConnection) -> Result<(), DbErr> {
+    db.get_schema_builder()
+        .register(customer::Entity)
+        .register(license::Entity)
+        .register(app_meta::Entity)
+        .sync(db)
+        .await?;
+    Ok(())
+}
 
-fn db_error(error: rusqlite::Error) -> String {
+fn sqlite_url(path: &Path) -> String {
+    format!(
+        "sqlite://{}?mode=rwc",
+        path.to_string_lossy().replace('\\', "/")
+    )
+}
+
+fn connect_options(url: impl Into<String>) -> ConnectOptions {
+    let mut options = ConnectOptions::new(url);
+    options.max_connections(1);
+    options
+}
+
+fn db_error(error: DbErr) -> String {
     error.to_string()
+}
+
+fn customer_from_model(model: customer::Model) -> Customer {
+    Customer {
+        id: model.id,
+        code: model.code,
+        name: model.name,
+        contact_type: model.contact_type,
+        contact: model.contact,
+        backup: model.backup,
+        gender: model.gender,
+        age: model.age,
+        region: model.region,
+        game_account: model.game_account,
+        server: model.server,
+        role: model.role,
+        note: model.note,
+        tags: serde_json::from_str(&model.tags).unwrap_or_default(),
+        first_purchase: model.first_purchase,
+        last_sold: model.last_sold,
+        purchased_count: 0,
+        active_count: 0,
+        status: "未购".into(),
+    }
+}
+
+fn license_from_model(model: license::Model, current: NaiveDate) -> LicenseKey {
+    LicenseKey {
+        id: model.id,
+        serial: model.serial,
+        plan: model.plan,
+        days: model.days as u32,
+        windows: model.windows as u32,
+        machine: model.machine,
+        customer_id: model.customer_id,
+        sold_at: model.sold_at,
+        status: status_for(&model.expires, current),
+        expires: model.expires,
+        note: model.note,
+    }
 }
 
 fn today() -> NaiveDate {
@@ -514,184 +453,144 @@ fn seed_keys() -> Result<Vec<LicenseKey>, String> {
         .collect()
 }
 
-fn insert_customer(conn: &Connection, customer: &Customer) -> Result<(), String> {
+async fn insert_customer<C>(db: &C, customer: &Customer, position: i64) -> Result<(), DbErr>
+where
+    C: ConnectionTrait,
+{
     let timestamp = now_string();
-    let tags = serde_json::to_string(&customer.tags).map_err(|error| error.to_string())?;
-    conn.execute(
-        r#"INSERT INTO customers
-           (id, code, name, contact_type, contact, backup, gender, age, region,
-            game_account, server, role, note, tags, first_purchase, last_sold,
-            created_at, updated_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?17)"#,
-        params![
-            customer.id,
-            customer.code,
-            customer.name,
-            customer.contact_type,
-            customer.contact,
-            customer.backup,
-            customer.gender,
-            customer.age,
-            customer.region,
-            customer.game_account,
-            customer.server,
-            customer.role,
-            customer.note,
-            tags,
-            customer.first_purchase,
-            customer.last_sold,
-            timestamp,
-        ],
-    )
-    .map_err(db_error)?;
+    let tags = serde_json::to_string(&customer.tags)
+        .map_err(|error| DbErr::Custom(format!("客户标签序列化失败：{error}")))?;
+    customer::ActiveModel {
+        id: Set(customer.id.clone()),
+        code: Set(customer.code.clone()),
+        name: Set(customer.name.clone()),
+        contact_type: Set(customer.contact_type.clone()),
+        contact: Set(customer.contact.clone()),
+        backup: Set(customer.backup.clone()),
+        gender: Set(customer.gender.clone()),
+        age: Set(customer.age.clone()),
+        region: Set(customer.region.clone()),
+        game_account: Set(customer.game_account.clone()),
+        server: Set(customer.server.clone()),
+        role: Set(customer.role.clone()),
+        note: Set(customer.note.clone()),
+        tags: Set(tags),
+        first_purchase: Set(customer.first_purchase.clone()),
+        last_sold: Set(customer.last_sold.clone()),
+        position: Set(position),
+        created_at: Set(timestamp.clone()),
+        updated_at: Set(timestamp),
+        ..Default::default()
+    }
+    .insert(db)
+    .await?;
     Ok(())
 }
 
-fn insert_license(conn: &Connection, key: &LicenseKey) -> Result<(), String> {
-    conn.execute(
-        r#"INSERT INTO licenses
-           (id, serial, plan, days, windows, machine, customer_id, sold_at, expires,
-            note, created_at)
-           VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"#,
-        params![
-            key.id,
-            key.serial,
-            key.plan,
-            key.days,
-            key.windows,
-            key.machine,
-            key.customer_id,
-            key.sold_at,
-            key.expires,
-            key.note,
-            now_string(),
-        ],
-    )
-    .map_err(db_error)?;
+async fn insert_license<C>(db: &C, key: &LicenseKey) -> Result<(), DbErr>
+where
+    C: ConnectionTrait,
+{
+    license::ActiveModel {
+        id: Set(key.id.clone()),
+        serial: Set(key.serial.clone()),
+        plan: Set(key.plan.clone()),
+        days: Set(i64::from(key.days)),
+        windows: Set(i64::from(key.windows)),
+        machine: Set(key.machine.clone()),
+        customer_id: Set(key.customer_id.clone()),
+        sold_at: Set(key.sold_at.clone()),
+        expires: Set(key.expires.clone()),
+        note: Set(key.note.clone()),
+        created_at: Set(now_string()),
+        ..Default::default()
+    }
+    .insert(db)
+    .await?;
     Ok(())
 }
 
 impl Database {
-    pub fn open(path: &Path) -> Result<Self, String> {
-        let conn = Connection::open(path).map_err(db_error)?;
-        Self::from_connection(conn)
+    pub async fn open(path: &Path) -> Result<Self, String> {
+        let db = SeaDatabase::connect(connect_options(sqlite_url(path)))
+            .await
+            .map_err(db_error)?;
+        Self::from_connection(db).await
     }
 
     #[cfg(test)]
-    pub fn open_in_memory() -> Result<Self, String> {
-        let conn = Connection::open_in_memory().map_err(db_error)?;
-        Self::from_connection(conn)
+    pub async fn open_in_memory() -> Result<Self, String> {
+        let db = SeaDatabase::connect(connect_options("sqlite::memory:"))
+            .await
+            .map_err(db_error)?;
+        Self::from_connection(db).await
     }
 
-    fn from_connection(conn: Connection) -> Result<Self, String> {
-        conn.execute_batch(SCHEMA).map_err(db_error)?;
-        let database = Self {
-            conn: Mutex::new(conn),
-        };
-        database.seed_if_empty()?;
+    async fn from_connection(db: DatabaseConnection) -> Result<Self, String> {
+        ensure_schema(&db).await.map_err(db_error)?;
+        let database = Self { db };
+        database.seed_if_empty().await?;
         Ok(database)
     }
 
-    fn seed_if_empty(&self) -> Result<(), String> {
-        let conn = self.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
-        let seeded: Option<String> = conn
-            .query_row(
-                "SELECT value FROM app_meta WHERE key = 'seeded'",
-                [],
-                |row| row.get(0),
-            )
-            .ok();
-        if seeded.is_some() {
+    async fn seed_if_empty(&self) -> Result<(), String> {
+        if app_meta::Entity::find_by_id("seeded")
+            .one(&self.db)
+            .await
+            .map_err(db_error)?
+            .is_some()
+        {
             return Ok(());
         }
 
         let customers = seed_customers();
         let keys = seed_keys()?;
-        let transaction = conn.unchecked_transaction().map_err(db_error)?;
-        for customer in &customers {
-            insert_customer(&transaction, customer)?;
+        let transaction = self.db.begin().await.map_err(db_error)?;
+        for (index, customer) in customers.iter().enumerate() {
+            insert_customer(&transaction, customer, index as i64)
+                .await
+                .map_err(db_error)?;
         }
         for key in &keys {
-            insert_license(&transaction, key)?;
+            insert_license(&transaction, key).await.map_err(db_error)?;
         }
-        transaction
-            .execute(
-                "INSERT INTO app_meta (key, value) VALUES ('seeded', '1')",
-                [],
-            )
-            .map_err(db_error)?;
-        transaction.commit().map_err(db_error)?;
+        app_meta::ActiveModel {
+            key: Set("seeded".into()),
+            value: Set("1".into()),
+            ..Default::default()
+        }
+        .insert(&transaction)
+        .await
+        .map_err(db_error)?;
+        transaction.commit().await.map_err(db_error)?;
         Ok(())
     }
 
-    pub fn snapshot(&self) -> Result<Snapshot, String> {
-        let conn = self.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
+    pub async fn snapshot(&self) -> Result<Snapshot, String> {
         let current = today();
         let month_prefix = current.format("%Y-%m").to_string();
 
-        let mut customer_stmt = conn
-            .prepare(
-                "SELECT id, code, name, contact_type, contact, backup, gender, age, region,
-                        game_account, server, role, note, tags, first_purchase, last_sold
-                 FROM customers ORDER BY rowid ASC",
-            )
+        let customer_rows = customer::Entity::find()
+            .order_by_asc(customer::COLUMN.position)
+            .order_by_asc(customer::COLUMN.id)
+            .all(&self.db)
+            .await
             .map_err(db_error)?;
-        let mut customers = customer_stmt
-            .query_map([], |row| {
-                let tags_json: String = row.get(13)?;
-                Ok(Customer {
-                    id: row.get(0)?,
-                    code: row.get(1)?,
-                    name: row.get(2)?,
-                    contact_type: row.get(3)?,
-                    contact: row.get(4)?,
-                    backup: row.get(5)?,
-                    gender: row.get(6)?,
-                    age: row.get(7)?,
-                    region: row.get(8)?,
-                    game_account: row.get(9)?,
-                    server: row.get(10)?,
-                    role: row.get(11)?,
-                    note: row.get(12)?,
-                    tags: serde_json::from_str(&tags_json).unwrap_or_default(),
-                    first_purchase: row.get(14)?,
-                    last_sold: row.get(15)?,
-                    purchased_count: 0,
-                    active_count: 0,
-                    status: "未购".into(),
-                })
-            })
-            .map_err(db_error)?
-            .collect::<Result<Vec<_>, _>>()
+        let key_rows = license::Entity::find()
+            .order_by_desc(license::COLUMN.sold_at)
+            .order_by_desc(license::COLUMN.id)
+            .all(&self.db)
+            .await
             .map_err(db_error)?;
 
-        let mut key_stmt = conn
-            .prepare(
-                "SELECT id, serial, plan, days, windows, machine, customer_id, sold_at,
-                        expires, note
-                 FROM licenses ORDER BY sold_at DESC, rowid DESC",
-            )
-            .map_err(db_error)?;
-        let keys = key_stmt
-            .query_map([], |row| {
-                let expires: String = row.get(8)?;
-                Ok(LicenseKey {
-                    id: row.get(0)?,
-                    serial: row.get(1)?,
-                    plan: row.get(2)?,
-                    days: row.get::<_, i64>(3)? as u32,
-                    windows: row.get::<_, i64>(4)? as u32,
-                    machine: row.get(5)?,
-                    customer_id: row.get(6)?,
-                    sold_at: row.get(7)?,
-                    status: status_for(&expires, current),
-                    expires,
-                    note: row.get(9)?,
-                })
-            })
-            .map_err(db_error)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(db_error)?;
+        let mut customers = customer_rows
+            .into_iter()
+            .map(customer_from_model)
+            .collect::<Vec<_>>();
+        let keys = key_rows
+            .into_iter()
+            .map(|row| license_from_model(row, current))
+            .collect::<Vec<_>>();
 
         for customer in &mut customers {
             let owned: Vec<&LicenseKey> = keys
@@ -747,7 +646,7 @@ impl Database {
         })
     }
 
-    pub fn save_snapshot(&self, input: &SaveSnapshotInput) -> Result<Snapshot, String> {
+    pub async fn save_snapshot(&self, input: &SaveSnapshotInput) -> Result<Snapshot, String> {
         let mut customer_ids = HashSet::new();
         for customer in &input.customers {
             if customer.id.trim().is_empty() || !customer_ids.insert(customer.id.clone()) {
@@ -771,26 +670,31 @@ impl Database {
             }
         }
 
-        let conn = self.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
-        let transaction = conn.unchecked_transaction().map_err(db_error)?;
-        transaction
-            .execute("DELETE FROM licenses", [])
+        let transaction = self.db.begin().await.map_err(db_error)?;
+        license::Entity::delete_many()
+            .exec(&transaction)
+            .await
             .map_err(db_error)?;
-        transaction
-            .execute("DELETE FROM customers", [])
+        customer::Entity::delete_many()
+            .exec(&transaction)
+            .await
             .map_err(db_error)?;
-        for customer in &input.customers {
-            insert_customer(&transaction, customer)?;
+        for (index, customer) in input.customers.iter().enumerate() {
+            insert_customer(&transaction, customer, index as i64)
+                .await
+                .map_err(db_error)?;
         }
         for key in &input.keys {
-            insert_license(&transaction, key)?;
+            insert_license(&transaction, key).await.map_err(db_error)?;
         }
-        transaction.commit().map_err(db_error)?;
-        drop(conn);
-        self.snapshot()
+        transaction.commit().await.map_err(db_error)?;
+        self.snapshot().await
     }
 
-    pub fn issue_license(&self, input: &IssueLicenseInput) -> Result<IssueLicenseResult, String> {
+    pub async fn issue_license(
+        &self,
+        input: &IssueLicenseInput,
+    ) -> Result<IssueLicenseResult, String> {
         let customer_id = input.customer_id.trim();
         let machine = input.machine.trim();
         if customer_id.is_empty() {
@@ -821,14 +725,11 @@ impl Database {
         };
         let note = input.note.trim().to_string();
 
-        let conn = self.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
-        let customer_exists: bool = conn
-            .query_row(
-                "SELECT 1 FROM customers WHERE id = ?1",
-                params![customer_id],
-                |_| Ok(true),
-            )
-            .unwrap_or(false);
+        let customer_exists = customer::Entity::find_by_id(customer_id.to_owned())
+            .one(&self.db)
+            .await
+            .map_err(db_error)?
+            .is_some();
         if !customer_exists {
             return Err("客户不存在".into());
         }
@@ -855,19 +756,24 @@ impl Database {
                 status: String::new(),
                 note: note.clone(),
             };
-            match insert_license(&conn, &candidate) {
+            match insert_license(&self.db, &candidate).await {
                 Ok(()) => {
                     key = Some(candidate);
                     break;
                 }
-                Err(error) if error.contains("UNIQUE") => continue,
-                Err(error) => return Err(error),
+                Err(error)
+                    if error
+                        .sql_err()
+                        .is_some_and(|sql| matches!(sql, SqlErr::UniqueConstraintViolation(_))) =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(error.to_string()),
             }
         }
         let key = key.ok_or_else(|| "无法生成唯一的序列号，请重试".to_string())?;
-        drop(conn);
 
-        let snapshot = self.snapshot()?;
+        let snapshot = self.snapshot().await?;
         let key = snapshot
             .keys
             .iter()
@@ -877,30 +783,31 @@ impl Database {
         Ok(IssueLicenseResult { snapshot, key })
     }
 
-    pub fn delete_license(&self, id: &str) -> Result<Snapshot, String> {
-        let conn = self.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
-        conn.execute("DELETE FROM licenses WHERE id = ?1", params![id])
+    pub async fn delete_license(&self, id: &str) -> Result<Snapshot, String> {
+        license::Entity::delete_by_id(id.to_owned())
+            .exec(&self.db)
+            .await
             .map_err(db_error)?;
-        drop(conn);
-        self.snapshot()
+        self.snapshot().await
     }
 
-    pub fn delete_customer(&self, id: &str) -> Result<Snapshot, String> {
-        let conn = self.conn.lock().map_err(|_| "数据库锁不可用".to_string())?;
-        let transaction = conn.unchecked_transaction().map_err(db_error)?;
-        transaction
-            .execute("DELETE FROM licenses WHERE customer_id = ?1", params![id])
+    pub async fn delete_customer(&self, id: &str) -> Result<Snapshot, String> {
+        let transaction = self.db.begin().await.map_err(db_error)?;
+        license::Entity::delete_many()
+            .filter(license::COLUMN.customer_id.eq(id))
+            .exec(&transaction)
+            .await
             .map_err(db_error)?;
-        transaction
-            .execute("DELETE FROM customers WHERE id = ?1", params![id])
+        customer::Entity::delete_by_id(id.to_owned())
+            .exec(&transaction)
+            .await
             .map_err(db_error)?;
-        transaction.commit().map_err(db_error)?;
-        drop(conn);
-        self.snapshot()
+        transaction.commit().await.map_err(db_error)?;
+        self.snapshot().await
     }
 
-    pub fn export_store(&self) -> Result<String, String> {
-        let snapshot = self.snapshot()?;
+    pub async fn export_store(&self) -> Result<String, String> {
+        let snapshot = self.snapshot().await?;
         let envelope = StoreEnvelope {
             schema_version: 1,
             exported_at: now_string(),
@@ -909,7 +816,7 @@ impl Database {
         serde_json::to_string_pretty(&envelope).map_err(|error| error.to_string())
     }
 
-    pub fn import_store(&self, json: &str) -> Result<Snapshot, String> {
+    pub async fn import_store(&self, json: &str) -> Result<Snapshot, String> {
         let value: serde_json::Value =
             serde_json::from_str(json).map_err(|error| format!("密钥库 JSON 无效：{error}"))?;
         let snapshot_value = value.get("snapshot").cloned().unwrap_or(value);
@@ -919,6 +826,7 @@ impl Database {
             customers: snapshot.customers,
             keys: snapshot.keys,
         })
+        .await
     }
 
     pub fn verify_serial(
@@ -935,13 +843,13 @@ impl Database {
 mod tests {
     use super::*;
 
-    fn open() -> Database {
-        Database::open_in_memory().unwrap()
+    async fn open() -> Database {
+        Database::open_in_memory().await.unwrap()
     }
 
-    #[test]
-    fn seeds_a_demo_store() {
-        let snapshot = open().snapshot().unwrap();
+    #[tokio::test]
+    async fn seeds_a_demo_store() {
+        let snapshot = open().await.snapshot().await.unwrap();
         assert_eq!(snapshot.customers.len(), 8);
         assert_eq!(snapshot.keys.len(), 8);
         assert_eq!(snapshot.stats.total_customers, 8);
@@ -954,10 +862,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn issues_a_signed_license_and_persists_it() {
-        let db = open();
-        let before = db.snapshot().unwrap();
+    #[tokio::test]
+    async fn issues_a_signed_license_and_persists_it() {
+        let db = open().await;
+        let before = db.snapshot().await.unwrap();
         let result = db
             .issue_license(&IssueLicenseInput {
                 customer_id: "c1".into(),
@@ -968,6 +876,7 @@ mod tests {
                 machine: "AAAA-BBBB-CCCC-DDDD".into(),
                 note: "unit test".into(),
             })
+            .await
             .unwrap();
 
         assert_eq!(result.key.days, 365);
@@ -989,7 +898,7 @@ mod tests {
             NaiveDate::from_ymd_opt(2027, 11, 30).unwrap()
         );
 
-        let reloaded = db.snapshot().unwrap();
+        let reloaded = db.snapshot().await.unwrap();
         assert!(
             reloaded
                 .keys
@@ -998,9 +907,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn rejects_invalid_issue_inputs() {
-        let db = open();
+    #[tokio::test]
+    async fn rejects_invalid_issue_inputs() {
+        let db = open().await;
         let base = IssueLicenseInput {
             customer_id: "missing".into(),
             plan: "PRO".into(),
@@ -1010,7 +919,7 @@ mod tests {
             machine: "AAAA".into(),
             note: String::new(),
         };
-        assert!(db.issue_license(&base).is_err());
+        assert!(db.issue_license(&base).await.is_err());
 
         assert!(
             db.issue_license(&IssueLicenseInput {
@@ -1018,6 +927,7 @@ mod tests {
                 machine: String::new(),
                 ..base.clone()
             })
+            .await
             .is_err()
         );
         assert!(
@@ -1026,14 +936,15 @@ mod tests {
                 days: 0,
                 ..base
             })
+            .await
             .is_err()
         );
     }
 
-    #[test]
-    fn saves_a_full_snapshot() {
-        let db = open();
-        let mut snapshot = db.snapshot().unwrap();
+    #[tokio::test]
+    async fn saves_a_full_snapshot() {
+        let db = open().await;
+        let mut snapshot = db.snapshot().await.unwrap();
         snapshot.customers[0].name = "老张头".into();
         let removed = snapshot.keys[0].id.clone();
         snapshot.keys.retain(|key| key.id != removed);
@@ -1042,36 +953,38 @@ mod tests {
                 customers: snapshot.customers.clone(),
                 keys: snapshot.keys.clone(),
             })
+            .await
             .unwrap();
         assert_eq!(saved.customers[0].name, "老张头");
         assert_eq!(saved.keys.len(), 7);
         assert!(!saved.keys.iter().any(|key| key.id == removed));
     }
 
-    #[test]
-    fn rejects_a_snapshot_with_unknown_customer() {
-        let db = open();
-        let mut snapshot = db.snapshot().unwrap();
+    #[tokio::test]
+    async fn rejects_a_snapshot_with_unknown_customer() {
+        let db = open().await;
+        let mut snapshot = db.snapshot().await.unwrap();
         snapshot.keys[0].customer_id = "missing".into();
         assert!(
             db.save_snapshot(&SaveSnapshotInput {
                 customers: snapshot.customers,
                 keys: snapshot.keys,
             })
+            .await
             .is_err()
         );
     }
 
-    #[test]
-    fn deletes_licenses_and_customers() {
-        let db = open();
-        let snapshot = db.snapshot().unwrap();
+    #[tokio::test]
+    async fn deletes_licenses_and_customers() {
+        let db = open().await;
+        let snapshot = db.snapshot().await.unwrap();
         let key_id = snapshot.keys[0].id.clone();
-        let after_key = db.delete_license(&key_id).unwrap();
+        let after_key = db.delete_license(&key_id).await.unwrap();
         assert_eq!(after_key.keys.len(), 7);
         assert!(!after_key.keys.iter().any(|key| key.id == key_id));
 
-        let after_customer = db.delete_customer("c2").unwrap();
+        let after_customer = db.delete_customer("c2").await.unwrap();
         assert_eq!(after_customer.customers.len(), 7);
         assert!(
             !after_customer
@@ -1087,20 +1000,50 @@ mod tests {
         );
     }
 
-    #[test]
-    fn exports_and_imports_the_store() {
-        let db = open();
-        let json = db.export_store().unwrap();
-        let target = Database::open_in_memory().unwrap();
-        let imported = target.import_store(&json).unwrap();
+    #[tokio::test]
+    async fn exports_and_imports_the_store() {
+        let db = open().await;
+        let json = db.export_store().await.unwrap();
+        let target = Database::open_in_memory().await.unwrap();
+        let imported = target.import_store(&json).await.unwrap();
         assert_eq!(imported.customers.len(), 8);
         assert_eq!(imported.keys.len(), 8);
         assert!(json.contains("\"schemaVersion\""));
     }
 
-    #[test]
-    fn verifies_a_serial_against_the_shared_secret() {
-        let db = open();
+    #[tokio::test]
+    async fn rejects_duplicate_license_serials() {
+        let db = open().await;
+        let mut duplicate = db.snapshot().await.unwrap().keys[0].clone();
+        duplicate.id = "duplicate-id".into();
+
+        let error = insert_license(&db.db, &duplicate).await.unwrap_err();
+
+        assert!(matches!(
+            error.sql_err(),
+            Some(SqlErr::UniqueConstraintViolation(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn rejects_a_license_for_an_unknown_customer() {
+        let db = open().await;
+        let mut orphan = db.snapshot().await.unwrap().keys[0].clone();
+        orphan.id = "orphan-id".into();
+        orphan.serial = "0000-0000-0000-0000".into();
+        orphan.customer_id = "missing".into();
+
+        let error = insert_license(&db.db, &orphan).await.unwrap_err();
+
+        assert!(matches!(
+            error.sql_err(),
+            Some(SqlErr::ForeignKeyConstraintViolation(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn verifies_a_serial_against_the_shared_secret() {
+        let db = open().await;
         let result = db
             .issue_license(&IssueLicenseInput {
                 customer_id: "c1".into(),
@@ -1111,6 +1054,7 @@ mod tests {
                 machine: "MACHINE-0001".into(),
                 note: String::new(),
             })
+            .await
             .unwrap();
         let claims = db
             .verify_serial(&result.key.serial, "machine 0001")

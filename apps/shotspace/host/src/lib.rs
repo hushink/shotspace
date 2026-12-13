@@ -1,6 +1,11 @@
+pub mod commands;
+pub mod db;
+pub mod entity;
 pub mod plan;
 pub mod runtime;
 pub mod tray;
+
+use tauri::Manager;
 
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 #[tauri::command]
@@ -12,7 +17,22 @@ fn greet(name: &str) -> String {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_store::Builder::default().build())
+        .plugin(tauri_plugin_log::Builder::new().build())
         .setup(|app| {
+            let data_dir = app
+                .path()
+                .app_data_dir()
+                .map_err(|error| std::io::Error::other(error.to_string()))?;
+            std::fs::create_dir_all(&data_dir)?;
+            let database = tauri::async_runtime::block_on(db::Database::open(
+                &data_dir.join("shotspace.sqlite3"),
+            ))
+            .map_err(std::io::Error::other)?;
+            app.manage(database);
             tray::create(app.handle())?;
             Ok(())
         })
@@ -35,7 +55,11 @@ pub fn run() {
             greet,
             tray::sync_tray_state,
             tray::tray_menu_state,
-            tray::tray_menu_action
+            tray::tray_menu_action,
+            commands::plan::load_plan_library,
+            commands::plan::load_plan,
+            commands::plan::save_plan,
+            commands::plan::delete_plan
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
