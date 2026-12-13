@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use image::RgbaImage;
+use image::{DynamicImage, RgbaImage};
 use legend_coords::{BaseRect, CaptureGeometry};
 
 /// 一个待识别区域：稳定标识 + 1024×768 基准矩形。
@@ -43,46 +43,13 @@ impl OcrText for crate::ocr::OcrPool {
     }
 }
 
-/// 预处理整张截图：灰度化 + 对比度拉伸。
+/// 预处理整张截图：转为灰度，降低背景色对 OCR 的干扰。
 ///
-/// 先整图处理再按 ROI 切分，避免同一帧内各 ROI 的灰度/对比度基准不一致。
+/// 先整图处理再按 ROI 切分；灰度转换使用 image 的优化实现，避免 debug
+/// 构建下逐像素循环带来的额外耗时。
 pub fn preprocess(image: &RgbaImage) -> RgbaImage {
-    let (width, height) = image.dimensions();
-    let mut output = image.clone();
-    if width == 0 || height == 0 {
-        return output;
-    }
-
-    let mut luma = Vec::with_capacity((width * height) as usize);
-    let mut minimum = u8::MAX;
-    let mut maximum = u8::MIN;
-    for pixel in image.as_raw().chunks_exact(4) {
-        let value = grayscale_value(pixel[0], pixel[1], pixel[2]);
-        minimum = minimum.min(value);
-        maximum = maximum.max(value);
-        luma.push(value);
-    }
-
-    let span = u32::from(maximum.saturating_sub(minimum));
-    let buffer = output.as_mut();
-    for (index, value) in luma.into_iter().enumerate() {
-        let stretched = if span == 0 {
-            value
-        } else {
-            ((u32::from(value - minimum) * 255 + span / 2) / span) as u8
-        };
-        let offset = index * 4;
-        buffer[offset] = stretched;
-        buffer[offset + 1] = stretched;
-        buffer[offset + 2] = stretched;
-    }
-    output
-}
-
-/// BT.601 整数灰度：与浮点权重结果一致，debug 构建下明显更快。
-fn grayscale_value(red: u8, green: u8, blue: u8) -> u8 {
-    ((19_595 * u32::from(red) + 38_470 * u32::from(green) + 7_471 * u32::from(blue) + 32_768) >> 16)
-        as u8
+    let gray = DynamicImage::ImageRgba8(image.clone()).to_luma8();
+    DynamicImage::ImageLuma8(gray).to_rgba8()
 }
 
 /// 在预处理后的截图上按 ROI 切分，返回放大的 PNG 小图。
@@ -203,23 +170,23 @@ mod tests {
     }
 
     #[test]
-    fn preprocess_converts_color_to_grayscale() {
+    fn preprocess_converts_to_srgb_grayscale() {
         let image = RgbaImage::from_pixel(1, 1, Rgba([255, 0, 0, 255]));
+
         let output = preprocess(&image);
 
-        assert_eq!(output.get_pixel(0, 0).0, [76, 76, 76, 255]);
+        assert_eq!(output.get_pixel(0, 0).0, [54, 54, 54, 255]);
     }
 
     #[test]
-    fn preprocess_stretches_low_contrast_pixels() {
-        let mut image = RgbaImage::new(2, 1);
-        image.put_pixel(0, 0, Rgba([50, 50, 50, 255]));
-        image.put_pixel(1, 0, Rgba([150, 150, 150, 255]));
+    fn preprocess_keeps_a_uniform_area_unchanged() {
+        let image = RgbaImage::from_pixel(2, 2, Rgba([120, 120, 120, 255]));
 
         let output = preprocess(&image);
 
-        assert_eq!(output.get_pixel(0, 0).0, [0, 0, 0, 255]);
-        assert_eq!(output.get_pixel(1, 0).0, [255, 255, 255, 255]);
+        for pixel in output.pixels() {
+            assert_eq!(pixel.0, [120, 120, 120, 255]);
+        }
     }
 
     #[test]

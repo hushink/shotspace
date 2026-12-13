@@ -61,9 +61,9 @@
 
 OCR 模型资源已就位并已接入配置期识别：`apps/shotspace/host/resources/ocr/ppocrv6_*.rten`。
 
-识别管线 `ocr_pipeline` 固定为：一次整窗截图 → 整图灰度化 + 对比度拉伸 → 按 ROI 基准矩形切分并放大 2× → 各 ROI 小图并行 OCR（引擎由 `OcrPool` 分配）→ 等全部完成后返回 `Map<ROI 标识, OCR 原始文本>`。`recognize_template_rois` 按所选模板的有效配置生成 ROI 列表；任一 ROI 失败时整批返回带标识的错误。管线只产出原始文本，解析与类型转换仍由 `recognition` / `plan` 完成。
+识别管线 `ocr_pipeline` 固定为：一次整窗截图 → 整图灰度化 → 按 ROI 基准矩形切分并放大 2× → 各 ROI 小图并行 OCR（引擎由 `OcrPool` 分配）→ 等全部完成后返回 `Map<ROI 标识, OCR 原始文本>`。`recognize_template_rois` 按所选模板的有效配置生成 ROI 列表；任一 ROI 失败时整批返回带标识的错误。管线只产出原始文本，解析与类型转换仍由 `recognition` / `plan` 完成。
 
-PP-OCRv6 检测配置固定为 `limit_type = "max"`、`limit_side_len = 960`：小 ROI 不再被放大到短边 960 再检测（默认 `min` 会把 236×46 的小图放大到约 4930×960）。本机 debug 构建实测人物坐标单 ROI：截图 ≈52 ms、预处理 ≈81 ms、切分 ≈15 ms、OCR ≈16 ms，热态合计 ≈166 ms；同窗口 2 个 ROI 并行批量 ≈194 ms。预处理的 80 ms 主要由 debug 构建的逐像素循环造成，release 会显著降低。
+PP-OCRv6 检测配置固定为 `limit_type = "max"`、`limit_side_len = 960`：小 ROI 不再被放大到短边 960 再检测（默认 `min` 会把 236×46 的小图放大到约 4930×960）。本机 debug 构建实测人物坐标单 ROI：截图 ≈56 ms、灰度化 ≈30 ms、切分 ≈15 ms、OCR ≈15 ms，热态合计 ≈116 ms；同窗口 4 个已配置 ROI 并行批量 ≈270 ms。预处理对比过 imageproc 的 Otsu / 自适应阈值 / 对比度拉伸：二值化会把坐标 `138` 误读为 `133`，拉伸在 debug 下因泛型单态化反而更慢（≈167 ms），因此保留 image 的优化灰度转换。
 
 ### 3.3 系统上下文
 
