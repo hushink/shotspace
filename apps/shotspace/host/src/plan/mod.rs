@@ -11,8 +11,6 @@ use serde::{Deserialize, Serialize};
 
 /// 方案库最多容纳的方案数。
 pub const MAX_PLANS: usize = 20;
-/// 补货清单最多条目数。
-pub const MAX_PURCHASE_ITEMS: usize = 5;
 /// 方案名称最少字符数。
 pub const PLAN_NAME_MIN_CHARS: usize = 2;
 /// 方案名称最多字符数。
@@ -29,7 +27,6 @@ mod ids;
 mod recognition;
 mod recognition_eval;
 mod route;
-mod settings;
 mod template;
 mod time;
 mod window;
@@ -39,7 +36,6 @@ pub use ids::*;
 pub use recognition::*;
 pub use recognition_eval::*;
 pub use route::*;
-pub use settings::*;
 pub use template::*;
 pub use time::*;
 pub use window::*;
@@ -64,10 +60,6 @@ pub struct Plan {
     pub map_templates: Vec<MapTemplate>,
     /// 进图路线
     pub route_plan: RoutePlan,
-    /// 购买物品
-    pub purchase_items: PurchaseItems,
-    /// 其他设置
-    pub other_settings: OtherSettings,
 }
 
 impl Plan {
@@ -97,8 +89,6 @@ impl Plan {
                     stages: Vec::new(),
                 }],
             },
-            purchase_items: PurchaseItems::default(),
-            other_settings: OtherSettings::default(),
         }
     }
 
@@ -148,9 +138,7 @@ impl Plan {
             route.validate(&known_templates)?;
         }
 
-        self.purchase_items.validate()?;
         self.window_binding.validate()?;
-        self.other_settings.validate()?;
 
         Ok(())
     }
@@ -535,17 +523,6 @@ mod tests {
         }
     }
 
-    fn purchase_item(index: u32) -> PurchaseItem {
-        PurchaseItem {
-            id: PurchaseItemId::from(format!("item-{index}")),
-            name: format!("物品{index}"),
-            rule: PurchaseRule::Manual,
-            trigger_below: 2,
-            target: 5,
-            enabled: true,
-        }
-    }
-
     fn sample_plan() -> Plan {
         let default_id = TemplateId::from("tpl-default");
         let gom_id = TemplateId::from("tpl-gom");
@@ -614,8 +591,6 @@ mod tests {
                     }],
                 }],
             },
-            purchase_items: PurchaseItems::default(),
-            other_settings: OtherSettings::default(),
             map_templates: vec![
                 MapTemplate {
                     id: default_id,
@@ -983,25 +958,6 @@ mod tests {
     }
 
     #[test]
-    fn purchase_list_is_capped_and_targets_stay_above_threshold() {
-        let mut plan = sample_plan();
-        for index in 0..5 {
-            plan.purchase_items.items.push(purchase_item(index));
-        }
-        assert!(plan.validate().is_ok());
-
-        plan.purchase_items.items.push(purchase_item(5));
-        assert!(matches!(plan.validate(), Err(PlanError::PurchaseItemLimit)));
-
-        plan.purchase_items.items.pop();
-        plan.purchase_items.items[0].target = 2;
-        assert!(matches!(
-            plan.validate(),
-            Err(PlanError::InvalidPurchaseTarget(_))
-        ));
-    }
-
-    #[test]
     fn default_template_cannot_be_deleted_and_duplicates_are_independent() {
         let mut plan = sample_plan();
         let default_id = plan.default_template().expect("默认模板").id.clone();
@@ -1150,35 +1106,6 @@ mod tests {
             plan.can_start(),
             Err(PlanError::DefaultTemplateMissing)
         ));
-    }
-
-    #[test]
-    fn plan_settings_follow_the_design_defaults() {
-        let settings = OtherSettings::default();
-        assert_eq!(settings.return_and_items.trigger.no_monster_seconds, 60);
-        assert_eq!(settings.return_and_items.trigger.stay_limit_minutes, 10);
-        assert!(
-            settings
-                .return_and_items
-                .trigger
-                .auto_return_on_stage_failure
-        );
-        assert_eq!(settings.red_name.wait_after_use_seconds, 1);
-        assert_eq!(settings.run_cycle.run_minutes, 90);
-        assert_eq!(settings.run_cycle.rest_minutes, 10);
-        assert_eq!(
-            settings.distance_and_wait.npc_approach,
-            ValueRange { min: 6, max: 8 }
-        );
-        assert_eq!(
-            settings.distance_and_wait.return_wait,
-            ValueRange { min: 30, max: 60 }
-        );
-        assert_eq!(
-            settings.distance_and_wait.transfer_wait,
-            ValueRange { min: 3, max: 8 }
-        );
-        assert_eq!(settings.logging_and_alerts.retention_days, 7);
     }
 
     #[test]

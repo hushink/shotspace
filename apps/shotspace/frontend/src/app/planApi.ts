@@ -1,11 +1,9 @@
 import { invoke } from '@tauri-apps/api/core';
 import type {
   MapTemplate,
-  OtherSettings,
   Plan,
   PlanLibrary,
   PlayerAnchorResult,
-  PurchaseItems,
   RecognitionConfig,
   RecognitionTestResult,
   Rect,
@@ -58,10 +56,6 @@ export const planApi = {
     invoke<RecognitionTestResult>('evaluate_recognition', { config, text }),
   saveRotation: (id: string, rotation: RotationStrategy) =>
     invoke<void>('save_rotation', { id, rotation }),
-  savePurchaseItems: (id: string, items: PurchaseItems) =>
-    invoke<void>('save_purchase_items', { id, items }),
-  saveOtherSettings: (id: string, settings: OtherSettings) =>
-    invoke<void>('save_other_settings', { id, settings }),
   saveTemplate: (id: string, template: MapTemplate) =>
     invoke<void>('save_template', { id, template }),
   deleteTemplate: (id: string, templateId: string) =>

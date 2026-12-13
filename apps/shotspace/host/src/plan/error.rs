@@ -53,16 +53,10 @@ pub enum PlanError {
     DuplicateStageId { route: String, stage: String },
     #[error("环节 {stage} 引用了不存在的模板 {template}")]
     UnknownStageTemplate { stage: String, template: String },
-    #[error("补货清单最多 5 项")]
-    PurchaseItemLimit,
-    #[error("补货目标必须大于触发阈值：{0}")]
-    InvalidPurchaseTarget(String),
     #[error("匹配规则组「{0}」为空")]
     EmptyRuleGroup(String),
     #[error("时段无效")]
     InvalidTime,
-    #[error("数值范围无效：{0}")]
-    InvalidRange(&'static str),
     #[error("颜色格式无效：{0}")]
     InvalidColor(String),
     #[error("模板相似度阈值必须在 0–1 之间")]

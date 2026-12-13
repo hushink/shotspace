@@ -61,7 +61,3 @@ string_id!(
     /// 匹配规则组唯一标识。
     RuleGroupId
 );
-string_id!(
-    /// 补货条目唯一标识。
-    PurchaseItemId
-);

@@ -86,8 +86,6 @@ pub fn run() {
             commands::plan::meta::update_plan_meta,
             commands::plan::meta::save_window_binding,
             commands::plan::meta::save_rotation,
-            commands::plan::meta::save_purchase_items,
-            commands::plan::meta::save_other_settings,
             commands::plan::template::save_template,
             commands::plan::template::delete_template,
             commands::plan::template::ocr_region,

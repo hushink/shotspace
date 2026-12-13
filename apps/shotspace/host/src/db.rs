@@ -10,16 +10,12 @@ use sea_orm::{
 };
 use thiserror::Error;
 
-use crate::entity::{
-    map_template, plan as plan_entity, plan_settings, purchase_item, route, stage, step,
-};
+use crate::entity::{map_template, plan as plan_entity, plan_settings, route, stage, step};
 use crate::plan::{
-    DistanceAndWait, InputEvent, LoggingAndAlerts, MAX_PLANS, MapTemplate, OtherSettings, Plan,
-    PlanError, PlanId, PlanLibrary, Point, PurchaseItem, PurchaseItemId, PurchaseItems,
-    PurchaseRule, RecognitionItemConfig, RecognitionItemId, RedNameHandling, ReturnAndItems,
-    ReturnItemNames, ReturnTrigger, RotationStrategy, Route, RouteId, RoutePlan, RouteRotationMode,
-    RunCycle, Stage, StageId, StageKind, Step, StepId, TemplateId, TimeOfDay, TimeWindow,
-    ValueRange, WindowBinding, validate_plan_name,
+    InputEvent, MAX_PLANS, MapTemplate, Plan, PlanError, PlanId, PlanLibrary, Point,
+    RecognitionItemConfig, RecognitionItemId, RotationStrategy, Route, RouteId, RoutePlan,
+    RouteRotationMode, Stage, StageId, StageKind, Step, StepId, TemplateId, TimeOfDay, TimeWindow,
+    WindowBinding, validate_plan_name,
 };
 
 /// 方案存储错误。
@@ -85,9 +81,48 @@ async fn ensure_schema(db: &DatabaseConnection) -> Result<(), DbErr> {
         .register(route::Entity)
         .register(stage::Entity)
         .register(step::Entity)
-        .register(purchase_item::Entity)
         .sync(db)
         .await?;
+    remove_retired_schema(db).await?;
+    Ok(())
+}
+
+/// 清理已移除的购买/设置数据模型：补货表与 `plan_settings` 中的旧列。
+///
+/// SeaORM 的 schema sync 只增不减，升级后的旧库需要显式删除；
+/// 新库不存在这些对象时忽略对应错误。
+async fn remove_retired_schema(db: &DatabaseConnection) -> Result<(), DbErr> {
+    db.execute_unprepared("DROP TABLE IF EXISTS purchase_items")
+        .await?;
+    for column in [
+        "purchase_auto",
+        "purchase_refresh_interval_seconds",
+        "restock_threshold",
+        "return_stone",
+        "random_teleport_stone",
+        "red_name_cleaner",
+        "no_monster_seconds",
+        "stay_limit_minutes",
+        "auto_return_on_stage_failure",
+        "red_detect_and_clean",
+        "red_wait_after_use_seconds",
+        "run_minutes",
+        "rest_minutes",
+        "npc_approach_min",
+        "npc_approach_max",
+        "return_wait_min",
+        "return_wait_max",
+        "transfer_wait_min",
+        "transfer_wait_max",
+        "log_detailed_on_error",
+        "log_resume_after_reconnect",
+        "log_notify_on_restock_failure",
+        "log_retention_days",
+    ] {
+        let _ = db
+            .execute_unprepared(&format!("ALTER TABLE plan_settings DROP COLUMN {column}"))
+            .await;
+    }
     Ok(())
 }
 
@@ -167,21 +202,6 @@ fn stage_kind_from_str(value: &str) -> Result<StageKind, StoreError> {
         "return" => Ok(StageKind::Return),
         "other" => Ok(StageKind::Other),
         _ => Err(StoreError::InvalidData(format!("未知环节类型：{value}"))),
-    }
-}
-
-fn purchase_rule_to_str(rule: &PurchaseRule) -> &'static str {
-    match rule {
-        PurchaseRule::SystemLinked => "systemLinked",
-        PurchaseRule::Manual => "manual",
-    }
-}
-
-fn purchase_rule_from_str(value: &str) -> Result<PurchaseRule, StoreError> {
-    match value {
-        "systemLinked" => Ok(PurchaseRule::SystemLinked),
-        "manual" => Ok(PurchaseRule::Manual),
-        _ => Err(StoreError::InvalidData(format!("未知补货规则：{value}"))),
     }
 }
 
@@ -310,82 +330,6 @@ fn settings_active_model(plan: &Plan) -> Result<plan_settings::ActiveModel, Stor
         loop_forever: Set(plan.route_plan.rotation.loop_forever),
         route_retries: Set(i64::from(plan.route_plan.rotation.retries)),
         allow_slot_override: Set(plan.route_plan.rotation.allow_slot_override),
-        purchase_auto: Set(plan.purchase_items.auto_purchase),
-        purchase_refresh_interval_seconds: Set(i64::from(
-            plan.purchase_items.refresh_interval_seconds,
-        )),
-        restock_threshold: Set(i64::from(plan.purchase_items.restock_threshold)),
-        return_stone: Set(plan
-            .other_settings
-            .return_and_items
-            .item_names
-            .return_stone
-            .clone()),
-        random_teleport_stone: Set(plan
-            .other_settings
-            .return_and_items
-            .item_names
-            .random_teleport_stone
-            .clone()),
-        red_name_cleaner: Set(plan
-            .other_settings
-            .return_and_items
-            .item_names
-            .red_name_cleaner
-            .clone()),
-        no_monster_seconds: Set(i64::from(
-            plan.other_settings
-                .return_and_items
-                .trigger
-                .no_monster_seconds,
-        )),
-        stay_limit_minutes: Set(i64::from(
-            plan.other_settings
-                .return_and_items
-                .trigger
-                .stay_limit_minutes,
-        )),
-        auto_return_on_stage_failure: Set(plan
-            .other_settings
-            .return_and_items
-            .trigger
-            .auto_return_on_stage_failure),
-        red_detect_and_clean: Set(plan.other_settings.red_name.detect_and_clean),
-        red_wait_after_use_seconds: Set(i64::from(
-            plan.other_settings.red_name.wait_after_use_seconds,
-        )),
-        run_minutes: Set(i64::from(plan.other_settings.run_cycle.run_minutes)),
-        rest_minutes: Set(i64::from(plan.other_settings.run_cycle.rest_minutes)),
-        npc_approach_min: Set(i64::from(
-            plan.other_settings.distance_and_wait.npc_approach.min,
-        )),
-        npc_approach_max: Set(i64::from(
-            plan.other_settings.distance_and_wait.npc_approach.max,
-        )),
-        return_wait_min: Set(i64::from(
-            plan.other_settings.distance_and_wait.return_wait.min,
-        )),
-        return_wait_max: Set(i64::from(
-            plan.other_settings.distance_and_wait.return_wait.max,
-        )),
-        transfer_wait_min: Set(i64::from(
-            plan.other_settings.distance_and_wait.transfer_wait.min,
-        )),
-        transfer_wait_max: Set(i64::from(
-            plan.other_settings.distance_and_wait.transfer_wait.max,
-        )),
-        log_detailed_on_error: Set(plan.other_settings.logging_and_alerts.detailed_on_error),
-        log_resume_after_reconnect: Set(plan
-            .other_settings
-            .logging_and_alerts
-            .resume_after_reconnect),
-        log_notify_on_restock_failure: Set(plan
-            .other_settings
-            .logging_and_alerts
-            .notify_on_restock_failure),
-        log_retention_days: Set(i64::from(
-            plan.other_settings.logging_and_alerts.retention_days,
-        )),
         ..Default::default()
     })
 }
@@ -440,28 +384,6 @@ async fn insert_stages<C: ConnectionTrait>(
     Ok(())
 }
 
-async fn insert_purchase_item<C: ConnectionTrait>(
-    db: &C,
-    plan_id: &str,
-    item: &PurchaseItem,
-    position: i64,
-) -> Result<(), StoreError> {
-    purchase_item::ActiveModel {
-        plan_id: Set(plan_id.to_owned()),
-        item_id: Set(item.id.0.clone()),
-        name: Set(item.name.clone()),
-        rule: Set(purchase_rule_to_str(&item.rule).into()),
-        trigger_below: Set(i64::from(item.trigger_below)),
-        target: Set(i64::from(item.target)),
-        enabled: Set(item.enabled),
-        position: Set(position),
-        ..Default::default()
-    }
-    .insert(db)
-    .await?;
-    Ok(())
-}
-
 async fn delete_plan_children<C: ConnectionTrait>(db: &C, plan_id: &str) -> Result<(), StoreError> {
     let routes = route::Entity::find()
         .filter(route::COLUMN.plan_id.eq(plan_id))
@@ -489,10 +411,6 @@ async fn delete_plan_children<C: ConnectionTrait>(db: &C, plan_id: &str) -> Resu
         .await?;
     map_template::Entity::delete_many()
         .filter(map_template::COLUMN.plan_id.eq(plan_id))
-        .exec(db)
-        .await?;
-    purchase_item::Entity::delete_many()
-        .filter(purchase_item::COLUMN.plan_id.eq(plan_id))
         .exec(db)
         .await?;
     Ok(())
@@ -530,17 +448,6 @@ fn step_from_row(row: step::Model) -> Result<Step, StoreError> {
         name: row.name,
         coordinate,
         input,
-    })
-}
-
-fn purchase_item_from_row(model: purchase_item::Model) -> Result<PurchaseItem, StoreError> {
-    Ok(PurchaseItem {
-        id: PurchaseItemId::from(model.item_id),
-        name: model.name,
-        rule: purchase_rule_from_str(&model.rule)?,
-        trigger_below: to_u32(model.trigger_below, "补货阈值")?,
-        target: to_u32(model.target, "补货目标")?,
-        enabled: model.enabled,
     })
 }
 
@@ -597,11 +504,6 @@ impl Database {
         let routes = route::Entity::find()
             .filter(route::COLUMN.plan_id.eq(&row.id))
             .order_by_asc(route::COLUMN.position)
-            .all(&self.db)
-            .await?;
-        let purchase_items = purchase_item::Entity::find()
-            .filter(purchase_item::COLUMN.plan_id.eq(&row.id))
-            .order_by_asc(purchase_item::COLUMN.position)
             .all(&self.db)
             .await?;
 
@@ -667,63 +569,6 @@ impl Database {
                     allow_slot_override: settings.allow_slot_override,
                 },
                 routes: plan_routes,
-            },
-            purchase_items: PurchaseItems {
-                auto_purchase: settings.purchase_auto,
-                refresh_interval_seconds: to_u32(
-                    settings.purchase_refresh_interval_seconds,
-                    "补货刷新周期",
-                )?,
-                restock_threshold: to_u32(settings.restock_threshold, "补货阈值")?,
-                items: purchase_items
-                    .into_iter()
-                    .map(purchase_item_from_row)
-                    .collect::<Result<_, _>>()?,
-            },
-            other_settings: OtherSettings {
-                return_and_items: ReturnAndItems {
-                    item_names: ReturnItemNames {
-                        return_stone: settings.return_stone,
-                        random_teleport_stone: settings.random_teleport_stone,
-                        red_name_cleaner: settings.red_name_cleaner,
-                    },
-                    trigger: ReturnTrigger {
-                        no_monster_seconds: to_u32(settings.no_monster_seconds, "无怪秒数")?,
-                        stay_limit_minutes: to_u32(settings.stay_limit_minutes, "停留上限")?,
-                        auto_return_on_stage_failure: settings.auto_return_on_stage_failure,
-                    },
-                },
-                red_name: RedNameHandling {
-                    detect_and_clean: settings.red_detect_and_clean,
-                    wait_after_use_seconds: to_u32(
-                        settings.red_wait_after_use_seconds,
-                        "红名清洗等待",
-                    )?,
-                },
-                run_cycle: RunCycle {
-                    run_minutes: to_u32(settings.run_minutes, "运行分钟数")?,
-                    rest_minutes: to_u32(settings.rest_minutes, "休息分钟数")?,
-                },
-                distance_and_wait: DistanceAndWait {
-                    npc_approach: ValueRange {
-                        min: to_u32(settings.npc_approach_min, "NPC 接近范围")?,
-                        max: to_u32(settings.npc_approach_max, "NPC 接近范围")?,
-                    },
-                    return_wait: ValueRange {
-                        min: to_u32(settings.return_wait_min, "回城等待")?,
-                        max: to_u32(settings.return_wait_max, "回城等待")?,
-                    },
-                    transfer_wait: ValueRange {
-                        min: to_u32(settings.transfer_wait_min, "中转地图等待")?,
-                        max: to_u32(settings.transfer_wait_max, "中转地图等待")?,
-                    },
-                },
-                logging_and_alerts: LoggingAndAlerts {
-                    detailed_on_error: settings.log_detailed_on_error,
-                    resume_after_reconnect: settings.log_resume_after_reconnect,
-                    notify_on_restock_failure: settings.log_notify_on_restock_failure,
-                    retention_days: to_u32(settings.log_retention_days, "日志保留天数")?,
-                },
             },
         })
     }
@@ -849,10 +694,6 @@ impl Database {
             insert_stages(&transaction, route_row.id, &route_domain.stages).await?;
         }
 
-        for (position, item) in plan.purchase_items.items.iter().enumerate() {
-            insert_purchase_item(&transaction, &plan.id.0, item, position as i64).await?;
-        }
-
         transaction.commit().await?;
         Ok(())
     }
@@ -924,94 +765,6 @@ impl Database {
         active.loop_forever = Set(rotation.loop_forever);
         active.route_retries = Set(i64::from(rotation.retries));
         active.allow_slot_override = Set(rotation.allow_slot_override);
-        active.update(&transaction).await?;
-        touch_plan(&transaction, plan_id).await?;
-        transaction.commit().await?;
-        Ok(())
-    }
-
-    /// 只更新补货设置与条目。
-    pub async fn save_purchase_items(
-        &self,
-        plan_id: &str,
-        items: &PurchaseItems,
-    ) -> Result<(), StoreError> {
-        items.validate()?;
-        let transaction = self
-            .db
-            .begin()
-            .await
-            .map_err(|error| StoreError::Database(error.to_string()))?;
-        let row = settings_row(&transaction, plan_id).await?;
-        let mut active: plan_settings::ActiveModel = row.into();
-        active.purchase_auto = Set(items.auto_purchase);
-        active.purchase_refresh_interval_seconds = Set(i64::from(items.refresh_interval_seconds));
-        active.restock_threshold = Set(i64::from(items.restock_threshold));
-        active.update(&transaction).await?;
-
-        purchase_item::Entity::delete_many()
-            .filter(purchase_item::COLUMN.plan_id.eq(plan_id))
-            .exec(&transaction)
-            .await?;
-        for (position, item) in items.items.iter().enumerate() {
-            insert_purchase_item(&transaction, plan_id, item, position as i64).await?;
-        }
-        touch_plan(&transaction, plan_id).await?;
-        transaction.commit().await?;
-        Ok(())
-    }
-
-    /// 只更新其他设置。
-    pub async fn save_other_settings(
-        &self,
-        plan_id: &str,
-        settings: &OtherSettings,
-    ) -> Result<(), StoreError> {
-        settings.validate()?;
-        let transaction = self
-            .db
-            .begin()
-            .await
-            .map_err(|error| StoreError::Database(error.to_string()))?;
-        let row = settings_row(&transaction, plan_id).await?;
-        let mut active: plan_settings::ActiveModel = row.into();
-        active.return_stone = Set(settings.return_and_items.item_names.return_stone.clone());
-        active.random_teleport_stone = Set(settings
-            .return_and_items
-            .item_names
-            .random_teleport_stone
-            .clone());
-        active.red_name_cleaner = Set(settings
-            .return_and_items
-            .item_names
-            .red_name_cleaner
-            .clone());
-        active.no_monster_seconds = Set(i64::from(
-            settings.return_and_items.trigger.no_monster_seconds,
-        ));
-        active.stay_limit_minutes = Set(i64::from(
-            settings.return_and_items.trigger.stay_limit_minutes,
-        ));
-        active.auto_return_on_stage_failure = Set(settings
-            .return_and_items
-            .trigger
-            .auto_return_on_stage_failure);
-        active.red_detect_and_clean = Set(settings.red_name.detect_and_clean);
-        active.red_wait_after_use_seconds =
-            Set(i64::from(settings.red_name.wait_after_use_seconds));
-        active.run_minutes = Set(i64::from(settings.run_cycle.run_minutes));
-        active.rest_minutes = Set(i64::from(settings.run_cycle.rest_minutes));
-        active.npc_approach_min = Set(i64::from(settings.distance_and_wait.npc_approach.min));
-        active.npc_approach_max = Set(i64::from(settings.distance_and_wait.npc_approach.max));
-        active.return_wait_min = Set(i64::from(settings.distance_and_wait.return_wait.min));
-        active.return_wait_max = Set(i64::from(settings.distance_and_wait.return_wait.max));
-        active.transfer_wait_min = Set(i64::from(settings.distance_and_wait.transfer_wait.min));
-        active.transfer_wait_max = Set(i64::from(settings.distance_and_wait.transfer_wait.max));
-        active.log_detailed_on_error = Set(settings.logging_and_alerts.detailed_on_error);
-        active.log_resume_after_reconnect = Set(settings.logging_and_alerts.resume_after_reconnect);
-        active.log_notify_on_restock_failure =
-            Set(settings.logging_and_alerts.notify_on_restock_failure);
-        active.log_retention_days = Set(i64::from(settings.logging_and_alerts.retention_days));
         active.update(&transaction).await?;
         touch_plan(&transaction, plan_id).await?;
         transaction.commit().await?;
@@ -1470,6 +1223,8 @@ impl Database {
 
 #[cfg(test)]
 mod tests {
+    use sea_orm::{DatabaseBackend, Statement};
+
     use super::*;
     use crate::plan::{
         InputEvent, MatchCondition, MatchField, MatchOperator, Point, RuleGroup, RuleGroupId,
@@ -1478,6 +1233,99 @@ mod tests {
 
     async fn open() -> Database {
         Database::open_in_memory().await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn upgrades_a_legacy_database_without_purchase_and_settings_columns() {
+        let legacy = SeaDatabase::connect(connect_options("sqlite::memory:"))
+            .await
+            .unwrap();
+        legacy
+            .execute_unprepared(
+                "CREATE TABLE plan_settings (
+                    plan_id varchar(255) PRIMARY KEY NOT NULL,
+                    scan_interval_seconds bigint NOT NULL,
+                    game_root varchar(255),
+                    match_rules_json text NOT NULL,
+                    excluded_fingerprints_json text NOT NULL,
+                    rotation_mode varchar(255) NOT NULL,
+                    loop_forever boolean NOT NULL,
+                    route_retries bigint NOT NULL,
+                    allow_slot_override boolean NOT NULL,
+                    purchase_auto boolean NOT NULL,
+                    purchase_refresh_interval_seconds bigint NOT NULL,
+                    restock_threshold bigint NOT NULL,
+                    return_stone varchar(255) NOT NULL,
+                    random_teleport_stone varchar(255) NOT NULL,
+                    red_name_cleaner varchar(255) NOT NULL,
+                    no_monster_seconds bigint NOT NULL,
+                    stay_limit_minutes bigint NOT NULL,
+                    auto_return_on_stage_failure boolean NOT NULL,
+                    red_detect_and_clean boolean NOT NULL,
+                    red_wait_after_use_seconds bigint NOT NULL,
+                    run_minutes bigint NOT NULL,
+                    rest_minutes bigint NOT NULL,
+                    npc_approach_min bigint NOT NULL,
+                    npc_approach_max bigint NOT NULL,
+                    return_wait_min bigint NOT NULL,
+                    return_wait_max bigint NOT NULL,
+                    transfer_wait_min bigint NOT NULL,
+                    transfer_wait_max bigint NOT NULL,
+                    log_detailed_on_error boolean NOT NULL,
+                    log_resume_after_reconnect boolean NOT NULL,
+                    log_notify_on_restock_failure boolean NOT NULL,
+                    log_retention_days bigint NOT NULL
+                )",
+            )
+            .await
+            .unwrap();
+        legacy
+            .execute_unprepared(
+                "CREATE TABLE purchase_items (
+                    id integer PRIMARY KEY AUTOINCREMENT,
+                    plan_id varchar(255) NOT NULL,
+                    item_id varchar(255) NOT NULL,
+                    name varchar(255) NOT NULL,
+                    rule varchar(255) NOT NULL,
+                    trigger_below bigint NOT NULL,
+                    target bigint NOT NULL,
+                    enabled boolean NOT NULL,
+                    position bigint NOT NULL
+                )",
+            )
+            .await
+            .unwrap();
+
+        let db = Database::from_connection(legacy).await.unwrap();
+
+        let retired = db
+            .db
+            .query_one_raw(Statement::from_string(
+                DatabaseBackend::Sqlite,
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'purchase_items'",
+            ))
+            .await
+            .unwrap();
+        assert!(retired.is_none());
+
+        let rows = db
+            .db
+            .query_all_raw(Statement::from_string(
+                DatabaseBackend::Sqlite,
+                "PRAGMA table_info(plan_settings)",
+            ))
+            .await
+            .unwrap();
+        let columns: Vec<String> = rows
+            .iter()
+            .map(|row| row.try_get::<String>("", "name").unwrap())
+            .collect();
+        assert!(!columns.iter().any(|name| name == "purchase_auto"));
+        assert!(!columns.iter().any(|name| name == "log_retention_days"));
+        assert!(columns.iter().any(|name| name == "scan_interval_seconds"));
+        assert!(columns.iter().any(|name| name == "allow_slot_override"));
+
+        db.create_plan("plan-1", "方案一").await.unwrap();
     }
 
     fn sample_plan(id: &str, name: &str) -> Plan {
@@ -1503,16 +1351,6 @@ mod tests {
             retries: 3,
             allow_slot_override: false,
         };
-        plan.other_settings.run_cycle.run_minutes = 120;
-        plan.other_settings.distance_and_wait.npc_approach = ValueRange { min: 5, max: 9 };
-        plan.purchase_items.items.push(PurchaseItem {
-            id: PurchaseItemId::from("item-1"),
-            name: "金创药".into(),
-            rule: PurchaseRule::Manual,
-            trigger_below: 2,
-            target: 5,
-            enabled: true,
-        });
         plan.route_plan.routes[0].stages.push(Stage {
             id: StageId::from("stage-1"),
             name: "地图循环".into(),
@@ -1881,8 +1719,6 @@ mod tests {
         assert_eq!(loaded.map_templates, plan.map_templates);
         assert_eq!(loaded.route_plan, plan.route_plan);
         assert_eq!(loaded.window_binding, plan.window_binding);
-        assert_eq!(loaded.purchase_items, plan.purchase_items);
-        assert_eq!(loaded.other_settings, plan.other_settings);
         assert!(loaded.updated_at >= plan.updated_at);
     }
 
@@ -1952,7 +1788,6 @@ mod tests {
         let loaded = db.load_plan("plan-1").await.unwrap().unwrap();
         assert_eq!(loaded.route_plan.routes[0].name, "夜间路线");
         assert_eq!(loaded.route_plan.routes[0].stages[0].steps.len(), 1);
-        assert_eq!(loaded.purchase_items, plan.purchase_items);
 
         let mut stage = route.stages[0].clone();
         stage.name = "新环节".into();
@@ -1965,26 +1800,6 @@ mod tests {
             loaded.route_plan.routes[0].stages[0].steps[0].coordinate,
             Some(Point { x: 99, y: 88 })
         );
-    }
-
-    #[tokio::test]
-    async fn saves_purchase_items_and_other_settings() {
-        let db = open().await;
-        let plan = sample_plan("plan-1", "方案一");
-        db.save_plan(&plan).await.unwrap();
-
-        let mut items = plan.purchase_items.clone();
-        items.items[0].target = 8;
-        db.save_purchase_items("plan-1", &items).await.unwrap();
-
-        let mut settings = plan.other_settings.clone();
-        settings.run_cycle.rest_minutes = 15;
-        db.save_other_settings("plan-1", &settings).await.unwrap();
-
-        let loaded = db.load_plan("plan-1").await.unwrap().unwrap();
-        assert_eq!(loaded.purchase_items, items);
-        assert_eq!(loaded.other_settings, settings);
-        assert_eq!(loaded.route_plan, plan.route_plan);
     }
 
     #[tokio::test]

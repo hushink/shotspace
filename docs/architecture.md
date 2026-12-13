@@ -22,7 +22,7 @@
 
 ## 1. 一句话原理
 
-传奇助手是 **Windows 本地多开挂机工具**：用窗口匹配规则自动接管最多 5 个传奇客户端，在 **前台时分复用**下按「方案 → 路线 → 环节 → 步骤」执行录制的键鼠/地图格坐标动作，用 **地图模板 + OCR/模板匹配** 读取 HP、地图、人物坐标等状态，支持顺序/随机轮转、补货、回城、日志与托盘；授权走 **机器码绑定 + 离线 Ed25519 验签**。keygen 是本地签发/核销工具。
+传奇助手是 **Windows 本地多开挂机工具**：用窗口匹配规则自动接管最多 5 个传奇客户端，在 **前台时分复用**下按「方案 → 路线 → 环节 → 步骤」执行录制的键鼠/地图格坐标动作，用 **地图模板 + OCR/模板匹配** 读取 HP、地图、人物坐标等状态，支持顺序/随机轮转、回城、日志与托盘；授权走 **机器码绑定 + 离线 Ed25519 验签**。keygen 是本地签发/核销工具。
 
 ---
 
@@ -53,7 +53,7 @@
 | shotspace host  | ✅ `plan/` 域模型、`runtime/` 运行态、`db.rs` 方案持久化、`tray.rs` 托盘；命令层含方案 CRUD；未依赖 `license-core`                                                                                                                                    |
 | keygen host     | ✅ SeaORM 2 + sqlx-sqlite + 8 个业务命令 + 签发/导入导出/验签                                                                                                                                                                                         |
 | license-core    | ✅ HMAC-SHA256 + 机器码 + 套餐（待换 Ed25519）                                                                                                                                                                                                        |
-| 测试            | 209 个默认运行的 Rust（shotspace 156：plan 54 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 4 / recognition 7 / commands 8 / roi_pipeline 14 / template_store 3；legend-coords 33；license-core 10；keygen 10）；前端 21 keygen + 101 shotspace |
+| 测试            | 208 个默认运行的 Rust（shotspace 155：plan 52 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 4 / recognition 7 / commands 8 / roi_pipeline 15 / template_store 3；legend-coords 33；license-core 10；keygen 10）；前端 21 keygen + 101 shotspace |
 
 ### 3.2 已声明但未落地
 
@@ -192,12 +192,10 @@ PP-OCRv6 检测配置固定为 `limit_type = "max"`、`limit_side_len = 960`：�
 - **轮转** 🎯：顺序 / 随机；路线可设生效时段；无限循环；失败重试 2 次；`Slot 覆盖` = 允许路线覆盖窗口槽位分配 🧭；AI 择优暂缓（枚举保留占位，UI 不暴露）。
 - **playact** 🧭：加载方案时把模型编译成行为树——路线轮转 = 选择器 / 序列，环节 = 序列，步骤 = 动作节点 + 条件节点；playact 只执行与推进状态，不做持久化；UI 是唯一编辑入口。
 - **轮次**：一轮 = 一条路线的一次执行；轮转概览显示各路线环节进度；一轮结束写事件、进入下一路线。
-- **补货** 🎯：清单 ≤5 项，触发阈值 < 目标值；系统联动 / 手动；金币不足跳过并记录。数据模型保留，设计已移除「购买物品」页签。
-- **其他设置** 🎯：连续无怪 60 秒 / 停留 10 分钟 / 环节失败自动回城；红名清洗；连续运行 90 分钟 + 休息 10 分钟；NPC 接近 6–8 格、回城等待 30–60 秒、中转 3–8 秒；日志保留 7 天、单文件 20 MB。数据模型保留，设计已移除「其他设置」页签。
 
 ### 4.6 持久化、日志与检查点
 
-- **配置** 🧭：方案按领域拆表存 SQLite（`plans` / `plan_settings` / `map_templates` / `routes` / `stages` / `steps` / `purchase_items`）；识别项配置与键鼠事件作为行内小 JSON。新建方案先创建「元信息 + 默认设置 + 默认模板」空壳，不预建路线；路线 → 环节 → 步骤逐层增量保存，局部校验只检查本领域不变量，完整结构由 `can_start` 把关。窗口绑定与进图路线对应设计稿的空状态；方案上限 20。设置后续使用 `tauri-plugin-store`。
+- **配置** 🧭：方案按领域拆表存 SQLite（`plans` / `plan_settings` / `map_templates` / `routes` / `stages` / `steps`）；`plan_settings` 只存窗口绑定与轮转策略；识别项配置与键鼠事件作为行内小 JSON。新建方案先创建「元信息 + 默认设置 + 默认模板」空壳，不预建路线；路线 → 环节 → 步骤逐层增量保存，局部校验只检查本领域不变量，完整结构由 `can_start` 把关。启动时清理已移除的补货表与旧设置列。窗口绑定与进图路线对应设计稿的空状态；方案上限 20。应用级设置后续使用 `tauri-plugin-store`。
 - **运行数据** 🧭：事件、轮次、统计后续进同一 SQLite（SeaORM 2 + sqlx-sqlite），支撑战报与保留策略；人类日志按实例滚动写 `logs/desk_XX.log`（20 MB × 7 天）。
 - **检查点** 🧭：按 **`(窗口指纹, 方案 ID)`** 持久化「方案 / 路线 / 环节 / 步骤 / 轮次」；重启后重新发现同一指纹 → 从当前环节开头续跑；找不到 → 从路线起点开始；「重新开始」动作可显式清除该指纹的检查点。
 - **开关持久化**：总开关持久化；实例冻结状态不持久化。
@@ -265,7 +263,7 @@ PP-OCRv6 检测配置固定为 `limit_type = "max"`、`limit_side_len = 960`：�
 | 设计稿概念    | `plan/` 现状                                                                                                                                                                                                                                                                                             | 差距 / 决策                                                                                        |
 | ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
 | 方案库（≤20） | `PlanLibrary` 1572；add / rename / duplicate / remove                                                                                                                                                                                                                                                    | ✅                                                                                                 |
-| 方案          | `Plan` 1190：id / name / enabled / created_at / updated_at / window_binding / map_templates / route_plan / purchase_items / other_settings                                                                                                                                                               | ✅                                                                                                 |
+| 方案          | `Plan`：id / name / enabled / created_at / updated_at / window_binding / map_templates / route_plan                                                                                                                                                                                                      | ✅                                                                                                 |
 | 窗口绑定      | `WindowBinding` 770：match_rules / excluded_window_fingerprints / scan_interval_seconds / game_root                                                                                                                                                                                                      | ✅；扫描 / 分配运行时 🚧                                                                           |
 | 匹配规则      | `MatchRules` 795、`RuleGroup` 683、`MatchCondition` 695、`MatchField` 707、`MatchOperator` 727、`SecondaryCheck` 739                                                                                                                                                                                     | ✅；冲突优先级 🧭 方案顺序优先                                                                     |
 | 地图模板      | `MapTemplate`：id / name / is_default / recognition_items / disabled_items                                                                                                                                                                                                                               | ✅ 三态（继承 / 覆盖 / 禁用）已建                                                                  |
@@ -279,8 +277,6 @@ PP-OCRv6 检测配置固定为 `limit_type = "max"`、`limit_side_len = 960`：�
 | 环节          | `Stage` 886：id / name / kind / map_name / template_id / steps                                                                                                                                                                                                                                           | ✅；环节按地图划分 🧭                                                                              |
 | 步骤          | `Step` 904：id / name / coordinate / input                                                                                                                                                                                                                                                               | ✅；坐标语义改世界地图格 🚧；Step 不承载条件                                                       |
 | 坐标          | `Point` 925：窗口像素                                                                                                                                                                                                                                                                                    | 🚧 改为 `MapPoint {x, y}`；`CoordinateMapper` 四套坐标双向转换；地图由环节 `map_name` 决定         |
-| 补货          | `PurchaseItems` 1000：≤5 项、阈值 < 目标                                                                                                                                                                                                                                                                 | ✅                                                                                                 |
-| 其他设置      | `OtherSettings` 1164：回城 / 红名 / 周期 / 距离等待 / 日志告警                                                                                                                                                                                                                                           | ✅                                                                                                 |
 | 运行态        | ✅ `runtime/`：`AppRuntime` / `RuntimeState` / `InstanceState` / `Instance` / `RuntimeCheckpoint` / `CheckpointKey` / `RuntimeStatus` / `BooleanOutcome` / `ForegroundLease` / `LeaseWatchdog` / `RecognitionResult` / `RecognitionHistory` / `Snapshot` / `RuntimeEvent` / `EventBuffer` / `EventLevel` | 🚧 扫描与执行接入                                                                                  |
 
 ### 运行态类型（目标）
@@ -439,8 +435,8 @@ struct RuntimeStatus {            // 给 UI 的可序列化快照
 2. ✅ **模板三态 + 布尔三态 + 识别失败兜底**：`TemplateItemState` / `disabled_items` / `BooleanOutcome` / `FailureFallback` / `RecognitionHistory` 已建；覆盖默认 `Unknown`、显式沿用上次、无法判定不算有效值、实例隔离。
 3. ~~**步骤条件**~~（取消）：`Step` 只录制坐标与键鼠；条件判定后续在运行态 / 行为树层用识别项实现，不进入方案模型。
 4. ✅ **运行态类型与管理器**：`RuntimeState` / `InstanceState` / `Instance` / `RuntimeCheckpoint` / `CheckpointKey` / `RuntimeStatus` / `AppRuntime`（总开关 / 生命周期 / 实例集合）/ `ForegroundLease` / `LeaseWatchdog` / `RecognitionResult` / `Snapshot` / `RuntimeEvent` / `EventBuffer` 已建；扫描与执行接入待建。
-5. 🟡 **Tauri 命令 + 持久化**：✅ 方案按领域拆表写入 SQLite；`create_plan` 创建空壳，元信息 / 窗口绑定 / 轮转 / 补货 / 其他设置 / 模板 / 路线 / 环节 / 步骤均支持局部保存（含逐步添加步骤）；覆盖往返、顺序、上限、重名、校验、空状态与局部更新测试；后续补设置（`tauri-plugin-store`）、运行数据与滚动日志。
-6. ✅ **前端接入方案持久化**：方案库、窗口绑定 / 匹配规则、地图模板、进图路线 / 环节 / 步骤均走 Tauri 命令；购买物品与其他设置仅保留后端数据模型与命令，设计已移除对应页签。空状态与局部保存已接通，运行态与授权页仍保留演示数据。
+5. 🟡 **Tauri 命令 + 持久化**：✅ 方案按领域拆表写入 SQLite；`create_plan` 创建空壳，元信息 / 窗口绑定 / 轮转 / 模板 / 路线 / 环节 / 步骤均支持局部保存（含逐步添加步骤）；覆盖往返、顺序、上限、重名、校验、空状态、局部更新与旧库清理测试；后续补应用级设置（`tauri-plugin-store`）、运行数据与滚动日志。
+6. ✅ **前端接入方案持久化**：方案库、窗口绑定 / 匹配规则、地图模板、进图路线 / 环节 / 步骤均走 Tauri 命令；购买物品与其他设置的数据模型、页签与命令均已移除。空状态与局部保存已接通，运行态与授权页仍保留演示数据。
 7. **调度 / 截图 / 识别接口**：先定义可 mock 的 trait，再写租约与管线的单元测试。
 8. **playact 编译器**：模型 → 行为树的映射测试。
 

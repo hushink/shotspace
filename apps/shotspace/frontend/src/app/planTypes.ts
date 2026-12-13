@@ -4,7 +4,6 @@ export type StageId = string;
 export type StepId = string;
 export type TemplateId = string;
 export type RuleGroupId = string;
-export type PurchaseItemId = string;
 
 export type MatchField =
   | 'processName'
@@ -315,77 +314,6 @@ export interface RoutePlan {
   routes: Route[];
 }
 
-export type PurchaseRule = 'systemLinked' | 'manual';
-
-export interface PurchaseItem {
-  id: PurchaseItemId;
-  name: string;
-  rule: PurchaseRule;
-  triggerBelow: number;
-  target: number;
-  enabled: boolean;
-}
-
-export interface PurchaseItems {
-  autoPurchase: boolean;
-  refreshIntervalSeconds: number;
-  restockThreshold: number;
-  items: PurchaseItem[];
-}
-
-export interface ValueRange {
-  min: number;
-  max: number;
-}
-
-export interface ReturnItemNames {
-  returnStone: string;
-  randomTeleportStone: string;
-  redNameCleaner: string;
-}
-
-export interface ReturnTrigger {
-  noMonsterSeconds: number;
-  stayLimitMinutes: number;
-  autoReturnOnStageFailure: boolean;
-}
-
-export interface ReturnAndItems {
-  itemNames: ReturnItemNames;
-  trigger: ReturnTrigger;
-}
-
-export interface RedNameHandling {
-  detectAndClean: boolean;
-  waitAfterUseSeconds: number;
-}
-
-export interface RunCycle {
-  runMinutes: number;
-  restMinutes: number;
-}
-
-export interface DistanceAndWait {
-  npcApproach: ValueRange;
-  returnWait: ValueRange;
-  transferWait: ValueRange;
-}
-
-export interface LoggingAndAlerts {
-  detailedOnError: boolean;
-  resumeAfterReconnect: boolean;
-  notifyOnRestockFailure: boolean;
-  retentionDays: number;
-}
-
-export interface OtherSettings {
-  returnAndItems: ReturnAndItems;
-  redName: RedNameHandling;
-  runCycle: RunCycle;
-  distanceAndWait: DistanceAndWait;
-  loggingAndAlerts: LoggingAndAlerts;
-}
-
 export interface Plan {
   id: PlanId;
   name: string;
@@ -395,8 +323,6 @@ export interface Plan {
   windowBinding: WindowBinding;
   mapTemplates: MapTemplate[];
   routePlan: RoutePlan;
-  purchaseItems: PurchaseItems;
-  otherSettings: OtherSettings;
 }
 
 export interface PlanLibrary {

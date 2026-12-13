@@ -1,8 +1,6 @@
 import type {
   MapTemplate,
-  OtherSettings,
   Plan,
-  PurchaseItems,
   RecognitionConfig,
   RotationStrategy,
   Route,
@@ -157,48 +155,6 @@ export const SECONDARY_PLAN_ID = 'plan-8a91c2d4-7f3e-4b10-a5d6-2c9e4f1a7b30';
 export const THIRD_PLAN_ID = 'plan-c4e7a1b2-9d38-4f60-b8e2-5a1c7d3f9e04';
 
 export function makePlanFixture(id = PRIMARY_PLAN_ID, name = '主号日常'): Plan {
-  const purchase: PurchaseItems = {
-    autoPurchase: true,
-    refreshIntervalSeconds: 30,
-    restockThreshold: 2,
-    items: [
-      {
-        id: 'item-1',
-        name: '回城石',
-        rule: 'manual',
-        triggerBelow: 2,
-        target: 5,
-        enabled: true,
-      },
-    ],
-  };
-  const otherSettings: OtherSettings = {
-    returnAndItems: {
-      itemNames: {
-        returnStone: '回城石',
-        randomTeleportStone: '随机传送石',
-        redNameCleaner: '红名清洗卡',
-      },
-      trigger: {
-        noMonsterSeconds: 60,
-        stayLimitMinutes: 10,
-        autoReturnOnStageFailure: true,
-      },
-    },
-    redName: { detectAndClean: true, waitAfterUseSeconds: 1 },
-    runCycle: { runMinutes: 90, restMinutes: 10 },
-    distanceAndWait: {
-      npcApproach: { min: 6, max: 8 },
-      returnWait: { min: 30, max: 60 },
-      transferWait: { min: 3, max: 8 },
-    },
-    loggingAndAlerts: {
-      detailedOnError: false,
-      resumeAfterReconnect: true,
-      notifyOnRestockFailure: true,
-      retentionDays: 7,
-    },
-  };
   const binding: WindowBinding = {
     matchRules: {
       groups: [
@@ -259,8 +215,6 @@ export function makePlanFixture(id = PRIMARY_PLAN_ID, name = '主号日常'): Pl
       defaultTemplate(),
     ],
     routePlan: { rotation, routes: routes() },
-    purchaseItems: purchase,
-    otherSettings,
   };
 }
 
@@ -287,13 +241,6 @@ function blankPlan(id: string, name: string): Plan {
       rotation: makePlanFixture().routePlan.rotation,
       routes: [],
     },
-    purchaseItems: {
-      autoPurchase: true,
-      refreshIntervalSeconds: 30,
-      restockThreshold: 2,
-      items: [],
-    },
-    otherSettings: makePlanFixture().otherSettings,
   };
 }
 
@@ -317,10 +264,6 @@ export function createMockPlanApi() {
       invoke('save_window_binding', { id, binding }),
     saveRotation: (id: string, rotation: RotationStrategy) =>
       invoke('save_rotation', { id, rotation }),
-    savePurchaseItems: (id: string, items: PurchaseItems) =>
-      invoke('save_purchase_items', { id, items }),
-    saveOtherSettings: (id: string, settings: OtherSettings) =>
-      invoke('save_other_settings', { id, settings }),
     saveTemplate: (id: string, template: MapTemplate) =>
       invoke('save_template', { id, template }),
     deleteTemplate: (id: string, templateId: string) =>
@@ -519,16 +462,6 @@ export function createMockInvoke(initialPlans: Plan[] = defaultPlans()) {
       case 'save_rotation':
         if (!plan) throw new Error('方案不存在');
         plan.routePlan.rotation = clone(args.rotation as RotationStrategy);
-        plan.updatedAt = Date.now();
-        return null;
-      case 'save_purchase_items':
-        if (!plan) throw new Error('方案不存在');
-        plan.purchaseItems = clone(args.items as PurchaseItems);
-        plan.updatedAt = Date.now();
-        return null;
-      case 'save_other_settings':
-        if (!plan) throw new Error('方案不存在');
-        plan.otherSettings = clone(args.settings as OtherSettings);
         plan.updatedAt = Date.now();
         return null;
       case 'save_template': {
