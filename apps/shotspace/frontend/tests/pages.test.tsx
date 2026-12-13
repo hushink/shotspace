@@ -453,7 +453,7 @@ describe('map templates', () => {
 
     expect(screen.queryByRole('dialog', { name: '录制识别区域' })).toBeNull();
     expect(
-      screen.getByText('请在游戏实例窗口中拖动圈选（F2 完成 · Esc 取消）'),
+      screen.getByText('请在游戏实例窗口中拖动圈选（松开鼠标完成 · Esc 取消）'),
     ).toBeInTheDocument();
   });
 

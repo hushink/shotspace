@@ -1,5 +1,4 @@
-import { Box, Flex, Text } from '@chakra-ui/react';
-import { Crosshair } from 'lucide-react';
+import { Box } from '@chakra-ui/react';
 import {
   type PointerEvent as ReactPointerEvent,
   useEffect,
@@ -15,7 +14,7 @@ import {
   toBaseRoi,
 } from '../../app/roiOverlay';
 import { isTauriWindow } from '../../app/windowControls';
-import { KButton, MonoText, Tag } from '../../components/ui/Primitives';
+import { MonoText } from '../../components/ui/Primitives';
 
 type Point = { x: number; y: number };
 
@@ -35,15 +34,13 @@ export function RoiSelectionWindow({
 }) {
   const [start, setStart] = useState<Point | null>(null);
   const [cursor, setCursor] = useState<Point | null>(null);
-  const [rect, setRect] = useState<RoiRect | null>(null);
   const done = useRef(false);
   const finishRef = useRef<(value: RoiRect | null) => Promise<void>>(
     async () => undefined,
   );
 
-  const live = start && cursor ? normalizeRect(start, cursor) : rect;
-  const shown = live ?? rect;
-  const selection = shown && shown.width > 0 && shown.height > 0 ? shown : null;
+  const live = start && cursor ? normalizeRect(start, cursor) : null;
+  const selection = live && live.width > 0 && live.height > 0 ? live : null;
   const baseSelection = selection
     ? toBaseRoi(selection, window.innerWidth, window.innerHeight)
     : null;
@@ -77,14 +74,11 @@ export function RoiSelectionWindow({
       if (event.key === 'Escape') {
         event.preventDefault();
         void finishRef.current(null);
-      } else if (event.key === 'F2' && rect) {
-        event.preventDefault();
-        void finishRef.current(rect);
       }
     };
     window.addEventListener('keydown', handleKey);
     return () => window.removeEventListener('keydown', handleKey);
-  }, [rect]);
+  }, []);
 
   useEffect(() => {
     if (!isTauriWindow()) return;
@@ -110,11 +104,9 @@ export function RoiSelectionWindow({
 
   const beginSelection = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
-    if ((event.target as HTMLElement).closest('[data-roi-toolbar]')) return;
     const point = { x: event.clientX, y: event.clientY };
     setStart(point);
     setCursor(point);
-    setRect(null);
     event.currentTarget.setPointerCapture?.(event.pointerId);
   };
 
@@ -129,9 +121,9 @@ export function RoiSelectionWindow({
       x: event.clientX,
       y: event.clientY,
     });
-    if (next.width >= 2 && next.height >= 2) setRect(next);
     setStart(null);
     setCursor(null);
+    if (next.width >= 2 && next.height >= 2) void finish(next);
   };
 
   return (
@@ -206,68 +198,6 @@ export function RoiSelectionWindow({
           </MonoText>
         </Box>
       ) : null}
-
-      <Flex
-        data-roi-toolbar
-        position="absolute"
-        left="50%"
-        bottom="16px"
-        transform="translateX(-50%)"
-        width="980px"
-        maxW="calc(100vw - 48px)"
-        height="54px"
-        bg="panel"
-        borderWidth="1px"
-        borderColor="line"
-        align="center"
-        px="16px"
-        gap="12px"
-        cursor="default"
-        onPointerDown={(event) => event.stopPropagation()}
-      >
-        <Flex
-          boxSize="26px"
-          bg="goldWash"
-          borderWidth="1px"
-          borderColor="goldDim"
-          align="center"
-          justify="center"
-          flexShrink={0}
-        >
-          <Crosshair size={13} color="var(--chakra-colors-gold)" />
-        </Flex>
-        <Text fontSize="11.5px" color="textMain" whiteSpace="nowrap">
-          录制必录项「{request.label}」
-        </Text>
-        <Text fontSize="9.5px" color="textFaint" whiteSpace="nowrap">
-          {request.template}
-        </Text>
-        <Tag tone="gold">{request.method}</Tag>
-        <Box flex="1" />
-        <Text fontSize="9.5px" color="textFaint" whiteSpace="nowrap">
-          任意方向拖动 · 均记左上基点
-        </Text>
-        <MonoText fontSize="9.5px" color="textSub" whiteSpace="nowrap">
-          {baseSelection
-            ? `X ${baseSelection.x} · Y ${baseSelection.y} · W ${baseSelection.width} · H ${baseSelection.height}`
-            : request.roi}
-        </MonoText>
-        <Box width="1px" height="18px" bg="line" flexShrink={0} />
-        <Text fontSize="9.5px" color="textFaint" whiteSpace="nowrap">
-          F2 完成 · Esc 取消
-        </Text>
-        <KButton size="sm" onClick={() => void finish(null)}>
-          取消
-        </KButton>
-        <KButton
-          size="sm"
-          variant="primary"
-          disabled={!rect}
-          onClick={() => void finish(rect)}
-        >
-          完成
-        </KButton>
-      </Flex>
     </Box>
   );
 }

@@ -310,7 +310,7 @@ describe('roi overlay helpers', () => {
 });
 
 describe('roi selection window', () => {
-  test('draws a selection and reports it in base coordinates', async () => {
+  test('finishes as soon as the pointer is released', async () => {
     Object.defineProperty(window, 'innerWidth', {
       value: 1280,
       configurable: true,
@@ -325,6 +325,9 @@ describe('roi selection window', () => {
       </ChakraProvider>,
     );
 
+    expect(screen.queryByRole('button', { name: '完成' })).toBeNull();
+    expect(screen.queryByText(/F2 完成/)).toBeNull();
+
     const overlay = screen.getByTestId('roi-overlay');
     fireEvent.pointerDown(overlay, {
       clientX: 200,
@@ -337,14 +340,14 @@ describe('roi selection window', () => {
       clientY: 180,
       pointerId: 1,
     });
+
+    expect(screen.getByText('96 × 85')).toBeInTheDocument();
+
     fireEvent.pointerUp(overlay, {
       clientX: 320,
       clientY: 180,
       pointerId: 1,
     });
-
-    expect(screen.getByText('96 × 85')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '完成' }));
     await settle();
 
     expect(emits()).toContainEqual({
@@ -355,6 +358,30 @@ describe('roi selection window', () => {
         rect: { x: 160, y: 107, width: 96, height: 85 },
       },
     });
+  });
+
+  test('ignores a click that does not select an area', async () => {
+    render(
+      <ChakraProvider value={system}>
+        <RoiSelectionWindow request={request} />
+      </ChakraProvider>,
+    );
+
+    const overlay = screen.getByTestId('roi-overlay');
+    fireEvent.pointerDown(overlay, {
+      clientX: 200,
+      clientY: 100,
+      button: 0,
+      pointerId: 1,
+    });
+    fireEvent.pointerUp(overlay, {
+      clientX: 200,
+      clientY: 100,
+      pointerId: 1,
+    });
+    await settle();
+
+    expect(emits()).toHaveLength(0);
   });
 
   test('cancels with Escape and reports no rectangle', async () => {

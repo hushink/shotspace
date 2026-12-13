@@ -1379,7 +1379,7 @@ export function TemplatesSection() {
       },
     );
     if (!opened) {
-      pushToast('请在游戏实例窗口中拖动圈选（F2 完成 · Esc 取消）');
+      pushToast('请在游戏实例窗口中拖动圈选（松开鼠标完成 · Esc 取消）');
     }
   };
 
