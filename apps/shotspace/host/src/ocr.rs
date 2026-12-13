@@ -107,13 +107,21 @@ impl OcrPool {
             }
         }
         REGISTER_RTEN.call_once(ensure_rten_registered);
-        let config = InitializeConfig::ppv6(
+        RustO::initialize(engine_config(
             self.inner.det.clone(),
             self.inner.rec.clone(),
             self.inner.dict.clone(),
-        );
-        RustO::initialize(config).map_err(|error| format!("OCR 初始化失败：{error}"))
+        ))
+        .map_err(|error| format!("OCR 初始化失败：{error}"))
     }
+}
+
+/// OCR 引擎配置：小 ROI 不放大，避免检测阶段把短边撑到 960 造成成倍耗时。
+fn engine_config(det: PathBuf, rec: PathBuf, dict: PathBuf) -> InitializeConfig {
+    let mut config = InitializeConfig::ppv6(det, rec, dict);
+    config.det.limit_side_len = 960;
+    config.det.limit_type = "max".to_string();
+    config
 }
 
 /// 一次 OCR 占用的引擎；离开作用域时归还池。
@@ -185,6 +193,15 @@ mod tests {
             .write_to(&mut encoded, ImageFormat::Png)
             .unwrap();
         encoded.into_inner()
+    }
+
+    #[test]
+    fn engine_config_caps_large_images_without_upscaling_small_rois() {
+        let (det, rec, dict) = models();
+        let config = engine_config(det, rec, dict);
+
+        assert_eq!(config.det.limit_side_len, 960);
+        assert_eq!(config.det.limit_type, "max");
     }
 
     #[test]

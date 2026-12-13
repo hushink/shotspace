@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use image::{Rgba, RgbaImage};
+use image::RgbaImage;
 use legend_coords::{BaseRect, CaptureGeometry};
 
 /// 一个待识别区域：稳定标识 + 1024×768 基准矩形。
@@ -48,7 +48,7 @@ impl OcrText for crate::ocr::OcrPool {
 /// 先整图处理再按 ROI 切分，避免同一帧内各 ROI 的灰度/对比度基准不一致。
 pub fn preprocess(image: &RgbaImage) -> RgbaImage {
     let (width, height) = image.dimensions();
-    let mut output = RgbaImage::new(width, height);
+    let mut output = image.clone();
     if width == 0 || height == 0 {
         return output;
     }
@@ -56,32 +56,33 @@ pub fn preprocess(image: &RgbaImage) -> RgbaImage {
     let mut luma = Vec::with_capacity((width * height) as usize);
     let mut minimum = u8::MAX;
     let mut maximum = u8::MIN;
-    for pixel in image.pixels() {
-        let value = grayscale_value(pixel);
+    for pixel in image.as_raw().chunks_exact(4) {
+        let value = grayscale_value(pixel[0], pixel[1], pixel[2]);
         minimum = minimum.min(value);
         maximum = maximum.max(value);
         luma.push(value);
     }
 
-    let span = maximum.saturating_sub(minimum);
+    let span = u32::from(maximum.saturating_sub(minimum));
+    let buffer = output.as_mut();
     for (index, value) in luma.into_iter().enumerate() {
         let stretched = if span == 0 {
             value
         } else {
-            (f32::from(value - minimum) * 255.0 / f32::from(span)).round() as u8
+            ((u32::from(value - minimum) * 255 + span / 2) / span) as u8
         };
-        let x = index as u32 % width;
-        let y = index as u32 / width;
-        let alpha = image.get_pixel(x, y)[3];
-        output.put_pixel(x, y, Rgba([stretched, stretched, stretched, alpha]));
+        let offset = index * 4;
+        buffer[offset] = stretched;
+        buffer[offset + 1] = stretched;
+        buffer[offset + 2] = stretched;
     }
     output
 }
 
-fn grayscale_value(pixel: &Rgba<u8>) -> u8 {
-    (0.299 * f32::from(pixel[0]) + 0.587 * f32::from(pixel[1]) + 0.114 * f32::from(pixel[2]))
-        .round()
-        .clamp(0.0, 255.0) as u8
+/// BT.601 整数灰度：与浮点权重结果一致，debug 构建下明显更快。
+fn grayscale_value(red: u8, green: u8, blue: u8) -> u8 {
+    ((19_595 * u32::from(red) + 38_470 * u32::from(green) + 7_471 * u32::from(blue) + 32_768) >> 16)
+        as u8
 }
 
 /// 在预处理后的截图上按 ROI 切分，返回放大的 PNG 小图。
@@ -170,6 +171,8 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Condvar, Mutex};
     use std::time::{Duration, Instant};
+
+    use image::Rgba;
 
     use super::*;
 
