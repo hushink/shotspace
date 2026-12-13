@@ -516,20 +516,15 @@ function PlanSidebar({
 function PlanTabs({
   active,
   onChange,
-  includeTemplates = true,
   hint,
 }: {
   active: PlanSection;
   onChange: (section: PlanSection) => void;
-  includeTemplates?: boolean;
   hint: string;
 }) {
-  const visible = includeTemplates
-    ? tabs
-    : tabs.filter((tab) => tab.value !== 'templates' && tab.value !== 'rules');
   return (
     <Flex align="center" gap="26px" height="44px" flexShrink={0}>
-      {visible.map((tab) => {
+      {tabs.map((tab) => {
         const selected = tab.value === active;
         return (
           <TabButton
@@ -1505,7 +1500,6 @@ function RulesSection({
           if (nextSection === 'binding') onBack();
           else onNavigate(nextSection);
         }}
-        includeTemplates={false}
         hint={`${groups.length} 组规则 · 改动即时生效`}
       />
 
@@ -1943,7 +1937,6 @@ function RoutesSection({
       <PlanTabs
         active="routes"
         onChange={onSectionChange}
-        includeTemplates={false}
         hint={`${routes.length} 条路线 · 改动即时生效`}
       />
 
@@ -2770,7 +2763,6 @@ function PurchaseSection({
       <PlanTabs
         active="purchase"
         onChange={onSectionChange}
-        includeTemplates={false}
         hint={`${purchase.items.length} 项 · 改动即时生效`}
       />
 
@@ -3022,7 +3014,6 @@ function SettingsSection({
       <PlanTabs
         active="settings"
         onChange={onSectionChange}
-        includeTemplates={false}
         hint="改动即时生效"
       />
 

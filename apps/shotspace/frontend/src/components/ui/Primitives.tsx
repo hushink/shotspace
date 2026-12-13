@@ -572,6 +572,8 @@ export function Modal({
   children,
   footer,
   width = '660px',
+  bodyPadding = '16px 20px',
+  showClose = true,
 }: {
   title: string;
   eyebrow?: string;
@@ -580,6 +582,8 @@ export function Modal({
   children: ReactNode;
   footer?: ReactNode;
   width?: string;
+  bodyPadding?: string;
+  showClose?: boolean;
 }) {
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -636,19 +640,21 @@ export function Modal({
               {eyebrow}
             </MonoText>
           ) : null}
-          <chakra.button
-            type="button"
-            aria-label="关闭弹窗"
-            color="textFaint"
-            fontSize="15px"
-            lineHeight="1"
-            _hover={{ color: 'textMain' }}
-            onClick={onClose}
-          >
-            ×
-          </chakra.button>
+          {showClose ? (
+            <chakra.button
+              type="button"
+              aria-label="关闭弹窗"
+              color="textFaint"
+              fontSize="15px"
+              lineHeight="1"
+              _hover={{ color: 'textMain' }}
+              onClick={onClose}
+            >
+              ×
+            </chakra.button>
+          ) : null}
         </Flex>
-        <Box px="20px" py="16px" overflowY="auto" flex="1">
+        <Box p={bodyPadding} overflowY="auto" flex="1">
           {children}
         </Box>
         {footer ? (

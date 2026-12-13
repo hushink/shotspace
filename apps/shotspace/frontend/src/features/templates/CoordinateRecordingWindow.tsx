@@ -173,20 +173,34 @@ export function CoordinateRecordingWindow({
         void finish(null);
       }}
     >
+      {request.instanceInfo ? (
+        <MonoText
+          position="absolute"
+          left="24px"
+          top="20px"
+          fontSize="9px"
+          color="textFaint"
+          whiteSpace="nowrap"
+          pointerEvents="none"
+        >
+          {request.instanceInfo}
+        </MonoText>
+      ) : null}
+
       {cursor ? (
         <>
           <Box
             position="absolute"
             left="0"
             top={`${cursor.y}px`}
-            width={`${Math.max(0, cursor.x - 12)}px`}
+            width={`${Math.max(0, cursor.x - 6)}px`}
             height="1px"
             bg="#C8A469AA"
             pointerEvents="none"
           />
           <Box
             position="absolute"
-            left={`${cursor.x + 12}px`}
+            left={`${cursor.x + 6}px`}
             top={`${cursor.y}px`}
             right="0"
             height="1px"
@@ -198,14 +212,14 @@ export function CoordinateRecordingWindow({
             left={`${cursor.x}px`}
             top="0"
             width="1px"
-            height={`${Math.max(0, cursor.y - 12)}px`}
+            height={`${Math.max(0, cursor.y - 6)}px`}
             bg="#C8A469AA"
             pointerEvents="none"
           />
           <Box
             position="absolute"
             left={`${cursor.x}px`}
-            top={`${cursor.y + 12}px`}
+            top={`${cursor.y + 6}px`}
             width="1px"
             bottom="0"
             bg="#C8A469AA"

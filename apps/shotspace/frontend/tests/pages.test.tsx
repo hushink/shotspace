@@ -101,6 +101,9 @@ describe('plan pages', () => {
     expect(
       screen.getByRole('heading', { name: '进图路线' }),
     ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: '地图模板' }),
+    ).toBeInTheDocument();
     expect(screen.getByText('白天刷图')).toBeInTheDocument();
     expect(screen.getAllByText('回城补给').length).toBeGreaterThan(0);
 

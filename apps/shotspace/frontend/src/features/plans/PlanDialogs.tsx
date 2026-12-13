@@ -1,10 +1,14 @@
 import { Box, chakra, Flex, Text } from '@chakra-ui/react';
 import {
+  Check,
+  ChevronDown,
   CircleAlert,
   CircleCheck,
   CircleDot,
   Crosshair,
   Keyboard,
+  Link2,
+  Map as MapIcon,
   Plus,
   RotateCcw,
   Square,
@@ -622,7 +626,20 @@ export function StageDialog({
   const [kind, setKind] = useState<StageKind>(stage?.kind ?? 'transfer');
   const [map, setMap] = useState(stage?.mapName ?? '');
   const [steps, setSteps] = useState<Step[]>(stage?.steps ?? []);
+  const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
   const recordingTargetRef = useRef<string | null>(null);
+  const readyStepCount = steps.filter(
+    (step) =>
+      Boolean(step.coordinate) || Boolean(step.input && step.input.length > 0),
+  ).length;
+
+  const updateStepName = (stepId: string, nextName: string) => {
+    setSteps((current) =>
+      current.map((step) =>
+        step.id === stepId ? { ...step, name: nextName } : step,
+      ),
+    );
+  };
 
   useEffect(() => {
     if (!isTauriWindow()) return;
@@ -668,6 +685,7 @@ export function StageDialog({
                   ratio.x,
                   ratio.y,
                 );
+                const newStepId = `step-${Date.now().toString(36)}-${steps.length}`;
                 setSteps((current) => {
                   if (targetId) {
                     return current.map((item) =>
@@ -682,13 +700,14 @@ export function StageDialog({
                   return [
                     ...current,
                     {
-                      id: `step-${Date.now().toString(36)}-${current.length}`,
+                      id: newStepId,
                       name: '点击地图坐标',
                       coordinate: { x: map.x, y: map.y },
                       input: null,
                     },
                   ];
                 });
+                setSelectedStepId(targetId ?? newStepId);
                 pushToast(`已录制地图坐标 X ${map.x} · Y ${map.y}`);
               } catch (cause) {
                 pushToast(
@@ -735,7 +754,11 @@ export function StageDialog({
         return;
       }
       const opened = await openCoordinateOverlay(
-        { label: name, template: '复古通用' },
+        {
+          label: name,
+          template: '复古通用',
+          instanceInfo: `实例 · ${target.title} · ${target.width} × ${target.height} · 窗口坐标 (0,0) = 左上角`,
+        },
         {
           x: target.x,
           y: target.y,
@@ -781,15 +804,25 @@ export function StageDialog({
           <Text fontSize="9px" color="textFaint" mr="auto">
             按 ESC 取消
           </Text>
-          <Text fontSize="9.5px" color="textFaint" mr="auto">
-            已录制 {steps.length} 条 · 可稍后继续补充
-          </Text>
+          <Flex align="center" gap="6px">
+            {readyStepCount > 0 ? (
+              <Check size={11} color="var(--chakra-colors-jade)" />
+            ) : (
+              <CircleAlert size={11} color="var(--chakra-colors-amber)" />
+            )}
+            <Text fontSize="9.5px" color="textFaint" whiteSpace="nowrap">
+              {readyStepCount > 0
+                ? `至少 1 条坐标或键鼠 · 已满足（${readyStepCount}）`
+                : '至少 1 条坐标或键鼠 · 未满足'}
+            </Text>
+          </Flex>
           <KButton size="md" onClick={onClose}>
             取消
           </KButton>
           <KButton
             size="md"
             variant="primary"
+            disabled={readyStepCount === 0}
             onClick={() => {
               onConfirm({ name, kind, map, steps });
               onClose();
@@ -799,14 +832,42 @@ export function StageDialog({
           </KButton>
         </>
       }
+      showClose={false}
+      bodyPadding="14px 20px"
     >
-      <Flex direction="column" gap="12px">
-        <TextField
-          label="环节名称"
-          value={name}
-          hint="自动生成 · 可改"
-          onChange={(event) => setName(event.currentTarget.value)}
-        />
+      <Flex direction="column" gap="10px">
+        <Box>
+          <Text fontSize="10.5px" color="textFaint" mb="6px">
+            环节名称
+          </Text>
+          <Flex
+            height="36px"
+            align="center"
+            gap="8px"
+            px="12px"
+            bg="ink"
+            borderWidth="1px"
+            borderColor="line"
+          >
+            <chakra.input
+              aria-label="环节名称"
+              value={name}
+              placeholder="环节 02 · 传送 · 2 个坐标"
+              onChange={(event) => setName(event.currentTarget.value)}
+              flex="1"
+              minW="0"
+              bg="transparent"
+              border="none"
+              p="0"
+              fontSize="11.5px"
+              color="textMain"
+              _focusVisible={{ outline: 'none' }}
+            />
+            <Text fontSize="8.5px" color="textFaint" whiteSpace="nowrap">
+              自动生成 · 可改
+            </Text>
+          </Flex>
+        </Box>
         <Box>
           <Text fontSize="10.5px" color="textFaint" mb="6px">
             环节类型
@@ -822,6 +883,7 @@ export function StageDialog({
                 bg={kind === option.value ? 'goldWash' : 'ink'}
                 borderWidth="1px"
                 borderColor={kind === option.value ? 'goldDim' : 'line'}
+                borderRadius="2px"
                 cursor="pointer"
                 onClick={() => setKind(option.value)}
               >
@@ -835,154 +897,262 @@ export function StageDialog({
             ))}
           </Flex>
         </Box>
-        <Flex gap="12px" align="flex-end">
-          <Box flex="1">
-            <TextField
-              label="当前地图"
+        <Box>
+          <Flex align="center" gap="10px" mb="6px">
+            <Text fontSize="10.5px" color="textFaint">
+              当前地图
+            </Text>
+            <Box flex="1" />
+            <Text fontSize="8.5px" color="textFaint" whiteSpace="nowrap">
+              默认用本方案默认模板「复古通用」· 可改绑
+            </Text>
+            <Text
+              fontSize="10px"
+              color="gold"
+              whiteSpace="nowrap"
+              cursor="pointer"
+              onClick={() => pushToast('读取当前地图接口尚未接入')}
+            >
+              读取当前
+            </Text>
+          </Flex>
+          <Flex
+            height="38px"
+            align="center"
+            gap="8px"
+            px="12px"
+            bg="ink"
+            borderWidth="1px"
+            borderColor="line"
+          >
+            <MapIcon size={12} color="var(--chakra-colors-text-faint)" />
+            <chakra.input
+              aria-label="当前地图"
               value={map}
-              hint="默认用本方案默认模板「复古通用」· 可改绑"
+              placeholder="★元素王座★"
               onChange={(event) => setMap(event.currentTarget.value)}
+              flex="1"
+              minW="0"
+              bg="transparent"
+              border="none"
+              p="0"
+              fontSize="11.5px"
+              color="textMain"
+              _focusVisible={{ outline: 'none' }}
             />
-          </Box>
-          <Tag tone="gold" mb="8px">
-            模板 · 复古通用
-          </Tag>
-        </Flex>
-        <Flex align="center" gap="8px">
-          <Text fontSize="10.5px" color="textFaint">
-            步骤
-          </Text>
-          <Text fontSize="8.5px" color="textFaint">
-            {steps.length} 步 · 坐标{' '}
-            {steps.filter((step) => step.coordinate).length} · 键鼠{' '}
-            {steps.filter((step) => step.input && step.input.length > 0).length}
-          </Text>
-          <Box flex="1" />
-          <Text fontSize="8.5px" color="goldDim">
-            拖动排序
-          </Text>
-          <Text fontSize="8.5px" color="textFaint">
-            双击重录可移除
-          </Text>
-          <KButton
-            size="xs"
-            variant="goldGhost"
-            bg="goldWash"
+            <chakra.button
+              type="button"
+              aria-label="选择地图模板"
+              display="flex"
+              alignItems="center"
+              gap="6px"
+              px="8px"
+              py="4px"
+              bg="goldWash"
+              borderWidth="1px"
+              borderColor="goldDim"
+              borderRadius="2px"
+              cursor="pointer"
+              flexShrink={0}
+              onClick={() => pushToast('模板切换接口尚未接入')}
+            >
+              <Link2 size={9} color="var(--chakra-colors-gold)" />
+              <Text fontSize="9px" color="gold" whiteSpace="nowrap">
+                模板 · 复古通用
+              </Text>
+              <ChevronDown size={9} color="var(--chakra-colors-gold)" />
+            </chakra.button>
+          </Flex>
+        </Box>
+        <Flex direction="column" gap="6px">
+          <Flex align="center" gap="8px">
+            <Text fontSize="10.5px" color="textFaint">
+              步骤
+            </Text>
+            <Text fontSize="8.5px" color="textFaint">
+              {steps.length} 步 · 坐标{' '}
+              {steps.filter((step) => step.coordinate).length} · 键鼠{' '}
+              {
+                steps.filter((step) => step.input && step.input.length > 0)
+                  .length
+              }
+            </Text>
+            <Box flex="1" />
+            <Text fontSize="8.5px" color="goldDim">
+              拖动排序
+            </Text>
+            <Text fontSize="8.5px" color="textFaint">
+              双击重录可移除
+            </Text>
+            <KButton
+              size="xs"
+              variant="goldGhost"
+              bg="goldWash"
+              onClick={() => void requestCoordinate()}
+            >
+              <Crosshair size={9} />
+              录制坐标
+            </KButton>
+            <KButton
+              size="xs"
+              variant="goldGhost"
+              bg="goldWash"
+              onClick={() => pushToast('键鼠录制接口尚未接入')}
+            >
+              <Keyboard size={9} />
+              录制键鼠
+            </KButton>
+          </Flex>
+          <Flex direction="column" gap="6px">
+            {steps.map((step, index) => {
+              const key = firstStepKey(step);
+              const hasCoordinate = Boolean(step.coordinate);
+              const hasInput = Boolean(step.input && step.input.length > 0);
+              const selected = selectedStepId === step.id;
+              return (
+                <Flex
+                  key={step.id}
+                  position="relative"
+                  align="center"
+                  gap="8px"
+                  height="33px"
+                  px="10px"
+                  bg="ink"
+                  borderWidth="1px"
+                  borderColor={selected ? 'gold' : 'line'}
+                  cursor="pointer"
+                  onClick={() => setSelectedStepId(step.id)}
+                >
+                  {selected ? (
+                    <Box
+                      position="absolute"
+                      left="0"
+                      top="1px"
+                      width="2px"
+                      height="31px"
+                      bg="gold"
+                    />
+                  ) : null}
+                  <MonoText
+                    width="20px"
+                    fontSize="9px"
+                    color={selected ? 'gold' : 'goldDim'}
+                  >
+                    {String(index + 1).padStart(2, '0')}
+                  </MonoText>
+                  {selected ? (
+                    <chakra.input
+                      aria-label={`步骤 ${index + 1} 动作`}
+                      value={step.name}
+                      onChange={(event) =>
+                        updateStepName(step.id, event.currentTarget.value)
+                      }
+                      onClick={(event) => event.stopPropagation()}
+                      flex="1"
+                      minW="0"
+                      height="22px"
+                      px="6px"
+                      bg="panelHi"
+                      borderWidth="1px"
+                      borderColor="lineSoft"
+                      borderRadius="2px"
+                      fontSize="10.5px"
+                      color="textMain"
+                      _focusVisible={{
+                        outline: '1px solid',
+                        outlineColor: 'goldDim',
+                      }}
+                    />
+                  ) : (
+                    <Text
+                      flex="1"
+                      minW="0"
+                      fontSize="10.5px"
+                      color="textSub"
+                      truncate
+                    >
+                      {step.name}
+                    </Text>
+                  )}
+                  {step.coordinate ? (
+                    <Flex gap="6px" flexShrink={0}>
+                      <StepStatPill
+                        axis="X"
+                        value={String(step.coordinate.x)}
+                      />
+                      <StepStatPill
+                        axis="Y"
+                        value={String(step.coordinate.y)}
+                      />
+                    </Flex>
+                  ) : null}
+                  {key ? <StepKeyPill value={key} /> : null}
+                  <StepActionChip
+                    active={hasCoordinate}
+                    kind="coordinate"
+                    onClick={() => void requestCoordinate(step.id)}
+                    onRemove={
+                      hasCoordinate
+                        ? () => removeStepItem(step.id, 'coordinate')
+                        : undefined
+                    }
+                  />
+                  <StepActionChip
+                    active={hasInput}
+                    kind="input"
+                    onClick={() => pushToast('键鼠录制接口尚未接入')}
+                    onRemove={
+                      hasInput
+                        ? () => removeStepItem(step.id, 'input')
+                        : undefined
+                    }
+                  />
+                  <chakra.button
+                    type="button"
+                    aria-label={`删除步骤 ${index + 1}`}
+                    display="flex"
+                    alignItems="center"
+                    justifyContent="center"
+                    boxSize="18px"
+                    bg="transparent"
+                    border="none"
+                    p="0"
+                    cursor="pointer"
+                    onClick={() =>
+                      setSteps((current) =>
+                        current.filter((item) => item.id !== step.id),
+                      )
+                    }
+                  >
+                    <X size={10} color="var(--chakra-colors-text-faint)" />
+                  </chakra.button>
+                </Flex>
+              );
+            })}
+          </Flex>
+          <chakra.button
+            type="button"
+            aria-label="添加步骤"
+            display="flex"
+            alignItems="center"
+            justifyContent="center"
+            gap="6px"
+            width="full"
+            height="28px"
+            borderWidth="1px"
+            borderStyle="dashed"
+            borderColor="line"
+            bg="transparent"
+            cursor="pointer"
             onClick={() => void requestCoordinate()}
           >
-            <Crosshair size={9} />
-            录制坐标
-          </KButton>
-          <KButton
-            size="xs"
-            variant="goldGhost"
-            bg="goldWash"
-            onClick={() => pushToast('键鼠录制接口尚未接入')}
-          >
-            <Keyboard size={9} />
-            录制键鼠
-          </KButton>
+            <Plus size={10} color="var(--chakra-colors-text-faint)" />
+            <Text fontSize="10px" color="textSub">
+              添加步骤
+            </Text>
+          </chakra.button>
         </Flex>
-        <Flex direction="column" gap="6px">
-          {steps.map((step, index) => {
-            const key = firstStepKey(step);
-            const hasCoordinate = Boolean(step.coordinate);
-            const hasInput = Boolean(step.input && step.input.length > 0);
-            return (
-              <Flex
-                key={step.id}
-                align="center"
-                gap="8px"
-                height="33px"
-                px="10px"
-                bg="ink"
-                borderWidth="1px"
-                borderColor="line"
-              >
-                <MonoText width="20px" fontSize="9px" color="goldDim">
-                  {String(index + 1).padStart(2, '0')}
-                </MonoText>
-                <Text
-                  flex="1"
-                  minW="0"
-                  fontSize="10.5px"
-                  color="textSub"
-                  truncate
-                >
-                  {step.name}
-                </Text>
-                {step.coordinate ? (
-                  <>
-                    <StepStatPill axis="X" value={String(step.coordinate.x)} />
-                    <StepStatPill axis="Y" value={String(step.coordinate.y)} />
-                  </>
-                ) : null}
-                {key ? <StepKeyPill value={key} /> : null}
-                <StepActionChip
-                  active={hasCoordinate}
-                  kind="coordinate"
-                  onClick={() => void requestCoordinate(step.id)}
-                  onRemove={
-                    hasCoordinate
-                      ? () => removeStepItem(step.id, 'coordinate')
-                      : undefined
-                  }
-                />
-                <StepActionChip
-                  active={hasInput}
-                  kind="input"
-                  onClick={() => pushToast('键鼠录制接口尚未接入')}
-                  onRemove={
-                    hasInput
-                      ? () => removeStepItem(step.id, 'input')
-                      : undefined
-                  }
-                />
-                <chakra.button
-                  type="button"
-                  aria-label={`删除步骤 ${index + 1}`}
-                  display="flex"
-                  alignItems="center"
-                  justifyContent="center"
-                  boxSize="18px"
-                  bg="transparent"
-                  border="none"
-                  p="0"
-                  cursor="pointer"
-                  onClick={() =>
-                    setSteps((current) =>
-                      current.filter((item) => item.id !== step.id),
-                    )
-                  }
-                >
-                  <X size={10} color="var(--chakra-colors-text-faint)" />
-                </chakra.button>
-              </Flex>
-            );
-          })}
-        </Flex>
-        <chakra.button
-          type="button"
-          aria-label="添加步骤"
-          display="flex"
-          alignItems="center"
-          justifyContent="center"
-          gap="6px"
-          width="full"
-          height="28px"
-          borderWidth="1px"
-          borderStyle="dashed"
-          borderColor="line"
-          bg="transparent"
-          cursor="pointer"
-          onClick={() => pushToast('请使用「录制坐标」或「录制键鼠」添加步骤')}
-        >
-          <Plus size={10} color="var(--chakra-colors-text-faint)" />
-          <Text fontSize="10px" color="textSub">
-            添加步骤
-          </Text>
-        </chakra.button>
-        <Text fontSize="9.5px" color="textFaint" lineHeight="1.6">
+        <Text fontSize="10px" color="textFaint" lineHeight="1.7">
           点「录制坐标」「录制键鼠」开始录制，结束后自动新增一条步骤并填入数据；录制中按
           ESC 或鼠标右键取消。ESC
           与鼠标右键为保留键，不能录制进步骤；已录制的行可点「重录…」覆盖，在标签上双击即移除该项，至少保留

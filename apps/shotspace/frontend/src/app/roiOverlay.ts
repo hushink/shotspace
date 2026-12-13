@@ -28,6 +28,7 @@ export interface RoiSelectionResult {
 export interface CoordinateOverlayRequest {
   label: string;
   template: string;
+  instanceInfo?: string;
 }
 
 export interface CoordinateSelectionResult {
@@ -66,6 +67,7 @@ export function readCoordinateOverlayRequest(): CoordinateOverlayRequest {
   return {
     label: params.get('label') ?? '',
     template: params.get('template') ?? '',
+    instanceInfo: params.get('instanceInfo') ?? '',
   };
 }
 
@@ -137,6 +139,7 @@ export function buildCoordinateOverlayUrl(
     label: request.label,
     template: request.template,
   });
+  if (request.instanceInfo) params.set('instanceInfo', request.instanceInfo);
   return `index.html?${params.toString()}`;
 }
 

@@ -187,6 +187,7 @@ const request: RoiOverlayRequest = {
 const coordinateRequest: CoordinateOverlayRequest = {
   label: '传送员',
   template: '复古通用',
+  instanceInfo: '实例 · 传奇 · 1280 × 960 · 窗口坐标 (0,0) = 左上角',
 };
 
 async function settle() {
@@ -298,6 +299,9 @@ describe('roi overlay helpers', () => {
     expect(url.searchParams.get('coordinate')).toBe('1');
     expect(url.searchParams.get('label')).toBe('传送员');
     expect(url.searchParams.get('template')).toBe('复古通用');
+    expect(url.searchParams.get('instanceInfo')).toBe(
+      '实例 · 传奇 · 1280 × 960 · 窗口坐标 (0,0) = 左上角',
+    );
   });
 
   test('opens a coordinate overlay on the game monitor', async () => {
@@ -474,6 +478,9 @@ describe('coordinate recording window', () => {
     expect(screen.getByTestId('coordinate-magnifier')).toBeInTheDocument();
     expect(screen.getByText('8× 像素放大 · 对齐格子边缘')).toBeInTheDocument();
     expect(screen.getByText('X 137 · Y 462')).toBeInTheDocument();
+    expect(
+      screen.getByText('实例 · 传奇 · 1280 × 960 · 窗口坐标 (0,0) = 左上角'),
+    ).toBeInTheDocument();
 
     fireEvent.pointerDown(overlay, {
       clientX: 137,
@@ -515,7 +522,7 @@ describe('coordinate recording window', () => {
 });
 
 describe('stage recording', () => {
-  test('renders step rows with coordinate and key indicators', () => {
+  test('renders step rows with coordinate and key indicators', async () => {
     render(
       <ChakraProvider value={system}>
         <ToastProvider>
@@ -560,6 +567,16 @@ describe('stage recording', () => {
     expect(screen.getByRole('button', { name: '添加步骤' })).toHaveStyle({
       borderStyle: 'dashed',
     });
+    expect(screen.getByText('自动生成 · 可改')).toBeInTheDocument();
+    expect(screen.getByText('模板 · 复古通用')).toBeInTheDocument();
+    expect(
+      screen.getByText('至少 1 条坐标或键鼠 · 已满足（2）'),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('点击「传送员」'));
+    expect(await screen.findByLabelText('步骤 1 动作')).toHaveValue(
+      '点击「传送员」',
+    );
   });
 
   test('converts a clicked ratio into a map coordinate step', async () => {
@@ -593,7 +610,9 @@ describe('stage recording', () => {
         ratio: { x: 0.5, y: 0.5 },
       });
 
-      expect(await screen.findByText('点击地图坐标')).toBeInTheDocument();
+      expect(await screen.findByLabelText('步骤 1 动作')).toHaveValue(
+        '点击地图坐标',
+      );
       expect(screen.getByText('334')).toBeInTheDocument();
       expect(screen.getByText('337')).toBeInTheDocument();
       expect(calls).toContainEqual({
