@@ -6,7 +6,10 @@ use std::collections::{BTreeMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
-use crate::plan::{PlanId, RECOGNITION_ITEMS, RecognitionItemId, RouteId, StageId};
+use crate::plan::{
+    ExhaustedFallback, FailureFallback, PlanId, RECOGNITION_ITEMS, RecognitionItemId, RouteId,
+    StageId,
+};
 
 /// 运行时生命周期状态。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -200,7 +203,7 @@ pub struct CheckpointKey {
 }
 
 /// 一个运行中的游戏窗口实例。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Instance {
     /// 运行时 ID。
@@ -215,6 +218,9 @@ pub struct Instance {
     pub state: InstanceState,
     /// 当前进度。
     pub progress: Option<RuntimeCheckpoint>,
+    /// 上次有效识别值；仅运行时，不持久化。
+    #[serde(skip)]
+    pub recognition: RecognitionHistory,
 }
 
 impl Instance {
@@ -231,6 +237,7 @@ impl Instance {
             frozen: false,
             state: InstanceState::Idle,
             progress: None,
+            recognition: RecognitionHistory::default(),
         }
     }
 
@@ -310,7 +317,7 @@ impl RuntimeStatus {
 /// 运行时管理器：总开关、生命周期与实例集合。
 ///
 /// 本阶段只管理状态与实例集合；窗口扫描、前台租约、识别与执行由后续模块接入。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AppRuntime {
     master_switch: bool,
     state: RuntimeState,
@@ -573,6 +580,64 @@ pub enum RecognitionResult {
     },
     /// 无法判定。
     Unknown,
+}
+
+impl RecognitionResult {
+    /// 是否为有效识别值；`Unknown` 与布尔「无法判定」都不算。
+    pub fn is_valid(&self) -> bool {
+        !matches!(
+            self,
+            Self::Unknown
+                | Self::Boolean {
+                    value: BooleanOutcome::Unknown
+                }
+        )
+    }
+}
+
+/// 每实例的识别历史：记录上次有效值，失败时按策略回落。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RecognitionHistory {
+    last_valid: BTreeMap<RecognitionItemId, RecognitionResult>,
+}
+
+impl RecognitionHistory {
+    /// 上次有效值。
+    pub fn last_valid(&self, item: RecognitionItemId) -> Option<&RecognitionResult> {
+        self.last_valid.get(&item)
+    }
+
+    /// 处理一次识别尝试；成功时记录并返回，失败或无法判定时按策略回落。
+    pub fn resolve(
+        &mut self,
+        item: RecognitionItemId,
+        attempt: Option<RecognitionResult>,
+        fallback: FailureFallback,
+    ) -> RecognitionResult {
+        match attempt {
+            Some(result) if result.is_valid() => {
+                self.last_valid.insert(item, result.clone());
+                result
+            }
+            _ => self.fallback(item, fallback),
+        }
+    }
+
+    /// 按兜底策略回落。
+    pub fn fallback(
+        &self,
+        item: RecognitionItemId,
+        fallback: FailureFallback,
+    ) -> RecognitionResult {
+        match fallback.on_exhausted {
+            ExhaustedFallback::UseLastValid => self
+                .last_valid
+                .get(&item)
+                .cloned()
+                .unwrap_or(RecognitionResult::Unknown),
+            ExhaustedFallback::Unknown => RecognitionResult::Unknown,
+        }
+    }
 }
 
 /// 一次识别批次的合并结果。
@@ -1306,5 +1371,133 @@ mod tests {
     #[test]
     fn zero_capacity_is_clamped_to_one() {
         assert_eq!(EventBuffer::new(0).capacity(), 1);
+    }
+
+    #[test]
+    fn recognition_history_records_valid_values() {
+        let mut history = RecognitionHistory::default();
+        let value = RecognitionResult::Number { value: 123.0 };
+
+        assert_eq!(
+            history.resolve(
+                RecognitionItemId::Hp,
+                Some(value.clone()),
+                FailureFallback::default()
+            ),
+            value
+        );
+        assert_eq!(history.last_valid(RecognitionItemId::Hp), Some(&value));
+    }
+
+    #[test]
+    fn failed_recognition_defaults_to_unknown() {
+        let mut history = RecognitionHistory::default();
+
+        assert_eq!(
+            history.resolve(RecognitionItemId::Hp, None, FailureFallback::default()),
+            RecognitionResult::Unknown
+        );
+        assert_eq!(history.last_valid(RecognitionItemId::Hp), None);
+    }
+
+    #[test]
+    fn failed_recognition_reuses_the_last_valid_value_when_configured() {
+        let mut history = RecognitionHistory::default();
+        let fallback = FailureFallback {
+            retries: 2,
+            on_exhausted: ExhaustedFallback::UseLastValid,
+        };
+        history.resolve(
+            RecognitionItemId::Hp,
+            Some(RecognitionResult::Number { value: 100.0 }),
+            fallback,
+        );
+
+        assert_eq!(
+            history.resolve(RecognitionItemId::Hp, None, fallback),
+            RecognitionResult::Number { value: 100.0 }
+        );
+    }
+
+    #[test]
+    fn use_last_valid_without_history_is_unknown() {
+        let mut history = RecognitionHistory::default();
+        let fallback = FailureFallback {
+            retries: 2,
+            on_exhausted: ExhaustedFallback::UseLastValid,
+        };
+
+        assert_eq!(
+            history.resolve(RecognitionItemId::Hp, None, fallback),
+            RecognitionResult::Unknown
+        );
+    }
+
+    #[test]
+    fn boolean_unknown_does_not_replace_the_last_valid_value() {
+        let mut history = RecognitionHistory::default();
+        let fallback = FailureFallback {
+            retries: 2,
+            on_exhausted: ExhaustedFallback::UseLastValid,
+        };
+        let enabled = RecognitionResult::Boolean {
+            value: BooleanOutcome::True,
+        };
+        history.resolve(RecognitionItemId::AutoGrind, Some(enabled.clone()), fallback);
+
+        assert_eq!(
+            history.resolve(
+                RecognitionItemId::AutoGrind,
+                Some(RecognitionResult::Boolean {
+                    value: BooleanOutcome::Unknown,
+                }),
+                fallback,
+            ),
+            enabled
+        );
+        assert_eq!(
+            history.last_valid(RecognitionItemId::AutoGrind),
+            Some(&enabled)
+        );
+    }
+
+    #[test]
+    fn instances_keep_independent_recognition_history() {
+        let mut runtime = AppRuntime::new(true);
+        runtime.add_instance(Instance::new("i-1", "fp1", "p1"));
+        runtime.add_instance(Instance::new("i-2", "fp2", "p1"));
+        let fallback = FailureFallback {
+            retries: 2,
+            on_exhausted: ExhaustedFallback::UseLastValid,
+        };
+        let first = InstanceId::from("i-1");
+        let second = InstanceId::from("i-2");
+
+        runtime
+            .instance_mut(&first)
+            .expect("实例 1")
+            .recognition
+            .resolve(
+                RecognitionItemId::Hp,
+                Some(RecognitionResult::Number { value: 99.0 }),
+                fallback,
+            );
+
+        assert_eq!(
+            runtime
+                .instance_mut(&second)
+                .expect("实例 2")
+                .recognition
+                .resolve(RecognitionItemId::Hp, None, fallback),
+            RecognitionResult::Unknown
+        );
+        assert_eq!(
+            runtime
+                .instance(&first)
+                .expect("实例 1")
+                .recognition
+                .last_valid(RecognitionItemId::Hp),
+            Some(&RecognitionResult::Number { value: 99.0 })
+        );
     }
 }

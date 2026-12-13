@@ -354,16 +354,6 @@ impl RecognitionItemId {
     }
 }
 
-/// 数值有效范围。
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NumberRange {
-    /// 最小值。
-    pub min: f64,
-    /// 最大值。
-    pub max: f64,
-}
-
 /// 数据类型决定识别方式：数值 / 文本只有 OCR；布尔可选 OCR 或模板匹配。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "dataType", rename_all = "camelCase")]
@@ -378,14 +368,12 @@ pub enum RecognitionConfig {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-/// 数值识别项：ROI + OCR 数值解析 + 有效范围。
+/// 数值识别项：ROI + OCR 数值解析。
 pub struct NumberRecognition {
     /// 识别区域。
     pub roi: Rect,
     /// OCR 下的数值解析方式。
     pub parse: NumberParseRule,
-    /// 数值有效范围（拾壹K 交互说明）；越界兜底策略设计未给出，暂不建模。
-    pub valid_range: Option<NumberRange>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -591,6 +579,43 @@ pub struct ColorFallback {
     pub min_pixel_ratio: f32,
 }
 
+/// 识别失败重试耗尽后的兜底方式。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ExhaustedFallback {
+    /// 置为 `Unknown`（默认）。
+    #[default]
+    Unknown,
+    /// 沿用上次有效值。
+    UseLastValid,
+}
+
+/// 单个识别项的失败兜底策略。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FailureFallback {
+    /// 识别失败后的重试次数。
+    pub retries: u8,
+    /// 重试耗尽后的处理方式。
+    pub on_exhausted: ExhaustedFallback,
+}
+
+impl Default for FailureFallback {
+    fn default() -> Self {
+        Self {
+            retries: 2,
+            on_exhausted: ExhaustedFallback::Unknown,
+        }
+    }
+}
+
+impl FailureFallback {
+    /// 包含首次尝试在内的最大尝试次数。
+    pub const fn max_attempts(self) -> u8 {
+        self.retries.saturating_add(1)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 /// 一个识别项的完整配置。
@@ -599,6 +624,9 @@ pub struct RecognitionItemConfig {
     pub item: RecognitionItemId,
     /// 识别配置；变体必须与数据项的数据类型一致。
     pub config: RecognitionConfig,
+    /// 识别失败后的兜底策略。
+    #[serde(default)]
+    pub fallback: FailureFallback,
 }
 
 impl RecognitionItemConfig {
@@ -1772,8 +1800,8 @@ mod tests {
                     segment: 2,
                     strip_prefix: Some("HP:".into()),
                 },
-                valid_range: None,
             }),
+            fallback: FailureFallback::default(),
         }
     }
 
@@ -1788,6 +1816,7 @@ mod tests {
                     max_chars: Some(24),
                 },
             }),
+            fallback: FailureFallback::default(),
         }
     }
 
@@ -1802,6 +1831,7 @@ mod tests {
                     },
                 },
             }),
+            fallback: FailureFallback::default(),
         }
     }
 
@@ -1820,6 +1850,7 @@ mod tests {
                     }),
                 }),
             }),
+            fallback: FailureFallback::default(),
         }
     }
 
@@ -2219,6 +2250,7 @@ mod tests {
                         max_chars: None,
                     },
                 }),
+                fallback: FailureFallback::default(),
             });
 
         assert!(matches!(
@@ -2634,5 +2666,54 @@ mod tests {
 
         let decoded: Plan = serde_json::from_value(json).expect("反序列化");
         assert_eq!(decoded, plan);
+    }
+
+    #[test]
+    fn failure_fallback_defaults_to_unknown_after_two_retries() {
+        let fallback = FailureFallback::default();
+
+        assert_eq!(fallback.retries, 2);
+        assert_eq!(fallback.on_exhausted, ExhaustedFallback::Unknown);
+        assert_eq!(fallback.max_attempts(), 3);
+    }
+
+    #[test]
+    fn failure_fallback_round_trips_through_camel_case_json() {
+        let fallback = FailureFallback {
+            retries: 3,
+            on_exhausted: ExhaustedFallback::UseLastValid,
+        };
+
+        let json = serde_json::to_value(fallback).expect("序列化");
+        assert_eq!(json["retries"], 3);
+        assert_eq!(json["onExhausted"], "useLastValid");
+
+        let decoded: FailureFallback = serde_json::from_value(json).expect("反序列化");
+        assert_eq!(decoded, fallback);
+    }
+
+    #[test]
+    fn recognition_config_without_fallback_defaults_to_unknown() {
+        let config = number_config(RecognitionItemId::Hp);
+        let mut json = serde_json::to_value(&config).expect("序列化");
+        json.as_object_mut().expect("对象").remove("fallback");
+
+        let decoded: RecognitionItemConfig = serde_json::from_value(json).expect("反序列化");
+        assert_eq!(decoded.fallback, FailureFallback::default());
+    }
+
+    #[test]
+    fn recognition_config_keeps_an_explicit_last_valid_fallback() {
+        let mut config = number_config(RecognitionItemId::Hp);
+        config.fallback = FailureFallback {
+            retries: 1,
+            on_exhausted: ExhaustedFallback::UseLastValid,
+        };
+
+        let json = serde_json::to_value(&config).expect("序列化");
+        assert_eq!(json["fallback"]["onExhausted"], "useLastValid");
+
+        let decoded: RecognitionItemConfig = serde_json::from_value(json).expect("反序列化");
+        assert_eq!(decoded, config);
     }
 }
