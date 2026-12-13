@@ -96,7 +96,6 @@ pub fn run() {
             commands::plan::template::read_template_image,
             commands::plan::template::test_template_match,
             commands::plan::template::evaluate_recognition,
-            commands::color::pick_color,
             commands::plan::route::save_route,
             commands::plan::route::delete_route,
             commands::plan::stage::save_stage,

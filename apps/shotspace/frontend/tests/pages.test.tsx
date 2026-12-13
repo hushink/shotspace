@@ -578,7 +578,16 @@ describe('map templates', () => {
     ).toBeInTheDocument();
   });
 
-  test('picks a color and saves it into the template config', async () => {
+  test('picks a color with the EyeDropper and saves it', async () => {
+    class FakeEyeDropper {
+      async open() {
+        return { sRGBHex: '#336699' };
+      }
+    }
+    Object.defineProperty(globalThis, 'EyeDropper', {
+      configurable: true,
+      value: FakeEyeDropper,
+    });
     const calls: { command: string; args?: Record<string, unknown> }[] = [];
     const backend = createMockInvoke();
     const restore = installMockInvoke(async (command, args) => {
@@ -592,8 +601,10 @@ describe('map templates', () => {
 
       fireEvent.click(screen.getByRole('button', { name: /自动挂机/ }));
       fireEvent.click(screen.getByRole('button', { name: '选择颜色' }));
+      await settle();
+      fireEvent.click(screen.getByRole('button', { name: '屏幕取色' }));
       await waitFor(() =>
-        expect(screen.getByText('#2468AC')).toBeInTheDocument(),
+        expect(screen.getByText('#336699')).toBeInTheDocument(),
       );
 
       fireEvent.click(screen.getByRole('button', { name: '保存规则' }));
@@ -614,9 +625,10 @@ describe('map templates', () => {
           : null,
       ).toMatchObject({
         kind: 'templateMatch',
-        colorFallback: { targetColor: '#2468AC' },
+        colorFallback: { targetColor: '#336699' },
       });
     } finally {
+      delete (globalThis as { EyeDropper?: unknown }).EyeDropper;
       restore();
     }
   });

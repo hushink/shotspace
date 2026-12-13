@@ -1,4 +1,13 @@
-import { Box, chakra, Flex, Popover, Portal, Text } from '@chakra-ui/react';
+import {
+  Box,
+  ColorPicker,
+  chakra,
+  Flex,
+  Popover,
+  Portal,
+  parseColor,
+  Text,
+} from '@chakra-ui/react';
 import {
   Check,
   ChevronDown,
@@ -877,6 +886,23 @@ function templatePreviewUrl(bytes: number[]): string | undefined {
   );
 }
 
+const templateColorSwatches = [
+  '#000000',
+  '#FFFFFF',
+  '#E8C15A',
+  '#78B492',
+  '#D94F4F',
+  '#4F8FD9',
+] as const;
+
+function templateColor(value: string | undefined) {
+  try {
+    return parseColor(value ?? '#78B492');
+  } catch {
+    return parseColor('#78B492');
+  }
+}
+
 function TemplateMatchCard({
   draft,
   testResult,
@@ -893,7 +919,6 @@ function TemplateMatchCard({
   const method = draft.method;
   const [preview, setPreview] = useState<string | undefined>(undefined);
   const [uploading, setUploading] = useState(false);
-  const [picking, setPicking] = useState(false);
   useEffect(() => {
     const name = method?.kind === 'templateMatch' ? method.templateImage : '';
     if (!name || !isTauriWindow()) {
@@ -943,26 +968,13 @@ function TemplateMatchCard({
     }
   };
 
-  const pickColor = async () => {
+  const changeColor = (value: string) => {
     if (!colorFallback) return;
-    if (!isTauriWindow()) {
-      onToast('预览环境无法调用系统颜色选择器');
-      return;
-    }
-    setPicking(true);
-    try {
-      const color = await planApi.pickColor(colorFallback.targetColor);
-      if (!color) return;
-      update({
-        ...method,
-        colorFallback: { ...colorFallback, targetColor: color },
-      });
-      onToast(`已选择颜色 ${color}，保存规则后生效`);
-    } catch (cause) {
-      onToast(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setPicking(false);
-    }
+    const normalized = `#${value.replace(/^#/, '').slice(0, 6).toUpperCase()}`;
+    update({
+      ...method,
+      colorFallback: { ...colorFallback, targetColor: normalized },
+    });
   };
   return (
     <Box bg="ink" borderWidth="1px" borderColor="line" flexShrink={0}>
@@ -1109,20 +1121,90 @@ function TemplateMatchCard({
             borderColor="line"
             p="6px 9px"
           >
-            <chakra.button
-              type="button"
-              aria-label="选择颜色"
-              boxSize="16px"
-              bg={colorFallback?.targetColor ?? 'jade'}
-              borderWidth="1px"
-              borderColor="lineSoft"
-              flexShrink={0}
-              mt="6px"
-              cursor={colorFallback ? 'pointer' : 'not-allowed'}
-              opacity={colorFallback ? 1 : 0.5}
-              disabled={!colorFallback || picking}
-              onClick={() => void pickColor()}
-            />
+            {colorFallback ? (
+              <ColorPicker.Root
+                value={templateColor(colorFallback.targetColor)}
+                onValueChange={(details) =>
+                  changeColor(details.value.toString('hex'))
+                }
+                closeOnSelect
+                size="xs"
+              >
+                <ColorPicker.HiddenInput />
+                <ColorPicker.Control>
+                  <ColorPicker.Trigger asChild>
+                    <chakra.button
+                      type="button"
+                      aria-label="选择颜色"
+                      boxSize="16px"
+                      bg={colorFallback.targetColor}
+                      borderWidth="1px"
+                      borderColor="lineSoft"
+                      flexShrink={0}
+                      mt="6px"
+                      cursor="pointer"
+                    />
+                  </ColorPicker.Trigger>
+                </ColorPicker.Control>
+                <Portal>
+                  <ColorPicker.Positioner>
+                    <ColorPicker.Content
+                      width="220px"
+                      p="10px"
+                      bg="panelHi"
+                      borderWidth="1px"
+                      borderColor="goldDim"
+                      borderRadius="0"
+                      boxShadow="0 12px 32px rgba(0, 0, 0, 0.45)"
+                      zIndex="1700"
+                    >
+                      <ColorPicker.Area />
+                      <Flex mt="8px" align="center" gap="8px">
+                        <ColorPicker.EyeDropper
+                          aria-label="屏幕取色"
+                          size="xs"
+                          variant="outline"
+                        />
+                        <ColorPicker.ValueText fontSize="9px" />
+                      </Flex>
+                      <ColorPicker.Sliders />
+                      <ColorPicker.SwatchGroup mt="8px">
+                        {templateColorSwatches.map((swatch) => (
+                          <ColorPicker.SwatchTrigger
+                            key={swatch}
+                            value={swatch}
+                            aria-label={`颜色 ${swatch}`}
+                          >
+                            <ColorPicker.Swatch
+                              value={swatch}
+                              boxSize="16px"
+                              borderWidth="1px"
+                              borderColor="lineSoft"
+                            >
+                              <ColorPicker.SwatchIndicator />
+                            </ColorPicker.Swatch>
+                          </ColorPicker.SwatchTrigger>
+                        ))}
+                      </ColorPicker.SwatchGroup>
+                    </ColorPicker.Content>
+                  </ColorPicker.Positioner>
+                </Portal>
+              </ColorPicker.Root>
+            ) : (
+              <chakra.button
+                type="button"
+                aria-label="选择颜色"
+                boxSize="16px"
+                bg="jade"
+                borderWidth="1px"
+                borderColor="lineSoft"
+                flexShrink={0}
+                mt="6px"
+                cursor="not-allowed"
+                opacity={0.5}
+                disabled
+              />
+            )}
             <Box minW="0" display="flex" flexDirection="column" gap="3px">
               <Text fontSize="8.5px" lineHeight="12px" color="textFaint">
                 目标色 · 容差 ±{colorFallback?.tolerance ?? '—'}

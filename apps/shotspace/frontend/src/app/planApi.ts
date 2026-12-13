@@ -76,8 +76,6 @@ export const planApi = {
       roi,
       method,
     }),
-  pickColor: (initial?: string) =>
-    invoke<string | null>('pick_color', { initial }),
   saveRoute: (id: string, route: Route) =>
     invoke<void>('save_route', { id, route }),
   deleteRoute: (id: string, routeId: string) =>
