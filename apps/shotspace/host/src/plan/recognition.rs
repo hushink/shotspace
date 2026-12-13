@@ -215,12 +215,18 @@ impl RecognitionConfig {
         }
     }
 
-    fn validate(&self) -> Result<(), PlanError> {
-        let roi = match self {
+    /// 该配置的识别区域。
+    pub fn roi(&self) -> Rect {
+        match self {
             Self::Number(recognition) => recognition.roi,
             Self::Text(recognition) => recognition.roi,
             Self::Boolean(recognition) => recognition.roi,
-        };
+        }
+    }
+
+    /// 校验 ROI、阈值与颜色等约束。
+    pub fn validate(&self) -> Result<(), PlanError> {
+        let roi = self.roi();
         if roi.width == 0 || roi.height == 0 {
             return Err(PlanError::EmptyRoi);
         }

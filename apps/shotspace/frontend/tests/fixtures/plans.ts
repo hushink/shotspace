@@ -3,6 +3,7 @@ import type {
   OtherSettings,
   Plan,
   PurchaseItems,
+  RecognitionConfig,
   RotationStrategy,
   Route,
   Stage,
@@ -399,6 +400,13 @@ export function createMockInvoke(initialPlans: Plan[] = defaultPlans()) {
       }
       case 'delete_plan':
         return plans.delete(planId);
+      case 'test_recognition': {
+        if (!plan) throw new Error('方案不存在');
+        const config = args.config as RecognitionConfig;
+        return config.dataType === 'boolean'
+          ? { rawText: '复活中', value: '真', matched: true }
+          : { rawText: '21139406', value: '21139406', matched: null };
+      }
       case 'save_window_binding':
         if (!plan) throw new Error('方案不存在');
         plan.windowBinding = clone(args.binding as WindowBinding);

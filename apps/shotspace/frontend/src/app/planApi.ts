@@ -5,6 +5,8 @@ import type {
   Plan,
   PlanLibrary,
   PurchaseItems,
+  RecognitionConfig,
+  RecognitionTestResult,
   RotationStrategy,
   Route,
   Stage,
@@ -37,6 +39,8 @@ export const planApi = {
       xRatio,
       yRatio,
     }),
+  testRecognition: (id: string, config: RecognitionConfig) =>
+    invoke<RecognitionTestResult>('test_recognition', { id, config }),
   saveRotation: (id: string, rotation: RotationStrategy) =>
     invoke<void>('save_rotation', { id, rotation }),
   savePurchaseItems: (id: string, items: PurchaseItems) =>

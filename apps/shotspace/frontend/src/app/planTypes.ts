@@ -91,6 +91,12 @@ export interface StepCoordinateResult {
   ocrText: string;
 }
 
+export interface RecognitionTestResult {
+  rawText: string;
+  value: string;
+  matched: boolean | null;
+}
+
 export interface Rect {
   x: number;
   y: number;

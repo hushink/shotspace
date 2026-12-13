@@ -85,6 +85,7 @@ pub fn run() {
             commands::plan::meta::save_other_settings,
             commands::plan::template::save_template,
             commands::plan::template::delete_template,
+            commands::plan::template::test_recognition,
             commands::plan::route::save_route,
             commands::plan::route::delete_route,
             commands::plan::stage::save_stage,

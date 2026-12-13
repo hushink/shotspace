@@ -1,6 +1,6 @@
-//! 临时 OCR 服务：只为坐标录制读取人物坐标。
+//! 临时 OCR 服务：坐标录制与模板识别测试。
 //!
-//! 截取命中窗口的固定坐标 ROI，使用随包携带的 PP-OCRv6 模型识别数字。
+//! 截取命中窗口的指定 ROI，使用随包携带的 PP-OCRv6 模型识别文字。
 //! 该服务不参与运行时识别调度。
 
 use std::io::Cursor;
@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use image::{DynamicImage, ImageFormat};
-use legend_coords::{CaptureGeometry, MapPoint, player_coord_ocr_region};
+use legend_coords::{BaseRect, CaptureGeometry, MapPoint, Region, player_coord_ocr_region};
 use rusto::{
     DetectTextResult, ImageSource, InitializeConfig, OcrRunOptions, RustO, ensure_rten_registered,
 };
@@ -50,34 +50,10 @@ impl OcrService {
 
     /// 截取指定窗口并识别人物坐标。
     pub fn read_player_anchor(&self, handle: &str) -> Result<PlayerAnchor, String> {
-        let address = usize::from_str_radix(handle.trim_start_matches("0x"), 16)
-            .map_err(|error| format!("窗口句柄无效：{error}"))?;
-        let windows = xcap::Window::all().map_err(|error| format!("枚举窗口失败：{error}"))?;
-        let window = windows
-            .into_iter()
-            .find(|window| window.id().ok() == Some(address as u32))
-            .ok_or_else(|| "匹配窗口已关闭，请重新扫描".to_string())?;
-        let image = window
-            .capture_image()
-            .map_err(|error| format!("截取游戏窗口失败：{error}"))?;
+        let image = capture_window(handle)?;
         let geometry = CaptureGeometry::detect(image.width(), image.height());
         let region = player_coord_ocr_region(geometry);
-        let x = region.x.min(image.width().saturating_sub(1));
-        let y = region.y.min(image.height().saturating_sub(1));
-        let width = region.width.min(image.width().saturating_sub(x)).max(1);
-        let height = region.height.min(image.height().saturating_sub(y)).max(1);
-        let cropped = image::imageops::crop_imm(&image, x, y, width, height).to_image();
-        let enlarged = image::imageops::resize(
-            &cropped,
-            width.saturating_mul(2).max(2),
-            height.saturating_mul(2).max(2),
-            image::imageops::FilterType::Lanczos3,
-        );
-        let mut encoded = Cursor::new(Vec::new());
-        DynamicImage::ImageRgba8(enlarged)
-            .write_to(&mut encoded, ImageFormat::Png)
-            .map_err(|error| format!("编码 OCR 图像失败：{error}"))?;
-        let text = self.recognize(encoded.into_inner())?;
+        let text = self.recognize_region(&image, region)?;
         let point = parse_player_coordinate(&text).ok_or_else(|| {
             format!(
                 "未识别人物坐标，请确认坐标条可见。OCR 文本：{}",
@@ -88,6 +64,33 @@ impl OcrService {
             point,
             raw_text: text,
         })
+    }
+
+    /// 截取指定窗口并识别 1024×768 基准 ROI 内的文字。
+    pub fn read_region_text(&self, handle: &str, rect: BaseRect) -> Result<String, String> {
+        let image = capture_window(handle)?;
+        let geometry = CaptureGeometry::detect(image.width(), image.height());
+        let region = geometry.roi_to_region(rect);
+        self.recognize_region(&image, region)
+    }
+
+    fn recognize_region(&self, image: &image::RgbaImage, region: Region) -> Result<String, String> {
+        let x = region.x.min(image.width().saturating_sub(1));
+        let y = region.y.min(image.height().saturating_sub(1));
+        let width = region.width.min(image.width().saturating_sub(x)).max(1);
+        let height = region.height.min(image.height().saturating_sub(y)).max(1);
+        let cropped = image::imageops::crop_imm(image, x, y, width, height).to_image();
+        let enlarged = image::imageops::resize(
+            &cropped,
+            width.saturating_mul(2).max(2),
+            height.saturating_mul(2).max(2),
+            image::imageops::FilterType::Lanczos3,
+        );
+        let mut encoded = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(enlarged)
+            .write_to(&mut encoded, ImageFormat::Png)
+            .map_err(|error| format!("编码 OCR 图像失败：{error}"))?;
+        self.recognize(encoded.into_inner())
     }
 
     fn recognize(&self, png: Vec<u8>) -> Result<String, String> {
@@ -132,6 +135,19 @@ impl OcrService {
             DetectTextResult::Spatial(text) => text,
         })
     }
+}
+
+fn capture_window(handle: &str) -> Result<image::RgbaImage, String> {
+    let address = usize::from_str_radix(handle.trim_start_matches("0x"), 16)
+        .map_err(|error| format!("窗口句柄无效：{error}"))?;
+    let windows = xcap::Window::all().map_err(|error| format!("枚举窗口失败：{error}"))?;
+    let window = windows
+        .into_iter()
+        .find(|window| window.id().ok() == Some(address as u32))
+        .ok_or_else(|| "匹配窗口已关闭，请重新扫描".to_string())?;
+    window
+        .capture_image()
+        .map_err(|error| format!("截取游戏窗口失败：{error}"))
 }
 
 fn parse_player_coordinate(text: &str) -> Option<MapPoint> {

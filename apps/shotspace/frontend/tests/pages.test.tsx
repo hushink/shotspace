@@ -571,6 +571,47 @@ describe('map templates', () => {
     }
   });
 
+  test('tests recognition with the current form config', async () => {
+    const calls: { command: string; args?: Record<string, unknown> }[] = [];
+    const backend = createMockInvoke();
+    const restore = installMockInvoke(async (command, args) => {
+      calls.push({ command, args });
+      return backend(command, args);
+    });
+    try {
+      await renderApp();
+      await activate();
+      await selectScenario('planTemplates');
+
+      fireEvent.click(screen.getByRole('button', { name: /总HP/ }));
+      fireEvent.click(screen.getByRole('button', { name: '测试识别' }));
+      await settle();
+
+      const test = calls.find((call) => call.command === 'test_recognition');
+      expect(test?.args).toMatchObject({
+        id: PRIMARY_PLAN_ID,
+        config: {
+          dataType: 'number',
+          parse: { method: 'segment' },
+        },
+      });
+      expect(screen.getByText('原始文本：21139406')).toBeInTheDocument();
+    } finally {
+      restore();
+    }
+  });
+
+  test('requires an ROI before testing recognition', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('planTemplates');
+
+    fireEvent.click(screen.getByRole('button', { name: /人物坐标/ }));
+    fireEvent.click(screen.getByRole('button', { name: '测试识别' }));
+
+    expect(screen.getByText('请先在实例窗口圈选 ROI')).toBeInTheDocument();
+  });
+
   test('switches parse rules and shows the template-match variant', async () => {
     await renderApp();
     await activate();
