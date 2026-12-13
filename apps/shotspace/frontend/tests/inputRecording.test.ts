@@ -2,9 +2,11 @@ import { describe, expect, test } from '@rstest/core';
 import {
   diffHeldKeys,
   formatDelay,
+  hasKeyMouseInput,
   keyEventsAt,
   mouseButtonFromEvent,
   summarizeInput,
+  summarizeInputActions,
   totalDelay,
   withDelays,
 } from '../src/app/inputRecording';
@@ -74,9 +76,58 @@ describe('input recording', () => {
     ];
 
     expect(totalDelay(input)).toBe(400);
-    expect(formatDelay(400)).toBe('400ms');
-    expect(formatDelay(1200)).toBe('1.2s');
-    expect(formatDelay(2000)).toBe('2s');
-    expect(summarizeInput(input)).toBe('按键 F2');
+    expect(formatDelay(400)).toBe('400 ms');
+    expect(formatDelay(1200)).toBe('1200 ms');
+    expect(summarizeInput(input)).toBe('键鼠 F2 + 左键');
+  });
+
+  test('joins key and mouse combinations in press order', () => {
+    const combo: InputEvent[] = [
+      { kind: 'key', key: 'Control', pressed: true },
+      { kind: 'key', key: 'F2', pressed: true },
+      { kind: 'key', key: 'F2', pressed: false },
+      { kind: 'key', key: 'Control', pressed: false },
+    ];
+    expect(summarizeInputActions(combo)).toEqual({
+      label: '键',
+      value: 'Ctrl + F2',
+    });
+    expect(summarizeInput(combo)).toBe('按键 Ctrl + F2');
+
+    const mixed: InputEvent[] = [
+      { kind: 'key', key: 'Control', pressed: true },
+      { kind: 'mouseButton', button: 'left', pressed: true },
+      { kind: 'mouseButton', button: 'left', pressed: false },
+      { kind: 'key', key: 'Control', pressed: false },
+    ];
+    expect(summarizeInputActions(mixed)).toEqual({
+      label: '键鼠',
+      value: 'Ctrl + 左键',
+    });
+
+    const mouseOnly: InputEvent[] = [
+      { kind: 'mouseButton', button: 'left', pressed: true },
+      { kind: 'mouseButton', button: 'left', pressed: false },
+      { kind: 'mouseButton', button: 'middle', pressed: true },
+      { kind: 'mouseButton', button: 'middle', pressed: false },
+    ];
+    expect(summarizeInputActions(mouseOnly)).toEqual({
+      label: '鼠标',
+      value: '左键 + 中键',
+    });
+    expect(summarizeInputActions([])).toBeNull();
+  });
+
+  test('distinguishes key/mouse input from delay-only input', () => {
+    expect(
+      hasKeyMouseInput([
+        { kind: 'key', key: 'F2', pressed: true },
+        { kind: 'delay', milliseconds: 500 },
+      ]),
+    ).toBe(true);
+    expect(hasKeyMouseInput([{ kind: 'delay', milliseconds: 500 }])).toBe(
+      false,
+    );
+    expect(hasKeyMouseInput(null)).toBe(false);
   });
 });

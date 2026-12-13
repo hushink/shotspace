@@ -660,6 +660,10 @@ describe('stage recording', () => {
     expect(screen.getAllByText('录制键鼠').length).toBeGreaterThan(0);
     expect(screen.getAllByText('重录键鼠').length).toBeGreaterThan(0);
     expect(screen.getAllByText('录制坐标').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('设置延迟').length).toBeGreaterThan(0);
+    expect(screen.getByTestId('stage-step-summary')).toHaveTextContent(
+      '2 步 · 坐标 1 · 键鼠 1 · 延迟 0',
+    );
     expect(screen.getByRole('button', { name: '添加步骤' })).toHaveStyle({
       borderStyle: 'dashed',
     });
@@ -668,7 +672,7 @@ describe('stage recording', () => {
       screen.getByRole('button', { name: '选择地图模板' }),
     ).toHaveTextContent('模板 · 默认模板');
     expect(
-      screen.getByText('至少 1 条坐标或键鼠 · 已满足（2）'),
+      screen.getByText('每条至少含坐标 / 键鼠 / 延迟之一 · 已满足（2）'),
     ).toBeInTheDocument();
 
     fireEvent.click(screen.getByText('点击「传送员」'));
@@ -837,24 +841,30 @@ describe('stage recording', () => {
     fireEvent.click(screen.getAllByRole('button', { name: '录制键鼠' })[0]);
     expect(screen.getByText('正在录制键鼠')).toBeInTheDocument();
 
+    fireEvent.keyDown(window, { key: 'Control', code: 'ControlLeft' });
     fireEvent.keyDown(window, { key: 'F2', code: 'F2' });
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 80));
     });
     fireEvent.keyUp(window, { key: 'F2', code: 'F2' });
+    fireEvent.keyUp(window, { key: 'Control', code: 'ControlLeft' });
     fireEvent.mouseDown(window, { button: 0 });
     fireEvent.mouseUp(window, { button: 0 });
 
     fireEvent.click(screen.getByRole('button', { name: '结束录制' }));
-    expect(screen.getByText(/延迟 \d+ms/)).toBeInTheDocument();
+    expect(screen.getByText(/^\d+ ms$/)).toBeInTheDocument();
+    expect(screen.getByText('Ctrl + F2 + 左键')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: '创建环节' }));
     expect(confirmed).not.toBeNull();
     const input = confirmed?.steps[0].input ?? [];
+    expect(confirmed?.steps[0].name).toBe('键鼠 Ctrl + F2 + 左键');
     expect(input).toEqual(
       expect.arrayContaining([
+        { kind: 'key', key: 'Control', pressed: true },
         { kind: 'key', key: 'F2', pressed: true },
         { kind: 'key', key: 'F2', pressed: false },
+        { kind: 'key', key: 'Control', pressed: false },
         { kind: 'mouseButton', button: 'left', pressed: true },
         { kind: 'mouseButton', button: 'left', pressed: false },
       ]),
@@ -862,6 +872,99 @@ describe('stage recording', () => {
     expect(
       input.some((event) => event.kind === 'delay' && event.milliseconds >= 50),
     ).toBe(true);
+  });
+
+  test('sets and overwrites a step delay from the design controls', async () => {
+    render(
+      <ChakraProvider value={system}>
+        <ToastProvider>
+          <StageDialog
+            mode="new"
+            templates={makePlanFixture().mapTemplates}
+            onClose={() => undefined}
+            onConfirm={() => undefined}
+          />
+        </ToastProvider>
+      </ChakraProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '设置延迟' }));
+    let dialog = screen.getByRole('dialog', { name: '设置延迟' });
+    fireEvent.change(within(dialog).getByLabelText('延迟时间（毫秒）'), {
+      target: { value: '500' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存延迟' }));
+
+    expect(screen.getByLabelText('步骤 1 动作')).toHaveValue(
+      '等待 500 ms 后继续',
+    );
+    const row = screen.getByTestId('stage-step-1');
+    expect(within(row).getByText('500 ms')).toBeInTheDocument();
+    expect(screen.getByTestId('stage-step-summary')).toHaveTextContent(
+      '1 步 · 坐标 0 · 键鼠 0 · 延迟 1',
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '改延迟' }));
+    dialog = screen.getByRole('dialog', { name: '设置延迟' });
+    fireEvent.change(within(dialog).getByLabelText('延迟时间（毫秒）'), {
+      target: { value: '800' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存延迟' }));
+
+    expect(screen.getByLabelText('步骤 1 动作')).toHaveValue(
+      '等待 800 ms 后继续',
+    );
+    expect(within(row).getByText('800 ms')).toBeInTheDocument();
+    expect(within(row).queryByText('500 ms')).toBeNull();
+  });
+
+  test('double-clicking a step tag removes only that recording', async () => {
+    render(
+      <ChakraProvider value={system}>
+        <ToastProvider>
+          <StageDialog
+            mode="edit"
+            templates={makePlanFixture().mapTemplates}
+            stage={{
+              id: 'stage-1',
+              name: '测试环节',
+              kind: 'grind',
+              mapName: '比奇省',
+              templateId: null,
+              steps: [
+                {
+                  id: 'step-1',
+                  name: '组合步骤',
+                  coordinate: { x: 128, y: 96 },
+                  input: [
+                    { kind: 'key', key: 'Control', pressed: true },
+                    { kind: 'key', key: 'F2', pressed: true },
+                    { kind: 'key', key: 'F2', pressed: false },
+                    { kind: 'key', key: 'Control', pressed: false },
+                    { kind: 'delay', milliseconds: 500 },
+                  ],
+                },
+              ],
+            }}
+            onClose={() => undefined}
+            onConfirm={() => undefined}
+          />
+        </ToastProvider>
+      </ChakraProvider>,
+    );
+
+    expect(screen.getByText('Ctrl + F2')).toBeInTheDocument();
+    fireEvent.doubleClick(screen.getByText('Ctrl + F2'));
+    expect(screen.queryByText('Ctrl + F2')).toBeNull();
+    expect(screen.getByText('500 ms')).toBeInTheDocument();
+
+    fireEvent.doubleClick(screen.getByText('500 ms'));
+    expect(screen.queryByText('500 ms')).toBeNull();
+    expect(screen.getByText('128')).toBeInTheDocument();
+
+    fireEvent.doubleClick(screen.getByText('128'));
+    expect(screen.queryByText('128')).toBeNull();
+    expect(screen.getByTestId('stage-step-summary')).toHaveTextContent('0 步');
   });
 
   test('escape cancels input recording without closing the dialog', async () => {

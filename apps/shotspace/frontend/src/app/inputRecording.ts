@@ -9,6 +9,12 @@ const mouseButtonLabels: Record<MouseButton, string> = {
   right: '右键',
 };
 
+const keyLabels: Record<string, string> = {
+  Control: 'Ctrl',
+  Meta: 'Win',
+  AltGraph: 'AltGr',
+};
+
 /** 带时间戳的录制事件；时间戳用于还原操作间隔。 */
 export interface TimedInputEvent {
   at: number;
@@ -84,13 +90,45 @@ export function totalDelay(input?: readonly InputEvent[] | null): number {
   );
 }
 
-/** 延迟的紧凑显示：毫秒或一位小数的秒。 */
+/** 延迟的紧凑显示，与设计图一致始终使用毫秒。 */
 export function formatDelay(milliseconds: number): string {
-  if (milliseconds >= 1000) {
-    const seconds = milliseconds / 1000;
-    return `${Number.isInteger(seconds) ? seconds : seconds.toFixed(1)}s`;
+  return `${milliseconds} ms`;
+}
+
+/** 是否包含键盘或鼠标动作（纯延迟步骤不算）。 */
+export function hasKeyMouseInput(
+  input?: readonly InputEvent[] | null,
+): boolean {
+  return Boolean(
+    input?.some(
+      (event) => event.kind === 'key' || event.kind === 'mouseButton',
+    ),
+  );
+}
+
+/** 按按下顺序汇总全部键鼠动作，用于步骤标签与自动命名。 */
+export function summarizeInputActions(
+  input?: readonly InputEvent[] | null,
+): { label: '键' | '鼠标' | '键鼠'; value: string } | null {
+  const actions: string[] = [];
+  let hasKey = false;
+  let hasMouse = false;
+  for (const event of input ?? []) {
+    if (event.kind === 'key' && event.pressed) {
+      hasKey = true;
+      const label = displayKeyName(event.key);
+      if (!actions.includes(label)) actions.push(label);
+    } else if (event.kind === 'mouseButton' && event.pressed) {
+      hasMouse = true;
+      const label = mouseButtonLabel(event.button);
+      if (!actions.includes(label)) actions.push(label);
+    }
   }
-  return `${milliseconds}ms`;
+  if (actions.length === 0) return null;
+  return {
+    label: hasKey && hasMouse ? '键鼠' : hasMouse ? '鼠标' : '键',
+    value: actions.join(' + '),
+  };
 }
 
 /** 鼠标按钮的中文名。 */
@@ -98,28 +136,20 @@ export function mouseButtonLabel(button: MouseButton): string {
   return mouseButtonLabels[button];
 }
 
-/** 序列中第一个按下的鼠标按钮。 */
-export function firstMouseButton(
-  input?: readonly InputEvent[] | null,
-): MouseButton | null {
-  const event = input?.find(
-    (item): item is Extract<InputEvent, { kind: 'mouseButton' }> =>
-      item.kind === 'mouseButton' && item.pressed,
-  );
-  return event?.button ?? null;
+/** 标签上的键名显示，保留写入方案的原始键名。 */
+export function displayKeyName(key: string): string {
+  return keyLabels[key] ?? key;
 }
 
-/** 自动生成步骤名：优先使用第一个按下的键，其次鼠标。 */
+/** 自动生成步骤名：按顺序列出全部键鼠动作。 */
 export function summarizeInput(input: readonly InputEvent[]): string {
-  const key = input.find(
-    (event): event is Extract<InputEvent, { kind: 'key' }> =>
-      event.kind === 'key' && event.pressed,
-  );
-  if (key) return `按键 ${key.key}`;
-  const mouse = input.find(
-    (event): event is Extract<InputEvent, { kind: 'mouseButton' }> =>
-      event.kind === 'mouseButton' && event.pressed,
-  );
-  if (mouse) return `鼠标${mouseButtonLabel(mouse.button)}点击`;
-  return '键鼠录制';
+  const summary = summarizeInputActions(input);
+  if (!summary) return '键鼠录制';
+  const prefix =
+    summary.label === '键'
+      ? '按键'
+      : summary.label === '鼠标'
+        ? '鼠标'
+        : '键鼠';
+  return `${prefix} ${summary.value}`;
 }

@@ -10,6 +10,7 @@ import {
   CircleAlert,
   CircleCheck,
   CircleDot,
+  Clock3,
   Crosshair,
   Keyboard,
   Link2,
@@ -20,14 +21,20 @@ import {
   SquareCheckBig,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  firstMouseButton,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
+import {
   formatDelay,
+  hasKeyMouseInput,
   keyEventsAt,
   mouseButtonFromEvent,
-  mouseButtonLabel,
   summarizeInput,
+  summarizeInputActions,
   type TimedInputEvent,
   totalDelay,
   withDelays,
@@ -488,14 +495,15 @@ const stageKinds: { value: StageKind; label: string }[] = [
   { value: 'other', label: '其他' },
 ];
 
-function firstStepKey(step: Step): string | null {
-  for (const event of step.input ?? []) {
-    if (event.kind === 'key') return event.key;
-  }
-  return null;
-}
-
-function StepStatPill({ axis, value }: { axis: string; value: string }) {
+function StepStatPill({
+  axis,
+  value,
+  onRemove,
+}: {
+  axis: string;
+  value: string;
+  onRemove: () => void;
+}) {
   return (
     <Flex
       width="56px"
@@ -508,6 +516,12 @@ function StepStatPill({ axis, value }: { axis: string; value: string }) {
       borderColor="lineSoft"
       borderRadius="2px"
       flexShrink={0}
+      cursor="pointer"
+      title="双击移除坐标"
+      onDoubleClick={(event) => {
+        event.stopPropagation();
+        onRemove();
+      }}
     >
       <MonoText fontSize="8px" color="textFaint">
         {axis}
@@ -519,7 +533,51 @@ function StepStatPill({ axis, value }: { axis: string; value: string }) {
   );
 }
 
-function StepMetaPill({ label, value }: { label: string; value: string }) {
+function StepMetaPill({
+  label,
+  value,
+  onRemove,
+}: {
+  label: string;
+  value: string;
+  onRemove: () => void;
+}) {
+  return (
+    <Flex
+      height="22px"
+      maxW="240px"
+      align="center"
+      gap="4px"
+      px="6px"
+      title={`${value} · 双击移除`}
+      bg="panelHi"
+      borderWidth="1px"
+      borderColor="lineSoft"
+      borderRadius="2px"
+      flexShrink={0}
+      cursor="pointer"
+      onDoubleClick={(event) => {
+        event.stopPropagation();
+        onRemove();
+      }}
+    >
+      <Text fontSize="8px" color="textFaint" flexShrink={0}>
+        {label}
+      </Text>
+      <MonoText fontSize="9.5px" color="textMain" truncate>
+        {value}
+      </MonoText>
+    </Flex>
+  );
+}
+
+function StepDelayPill({
+  milliseconds,
+  onRemove,
+}: {
+  milliseconds: number;
+  onRemove: () => void;
+}) {
   return (
     <Flex
       height="22px"
@@ -531,19 +589,23 @@ function StepMetaPill({ label, value }: { label: string; value: string }) {
       borderColor="lineSoft"
       borderRadius="2px"
       flexShrink={0}
+      cursor="pointer"
+      title="双击移除延迟"
+      onDoubleClick={(event) => {
+        event.stopPropagation();
+        onRemove();
+      }}
     >
-      <Text fontSize="8px" color="textFaint">
-        {label}
-      </Text>
+      <Clock3 size={9} color="var(--chakra-colors-textFaint)" />
       <MonoText fontSize="9.5px" color="textMain">
-        {value}
+        {formatDelay(milliseconds)}
       </MonoText>
     </Flex>
   );
 }
 
-function StepKeyPill({ value }: { value: string }) {
-  return <StepMetaPill label="键" value={value} />;
+function isAutoDelayName(name: string) {
+  return /^等待 \d+ ms 后继续$/.test(name);
 }
 
 function TemplateMenu({
@@ -669,34 +731,33 @@ function TemplateMenu({
   );
 }
 
+type StepActionTone = 'gold' | 'jade' | 'blue';
+
+const stepActionTone: Record<
+  StepActionTone,
+  { border: string; bg: string; color: string }
+> = {
+  gold: { border: 'goldDim', bg: 'goldWash', color: 'gold' },
+  jade: { border: 'jade', bg: 'jadeWash', color: 'jade' },
+  blue: { border: 'blue', bg: 'blueWash', color: 'blue' },
+};
+
 function StepActionChip({
   active,
-  kind,
+  label,
+  tone,
+  icon,
   onClick,
-  onRemove,
   disabled = false,
 }: {
   active: boolean;
-  kind: 'coordinate' | 'input';
+  label: string;
+  tone: StepActionTone;
+  icon: ReactNode;
   onClick: () => void;
-  onRemove?: () => void;
   disabled?: boolean;
 }) {
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(
-    () => () => {
-      if (timer.current) clearTimeout(timer.current);
-    },
-    [],
-  );
-  const label =
-    kind === 'coordinate'
-      ? active
-        ? '重录坐标'
-        : '录制坐标'
-      : active
-        ? '重录键鼠'
-        : '录制键鼠';
+  const colors = stepActionTone[tone];
   return (
     <chakra.button
       type="button"
@@ -704,19 +765,7 @@ function StepActionChip({
       disabled={disabled}
       aria-disabled={disabled}
       onClick={() => {
-        if (disabled || timer.current) return;
-        timer.current = setTimeout(() => {
-          timer.current = null;
-          onClick();
-        }, 220);
-      }}
-      onDoubleClick={() => {
-        if (disabled || !onRemove) return;
-        if (timer.current) {
-          clearTimeout(timer.current);
-          timer.current = null;
-        }
-        onRemove();
+        if (!disabled) onClick();
       }}
       display="flex"
       alignItems="center"
@@ -724,20 +773,16 @@ function StepActionChip({
       height="22px"
       px="7px"
       borderWidth="1px"
-      borderColor={active ? 'goldDim' : 'line'}
-      bg={active ? 'goldWash' : 'transparent'}
+      borderColor={colors.border}
+      bg={active ? colors.bg : 'transparent'}
       borderRadius="2px"
-      color={active ? 'gold' : 'textFaint'}
+      color={colors.color}
       cursor={disabled ? 'not-allowed' : 'pointer'}
       opacity={disabled ? 0.45 : 1}
       flexShrink={0}
     >
-      {active ? (
-        <RotateCcw size={8} color="var(--chakra-colors-gold)" />
-      ) : (
-        <CircleDot size={8} color="var(--chakra-colors-text-faint)" />
-      )}
-      <Text fontSize="9px" whiteSpace="nowrap">
+      {icon}
+      <Text fontSize="9.5px" whiteSpace="nowrap">
         {label}
       </Text>
     </chakra.button>
@@ -787,11 +832,30 @@ export function StageDialog({
   const [templateId, setTemplateId] = useState(initialTemplate);
   const [steps, setSteps] = useState<Step[]>(stage?.steps ?? []);
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
+  const [delayEditor, setDelayEditor] = useState<{
+    stepId: string | null;
+  } | null>(null);
+  const [delayDraft, setDelayDraft] = useState('300');
+  const [delayError, setDelayError] = useState<string | null>(null);
   const recordingTargetRef = useRef<string | null>(null);
+  const coordinateCount = steps.filter((step) => step.coordinate).length;
+  const inputCount = steps.filter((step) =>
+    hasKeyMouseInput(step.input),
+  ).length;
+  const delayCount = steps.filter((step) => totalDelay(step.input) > 0).length;
   const readyStepCount = steps.filter(
     (step) =>
-      Boolean(step.coordinate) || Boolean(step.input && step.input.length > 0),
+      Boolean(step.coordinate) ||
+      hasKeyMouseInput(step.input) ||
+      totalDelay(step.input) > 0,
   ).length;
+  const allStepsReady = steps.length > 0 && readyStepCount === steps.length;
+  const delayEditorStep = delayEditor?.stepId
+    ? steps.find((step) => step.id === delayEditor.stepId)
+    : undefined;
+  const delayEditorHasDelay = Boolean(
+    delayEditorStep && totalDelay(delayEditorStep.input) > 0,
+  );
 
   const updateStepName = (stepId: string, nextName: string) => {
     setSteps((current) =>
@@ -799,6 +863,127 @@ export function StageDialog({
         step.id === stepId ? { ...step, name: nextName } : step,
       ),
     );
+  };
+
+  const removeStepPart = (
+    stepId: string,
+    part: 'coordinate' | 'input' | 'delay',
+  ) => {
+    setSteps((current) =>
+      current.flatMap((step) => {
+        if (step.id !== stepId) return [step];
+        const input = (step.input ?? []).filter((event) => {
+          if (part === 'input') return event.kind === 'delay';
+          if (part === 'delay') return event.kind !== 'delay';
+          return true;
+        });
+        const coordinate = part === 'coordinate' ? null : step.coordinate;
+        const nextInput = input.length > 0 ? input : null;
+        if (!coordinate && !nextInput) return [];
+        return [
+          {
+            ...step,
+            coordinate,
+            input: nextInput,
+            name:
+              part === 'delay' && isAutoDelayName(step.name)
+                ? nextInput
+                  ? summarizeInput(nextInput)
+                  : '点击地图坐标'
+                : step.name,
+          },
+        ];
+      }),
+    );
+  };
+
+  const openDelayEditor = (stepId?: string) => {
+    if (inputRecordingRef.current) {
+      pushToast('请先结束键鼠录制', { tone: 'amber' });
+      return;
+    }
+    const targetId = stepId ?? selectedStepId ?? null;
+    const step = steps.find((item) => item.id === targetId);
+    const current = step ? totalDelay(step.input) : 0;
+    setDelayDraft(String(current > 0 ? current : 300));
+    setDelayError(null);
+    setDelayEditor({ stepId: targetId });
+  };
+
+  const saveDelay = () => {
+    const milliseconds = Math.round(Number(delayDraft));
+    if (
+      !Number.isFinite(milliseconds) ||
+      milliseconds <= 0 ||
+      milliseconds > 600_000
+    ) {
+      setDelayError('请输入 1–600000 之间的毫秒数');
+      return;
+    }
+    const targetId = delayEditor?.stepId ?? null;
+    const delayEvent: InputEvent = { kind: 'delay', milliseconds };
+    if (targetId) {
+      setSteps((current) =>
+        current.map((step) => {
+          if (step.id !== targetId) return step;
+          const rest = (step.input ?? []).filter(
+            (event) => event.kind !== 'delay',
+          );
+          return {
+            ...step,
+            input: [...rest, delayEvent],
+            name: isAutoDelayName(step.name)
+              ? `等待 ${milliseconds} ms 后继续`
+              : step.name,
+          };
+        }),
+      );
+      setSelectedStepId(targetId);
+      pushToast('已更新步骤延迟', { description: `${milliseconds} ms` });
+    } else {
+      const id = `step-${Date.now().toString(36)}`;
+      setSteps((current) => [
+        ...current,
+        {
+          id,
+          name: `等待 ${milliseconds} ms 后继续`,
+          coordinate: null,
+          input: [delayEvent],
+        },
+      ]);
+      setSelectedStepId(id);
+      pushToast('已添加延迟步骤', { description: `${milliseconds} ms` });
+    }
+    setDelayEditor(null);
+  };
+
+  const clearDelay = () => {
+    const targetId = delayEditor?.stepId;
+    if (targetId) {
+      setSteps((current) =>
+        current.flatMap((step) => {
+          if (step.id !== targetId) return [step];
+          const input = (step.input ?? []).filter(
+            (event) => event.kind !== 'delay',
+          );
+          const nextInput = input.length > 0 ? input : null;
+          if (!step.coordinate && !nextInput) return [];
+          return [
+            {
+              ...step,
+              input: nextInput,
+              name: isAutoDelayName(step.name)
+                ? nextInput
+                  ? summarizeInput(nextInput)
+                  : '点击地图坐标'
+                : step.name,
+            },
+          ];
+        }),
+      );
+      pushToast('已清除步骤延迟');
+    }
+    setDelayEditor(null);
   };
 
   const cancelInputRecording = useCallback(() => {
@@ -825,40 +1010,60 @@ export function StageDialog({
   const finishInputRecording = useCallback(() => {
     if (!inputRecordingRef.current) return;
     const targetId = inputRecording?.targetId ?? null;
-    const input = withDelays(recordedInputRef.current);
+    const recorded = withDelays(recordedInputRef.current);
     inputRecordingRef.current = false;
     previousHeldRef.current = [];
     recordedInputRef.current = [];
     recordedMouseButtonsRef.current = new Set();
     setRecordedInput([]);
     setInputRecording(null);
-    if (input.length === 0) {
+    if (!hasKeyMouseInput(recorded)) {
       pushToast('未录到键鼠事件', { tone: 'red' });
       return;
     }
     const newStepId = `step-${Date.now().toString(36)}`;
     setSteps((current) =>
       targetId
-        ? current.map((step) =>
-            step.id === targetId ? { ...step, input } : step,
-          )
+        ? current.map((step) => {
+            if (step.id !== targetId) return step;
+            const existingDelay = totalDelay(step.input);
+            const input =
+              existingDelay > 0
+                ? [
+                    ...recorded,
+                    {
+                      kind: 'delay' as const,
+                      milliseconds: existingDelay,
+                    },
+                  ]
+                : recorded;
+            return {
+              ...step,
+              input,
+              name: isAutoDelayName(step.name)
+                ? summarizeInput(input)
+                : step.name,
+            };
+          })
         : [
             ...current,
             {
               id: newStepId,
-              name: summarizeInput(input),
+              name: summarizeInput(recorded),
               coordinate: null,
-              input,
+              input: recorded,
             },
           ],
     );
     setSelectedStepId(targetId ?? newStepId);
-    const actionCount = input.filter((event) => event.kind !== 'delay').length;
-    const delay = totalDelay(input);
+    const actionCount = recorded.filter(
+      (event) => event.kind !== 'delay',
+    ).length;
+    const delay = totalDelay(recorded);
     pushToast('已录制键鼠', {
       description:
         delay > 0
-          ? `${actionCount} 个操作 · 延迟 ${formatDelay(delay)}`
+          ? `${actionCount} 个操作 · 间隔 ${formatDelay(delay)}`
           : `${actionCount} 个操作 · 无间隔延迟`,
     });
   }, [inputRecording, pushToast]);
@@ -1175,435 +1380,517 @@ export function StageDialog({
     }
   };
 
-  const removeStepItem = (stepId: string, kind: 'coordinate' | 'input') => {
-    setSteps((current) =>
-      current.flatMap((step) => {
-        if (step.id !== stepId) return [step];
-        const next =
-          kind === 'coordinate'
-            ? { ...step, coordinate: null }
-            : { ...step, input: null };
-        const empty =
-          !next.coordinate && (!next.input || next.input.length === 0);
-        return empty ? [] : [next];
-      }),
-    );
-  };
-
   return (
-    <Modal
-      title={mode === 'new' ? '新建环节' : '编辑环节'}
-      eyebrow={mode === 'new' ? 'NEW FLOW' : 'EDIT FLOW'}
-      onClose={onClose}
-      width="820px"
-      footer={
-        <>
-          <Text fontSize="9px" color="textFaint" mr="auto">
-            按 ESC 取消
-          </Text>
-          <Flex align="center" gap="6px">
-            {readyStepCount > 0 ? (
-              <Check size={11} color="var(--chakra-colors-jade)" />
-            ) : (
-              <CircleAlert size={11} color="var(--chakra-colors-amber)" />
-            )}
-            <Text fontSize="9.5px" color="textFaint" whiteSpace="nowrap">
-              {readyStepCount > 0
-                ? `至少 1 条坐标或键鼠 · 已满足（${readyStepCount}）`
-                : '至少 1 条坐标或键鼠 · 未满足'}
+    <>
+      <Modal
+        title={mode === 'new' ? '新建环节' : '编辑环节'}
+        eyebrow={mode === 'new' ? 'NEW FLOW' : 'EDIT FLOW'}
+        onClose={onClose}
+        width="820px"
+        footer={
+          <>
+            <Text fontSize="9px" color="textFaint" mr="auto">
+              按 ESC 取消
             </Text>
-          </Flex>
-          <KButton size="md" onClick={onClose}>
-            取消
-          </KButton>
-          <KButton
-            size="md"
-            variant="primary"
-            disabled={readyStepCount === 0}
-            onClick={() => {
-              onConfirm({
-                name,
-                kind,
-                map,
-                templateId: templateId || null,
-                steps,
-              });
-              onClose();
-            }}
-          >
-            {mode === 'new' ? '创建环节' : '保存'}
-          </KButton>
-        </>
-      }
-      showClose={false}
-      bodyPadding="14px 20px"
-    >
-      <Flex direction="column" gap="10px">
-        <Box>
-          <Text fontSize="10.5px" color="textFaint" mb="6px">
-            环节名称
-          </Text>
-          <Flex
-            height="36px"
-            align="center"
-            gap="8px"
-            px="12px"
-            bg="ink"
-            borderWidth="1px"
-            borderColor="line"
-          >
-            <chakra.input
-              aria-label="环节名称"
-              value={name}
-              placeholder="环节 02 · 传送 · 2 个坐标"
-              onChange={(event) => setName(event.currentTarget.value)}
-              flex="1"
-              minW="0"
-              bg="transparent"
-              border="none"
-              p="0"
-              fontSize="11.5px"
-              color="textMain"
-              _focusVisible={{ outline: 'none' }}
-            />
-            <Text fontSize="8.5px" color="textFaint" whiteSpace="nowrap">
-              自动生成 · 可改
-            </Text>
-          </Flex>
-        </Box>
-        <Box>
-          <Text fontSize="10.5px" color="textFaint" mb="6px">
-            环节类型
-          </Text>
-          <Flex gap="8px">
-            {stageKinds.map((option) => (
-              <Flex
-                key={option.value}
-                align="center"
-                justify="center"
-                height="29px"
-                px="11px"
-                bg={kind === option.value ? 'goldWash' : 'ink'}
-                borderWidth="1px"
-                borderColor={kind === option.value ? 'goldDim' : 'line'}
-                borderRadius="2px"
-                cursor="pointer"
-                onClick={() => setKind(option.value)}
-              >
-                <Text
-                  fontSize="11px"
-                  color={kind === option.value ? 'gold' : 'textSub'}
-                >
-                  {option.label}
-                </Text>
-              </Flex>
-            ))}
-          </Flex>
-        </Box>
-        <Box>
-          <Flex align="center" gap="10px" mb="6px">
-            <Text fontSize="10.5px" color="textFaint">
-              当前地图
-            </Text>
-            <Box flex="1" />
-            <Text fontSize="8.5px" color="textFaint" whiteSpace="nowrap">
-              {templateHint}
-            </Text>
-            <chakra.button
-              type="button"
-              aria-label="读取当前"
-              bg="transparent"
-              border="none"
-              p="0"
-              fontSize="10px"
-              color={templateId ? 'gold' : 'textFaint'}
-              whiteSpace="nowrap"
-              cursor="pointer"
-              onClick={() => void readCurrentMap()}
-            >
-              读取当前
-            </chakra.button>
-          </Flex>
-          <Flex
-            height="38px"
-            align="center"
-            gap="8px"
-            px="12px"
-            bg="ink"
-            borderWidth="1px"
-            borderColor="line"
-          >
-            <MapIcon size={12} color="var(--chakra-colors-text-faint)" />
-            <chakra.input
-              aria-label="当前地图"
-              value={map}
-              placeholder="★元素王座★"
-              onChange={(event) => setMap(event.currentTarget.value)}
-              flex="1"
-              minW="0"
-              bg="transparent"
-              border="none"
-              p="0"
-              fontSize="11.5px"
-              color="textMain"
-              _focusVisible={{ outline: 'none' }}
-            />
-            <TemplateMenu
-              templates={templates ?? []}
-              value={templateId}
-              onChange={setTemplateId}
-            />
-          </Flex>
-        </Box>
-        <Flex direction="column" gap="6px">
-          <Flex align="center" gap="8px">
-            <Text fontSize="10.5px" color="textFaint">
-              步骤
-            </Text>
-            <Text fontSize="8.5px" color="textFaint">
-              {steps.length} 步 · 坐标{' '}
-              {steps.filter((step) => step.coordinate).length} · 键鼠{' '}
-              {
-                steps.filter((step) => step.input && step.input.length > 0)
-                  .length
-              }
-            </Text>
-            <Box flex="1" />
-            <Text fontSize="8.5px" color="goldDim">
-              拖动排序
-            </Text>
-            <Text fontSize="8.5px" color="textFaint">
-              双击重录可移除
-            </Text>
-            <KButton
-              size="xs"
-              variant="goldGhost"
-              bg="goldWash"
-              disabled={Boolean(inputRecording)}
-              onClick={() => void requestCoordinate()}
-            >
-              <Crosshair size={9} />
-              录制坐标
-            </KButton>
-            <KButton
-              size="xs"
-              variant="goldGhost"
-              bg="goldWash"
-              disabled={Boolean(inputRecording)}
-              onClick={() => startInputRecording()}
-            >
-              <Keyboard size={9} />
-              录制键鼠
-            </KButton>
-          </Flex>
-          {inputRecording ? (
-            <Flex
-              data-testid="input-recorder"
-              data-recording-control
-              align="center"
-              gap="9px"
-              minH="34px"
-              px="12px"
-              bg="redWash"
-              borderWidth="1px"
-              borderColor="red"
-              flexShrink={0}
-            >
-              <Box boxSize="5px" borderRadius="full" bg="red" />
-              <Text fontSize="10.5px" color="textMain" whiteSpace="nowrap">
-                正在录制键鼠
+            <Flex align="center" gap="6px">
+              {allStepsReady ? (
+                <Check size={11} color="var(--chakra-colors-jade)" />
+              ) : (
+                <CircleAlert size={11} color="var(--chakra-colors-amber)" />
+              )}
+              <Text fontSize="9.5px" color="textFaint" whiteSpace="nowrap">
+                {allStepsReady
+                  ? `每条至少含坐标 / 键鼠 / 延迟之一 · 已满足（${readyStepCount}）`
+                  : steps.length === 0
+                    ? '每条至少含坐标 / 键鼠 / 延迟之一 · 未添加步骤'
+                    : `每条至少含坐标 / 键鼠 / 延迟之一 · 还有 ${steps.length - readyStepCount} 条未满足`}
               </Text>
-              <Text fontSize="9px" color="textFaint" whiteSpace="nowrap">
-                {
-                  recordedInput.filter((item) => item.event.kind !== 'delay')
-                    .length
-                }{' '}
-                个操作 · 延迟{' '}
-                {formatDelay(totalDelay(withDelays(recordedInput)))}
-                {heldKeys.length > 0 ? ` · 按住 ${heldKeys.join(' + ')}` : ''}
+            </Flex>
+            <KButton size="md" onClick={onClose}>
+              取消
+            </KButton>
+            <KButton
+              size="md"
+              variant="primary"
+              disabled={!allStepsReady}
+              onClick={() => {
+                onConfirm({
+                  name,
+                  kind,
+                  map,
+                  templateId: templateId || null,
+                  steps,
+                });
+                onClose();
+              }}
+            >
+              {mode === 'new' ? '创建环节' : '保存'}
+            </KButton>
+          </>
+        }
+        showClose={false}
+        bodyPadding="14px 20px"
+      >
+        <Flex direction="column" gap="10px">
+          <Box>
+            <Text fontSize="10.5px" color="textFaint" mb="6px">
+              环节名称
+            </Text>
+            <Flex
+              height="36px"
+              align="center"
+              gap="8px"
+              px="12px"
+              bg="ink"
+              borderWidth="1px"
+              borderColor="line"
+            >
+              <chakra.input
+                aria-label="环节名称"
+                value={name}
+                placeholder="环节 02 · 传送 · 2 个坐标"
+                onChange={(event) => setName(event.currentTarget.value)}
+                flex="1"
+                minW="0"
+                bg="transparent"
+                border="none"
+                p="0"
+                fontSize="11.5px"
+                color="textMain"
+                _focusVisible={{ outline: 'none' }}
+              />
+              <Text fontSize="8.5px" color="textFaint" whiteSpace="nowrap">
+                自动生成 · 可改
+              </Text>
+            </Flex>
+          </Box>
+          <Box>
+            <Text fontSize="10.5px" color="textFaint" mb="6px">
+              环节类型
+            </Text>
+            <Flex gap="8px">
+              {stageKinds.map((option) => (
+                <Flex
+                  key={option.value}
+                  align="center"
+                  justify="center"
+                  height="29px"
+                  px="11px"
+                  bg={kind === option.value ? 'goldWash' : 'ink'}
+                  borderWidth="1px"
+                  borderColor={kind === option.value ? 'goldDim' : 'line'}
+                  borderRadius="2px"
+                  cursor="pointer"
+                  onClick={() => setKind(option.value)}
+                >
+                  <Text
+                    fontSize="11px"
+                    color={kind === option.value ? 'gold' : 'textSub'}
+                  >
+                    {option.label}
+                  </Text>
+                </Flex>
+              ))}
+            </Flex>
+          </Box>
+          <Box>
+            <Flex align="center" gap="10px" mb="6px">
+              <Text fontSize="10.5px" color="textFaint">
+                当前地图
               </Text>
               <Box flex="1" />
-              <Text fontSize="9px" color="textFaint" whiteSpace="nowrap">
-                ESC / 鼠标右键取消
+              <Text fontSize="8.5px" color="textFaint" whiteSpace="nowrap">
+                {templateHint}
+              </Text>
+              <chakra.button
+                type="button"
+                aria-label="读取当前"
+                bg="transparent"
+                border="none"
+                p="0"
+                fontSize="10px"
+                color={templateId ? 'gold' : 'textFaint'}
+                whiteSpace="nowrap"
+                cursor="pointer"
+                onClick={() => void readCurrentMap()}
+              >
+                读取当前
+              </chakra.button>
+            </Flex>
+            <Flex
+              height="38px"
+              align="center"
+              gap="8px"
+              px="12px"
+              bg="ink"
+              borderWidth="1px"
+              borderColor="line"
+            >
+              <MapIcon size={12} color="var(--chakra-colors-text-faint)" />
+              <chakra.input
+                aria-label="当前地图"
+                value={map}
+                placeholder="★元素王座★"
+                onChange={(event) => setMap(event.currentTarget.value)}
+                flex="1"
+                minW="0"
+                bg="transparent"
+                border="none"
+                p="0"
+                fontSize="11.5px"
+                color="textMain"
+                _focusVisible={{ outline: 'none' }}
+              />
+              <TemplateMenu
+                templates={templates ?? []}
+                value={templateId}
+                onChange={setTemplateId}
+              />
+            </Flex>
+          </Box>
+          <Flex direction="column" gap="6px">
+            <Flex align="center" gap="8px">
+              <Text fontSize="10.5px" color="textFaint">
+                步骤
+              </Text>
+              <Text
+                data-testid="stage-step-summary"
+                fontSize="8.5px"
+                color="textFaint"
+              >
+                {steps.length} 步 · 坐标 {coordinateCount} · 键鼠 {inputCount} ·
+                延迟 {delayCount}
+              </Text>
+              <Box flex="1" />
+              <Text fontSize="8.5px" color="goldDim">
+                拖动排序
+              </Text>
+              <Text fontSize="8.5px" color="textFaint">
+                双击重录可移除
               </Text>
               <KButton
                 size="xs"
-                variant="danger"
-                onClick={finishInputRecording}
+                variant="goldGhost"
+                bg="blueWash"
+                borderColor="blue"
+                color="blue"
+                _hover={{ bg: 'blueWash' }}
+                disabled={Boolean(inputRecording)}
+                onClick={() => openDelayEditor()}
               >
-                结束录制
+                <Clock3 size={9} />
+                设置延迟
+              </KButton>
+              <KButton
+                size="xs"
+                variant="goldGhost"
+                bg="goldWash"
+                disabled={Boolean(inputRecording)}
+                onClick={() => void requestCoordinate()}
+              >
+                <Crosshair size={9} />
+                录制坐标
+              </KButton>
+              <KButton
+                size="xs"
+                variant="goldGhost"
+                bg="jadeWash"
+                borderColor="jade"
+                color="jade"
+                _hover={{ bg: 'jadeWash' }}
+                disabled={Boolean(inputRecording)}
+                onClick={() => startInputRecording()}
+              >
+                <Keyboard size={9} />
+                录制键鼠
               </KButton>
             </Flex>
-          ) : null}
-          <Flex direction="column" gap="6px">
-            {steps.map((step, index) => {
-              const key = firstStepKey(step);
-              const hasCoordinate = Boolean(step.coordinate);
-              const hasInput = Boolean(step.input && step.input.length > 0);
-              const delay = totalDelay(step.input);
-              const mouse = firstMouseButton(step.input);
-              const selected = selectedStepId === step.id;
-              return (
-                <Flex
-                  key={step.id}
-                  position="relative"
-                  align="center"
-                  gap="8px"
-                  height="38px"
-                  px="12px"
-                  bg="ink"
-                  borderWidth="1px"
-                  borderColor={selected ? 'gold' : 'line'}
-                  cursor="pointer"
-                  onClick={() => setSelectedStepId(step.id)}
+            {inputRecording ? (
+              <Flex
+                data-testid="input-recorder"
+                data-recording-control
+                align="center"
+                gap="9px"
+                minH="34px"
+                px="12px"
+                bg="redWash"
+                borderWidth="1px"
+                borderColor="red"
+                flexShrink={0}
+              >
+                <Box boxSize="5px" borderRadius="full" bg="red" />
+                <Text fontSize="10.5px" color="textMain" whiteSpace="nowrap">
+                  正在录制键鼠
+                </Text>
+                <Text fontSize="9px" color="textFaint" whiteSpace="nowrap">
+                  {
+                    recordedInput.filter((item) => item.event.kind !== 'delay')
+                      .length
+                  }{' '}
+                  个操作 · 延迟{' '}
+                  {formatDelay(totalDelay(withDelays(recordedInput)))}
+                  {heldKeys.length > 0 ? ` · 按住 ${heldKeys.join(' + ')}` : ''}
+                </Text>
+                <Box flex="1" />
+                <Text fontSize="9px" color="textFaint" whiteSpace="nowrap">
+                  ESC / 鼠标右键取消
+                </Text>
+                <KButton
+                  size="xs"
+                  variant="danger"
+                  onClick={finishInputRecording}
                 >
-                  {selected ? (
-                    <Box
-                      position="absolute"
-                      left="0"
-                      top="1px"
-                      width="2px"
-                      height="31px"
-                      bg="gold"
-                    />
-                  ) : null}
-                  <MonoText
-                    width="20px"
-                    fontSize="9px"
-                    color={selected ? 'gold' : 'goldDim'}
-                  >
-                    {String(index + 1).padStart(2, '0')}
-                  </MonoText>
-                  {selected ? (
-                    <chakra.input
-                      aria-label={`步骤 ${index + 1} 动作`}
-                      value={step.name}
-                      onChange={(event) =>
-                        updateStepName(step.id, event.currentTarget.value)
-                      }
-                      onClick={(event) => event.stopPropagation()}
-                      flex="1"
-                      minW="0"
-                      height="22px"
-                      px="6px"
-                      bg="panelHi"
-                      borderWidth="1px"
-                      borderColor="lineSoft"
-                      borderRadius="2px"
-                      fontSize="10.5px"
-                      color="textMain"
-                      _focusVisible={{
-                        outline: '1px solid',
-                        outlineColor: 'goldDim',
-                      }}
-                    />
-                  ) : (
-                    <Text
-                      flex="1"
-                      minW="0"
-                      fontSize="10.5px"
-                      color="textSub"
-                      truncate
-                    >
-                      {step.name}
-                    </Text>
-                  )}
-                  {step.coordinate ? (
-                    <Flex gap="6px" flexShrink={0}>
-                      <StepStatPill
-                        axis="X"
-                        value={String(step.coordinate.x)}
-                      />
-                      <StepStatPill
-                        axis="Y"
-                        value={String(step.coordinate.y)}
-                      />
-                    </Flex>
-                  ) : null}
-                  {key ? <StepKeyPill value={key} /> : null}
-                  {delay > 0 ? (
-                    <StepMetaPill label="延迟" value={formatDelay(delay)} />
-                  ) : null}
-                  {mouse ? (
-                    <StepMetaPill
-                      label="鼠标"
-                      value={mouseButtonLabel(mouse)}
-                    />
-                  ) : null}
-                  <StepActionChip
-                    active={hasCoordinate}
-                    kind="coordinate"
-                    disabled={Boolean(inputRecording)}
-                    onClick={() => void requestCoordinate(step.id)}
-                    onRemove={
-                      hasCoordinate
-                        ? () => removeStepItem(step.id, 'coordinate')
-                        : undefined
-                    }
-                  />
-                  <StepActionChip
-                    active={hasInput}
-                    kind="input"
-                    disabled={Boolean(inputRecording)}
-                    onClick={() => startInputRecording(step.id)}
-                    onRemove={
-                      hasInput
-                        ? () => removeStepItem(step.id, 'input')
-                        : undefined
-                    }
-                  />
-                  <chakra.button
-                    type="button"
-                    aria-label={`删除步骤 ${index + 1}`}
-                    display="flex"
-                    alignItems="center"
-                    justifyContent="center"
-                    boxSize="18px"
-                    bg="transparent"
-                    border="none"
-                    p="0"
+                  结束录制
+                </KButton>
+              </Flex>
+            ) : null}
+            <Flex direction="column" gap="6px">
+              {steps.map((step, index) => {
+                const actions = summarizeInputActions(step.input);
+                const hasCoordinate = Boolean(step.coordinate);
+                const hasInput = hasKeyMouseInput(step.input);
+                const delay = totalDelay(step.input);
+                const selected = selectedStepId === step.id;
+                return (
+                  <Flex
+                    key={step.id}
+                    data-testid={`stage-step-${index + 1}`}
+                    position="relative"
+                    align="center"
+                    gap="8px"
+                    height="38px"
+                    px="12px"
+                    bg="ink"
+                    borderWidth="1px"
+                    borderColor={selected ? 'gold' : 'line'}
                     cursor="pointer"
-                    onClick={() =>
-                      setSteps((current) =>
-                        current.filter((item) => item.id !== step.id),
-                      )
-                    }
+                    onClick={() => setSelectedStepId(step.id)}
                   >
-                    <X size={10} color="var(--chakra-colors-text-faint)" />
-                  </chakra.button>
-                </Flex>
-              );
-            })}
+                    {selected ? (
+                      <Box
+                        position="absolute"
+                        left="0"
+                        top="1px"
+                        width="2px"
+                        height="36px"
+                        bg="gold"
+                      />
+                    ) : null}
+                    <MonoText
+                      width="20px"
+                      fontSize="9px"
+                      color={selected ? 'gold' : 'goldDim'}
+                    >
+                      {String(index + 1).padStart(2, '0')}
+                    </MonoText>
+                    {selected ? (
+                      <chakra.input
+                        aria-label={`步骤 ${index + 1} 动作`}
+                        value={step.name}
+                        onChange={(event) =>
+                          updateStepName(step.id, event.currentTarget.value)
+                        }
+                        onClick={(event) => event.stopPropagation()}
+                        flex="1"
+                        minW="0"
+                        height="22px"
+                        px="6px"
+                        bg="panelHi"
+                        borderWidth="1px"
+                        borderColor="lineSoft"
+                        borderRadius="2px"
+                        fontSize="10.5px"
+                        color="textMain"
+                        _focusVisible={{
+                          outline: '1px solid',
+                          outlineColor: 'goldDim',
+                        }}
+                      />
+                    ) : (
+                      <Text
+                        flex="1"
+                        minW="0"
+                        fontSize="10.5px"
+                        color="textSub"
+                        truncate
+                      >
+                        {step.name}
+                      </Text>
+                    )}
+                    {step.coordinate ? (
+                      <Flex gap="6px" flexShrink={0}>
+                        <StepStatPill
+                          axis="X"
+                          value={String(step.coordinate.x)}
+                          onRemove={() => removeStepPart(step.id, 'coordinate')}
+                        />
+                        <StepStatPill
+                          axis="Y"
+                          value={String(step.coordinate.y)}
+                          onRemove={() => removeStepPart(step.id, 'coordinate')}
+                        />
+                      </Flex>
+                    ) : null}
+                    {actions ? (
+                      <StepMetaPill
+                        label={actions.label}
+                        value={actions.value}
+                        onRemove={() => removeStepPart(step.id, 'input')}
+                      />
+                    ) : null}
+                    {delay > 0 ? (
+                      <StepDelayPill
+                        milliseconds={delay}
+                        onRemove={() => removeStepPart(step.id, 'delay')}
+                      />
+                    ) : null}
+                    <StepActionChip
+                      active={delay > 0}
+                      label={delay > 0 ? '改延迟' : '设置延迟'}
+                      tone="blue"
+                      icon={<Clock3 size={8} />}
+                      disabled={Boolean(inputRecording)}
+                      onClick={() => openDelayEditor(step.id)}
+                    />
+                    <StepActionChip
+                      active={hasCoordinate}
+                      label={hasCoordinate ? '重录坐标' : '录制坐标'}
+                      tone="gold"
+                      icon={
+                        hasCoordinate ? (
+                          <RotateCcw size={8} />
+                        ) : (
+                          <CircleDot size={8} />
+                        )
+                      }
+                      disabled={Boolean(inputRecording)}
+                      onClick={() => void requestCoordinate(step.id)}
+                    />
+                    <StepActionChip
+                      active={hasInput}
+                      label={hasInput ? '重录键鼠' : '录制键鼠'}
+                      tone="jade"
+                      icon={
+                        hasInput ? (
+                          <RotateCcw size={8} />
+                        ) : (
+                          <Keyboard size={8} />
+                        )
+                      }
+                      disabled={Boolean(inputRecording)}
+                      onClick={() => startInputRecording(step.id)}
+                    />
+                    <chakra.button
+                      type="button"
+                      aria-label={`删除步骤 ${index + 1}`}
+                      display="flex"
+                      alignItems="center"
+                      justifyContent="center"
+                      boxSize="18px"
+                      bg="transparent"
+                      border="none"
+                      p="0"
+                      cursor="pointer"
+                      onClick={() =>
+                        setSteps((current) =>
+                          current.filter((item) => item.id !== step.id),
+                        )
+                      }
+                    >
+                      <X size={10} color="var(--chakra-colors-text-faint)" />
+                    </chakra.button>
+                  </Flex>
+                );
+              })}
+            </Flex>
+            <chakra.button
+              type="button"
+              aria-label="添加步骤"
+              display="flex"
+              alignItems="center"
+              justifyContent="center"
+              gap="6px"
+              width="full"
+              height="28px"
+              borderWidth="1px"
+              borderStyle="dashed"
+              borderColor="line"
+              bg="transparent"
+              cursor="pointer"
+              onClick={() => void requestCoordinate()}
+            >
+              <Plus size={10} color="var(--chakra-colors-text-faint)" />
+              <Text fontSize="10px" color="textSub">
+                添加步骤
+              </Text>
+            </chakra.button>
           </Flex>
-          <chakra.button
-            type="button"
-            aria-label="添加步骤"
-            display="flex"
-            alignItems="center"
-            justifyContent="center"
-            gap="6px"
-            width="full"
-            height="28px"
-            borderWidth="1px"
-            borderStyle="dashed"
-            borderColor="line"
-            bg="transparent"
-            cursor="pointer"
-            onClick={() => void requestCoordinate()}
-          >
-            <Plus size={10} color="var(--chakra-colors-text-faint)" />
-            <Text fontSize="10px" color="textSub">
-              添加步骤
-            </Text>
-          </chakra.button>
+          <Text fontSize="10px" color="textFaint" lineHeight="1.7">
+            点「录制坐标」「录制键鼠」开始录制，结束后自动新增一条步骤并填入数据；录制中按
+            ESC
+            或鼠标右键取消，二者为保留键、不能录制进步骤。一个步骤可同时有坐标、键鼠与
+            延迟，三者至少留一项；「设置延迟」给当前步骤加时间，「重录…」「改延迟」覆盖已有值，在标签上双击即移除该项。
+          </Text>
         </Flex>
-        <Text fontSize="10px" color="textFaint" lineHeight="1.7">
-          点「录制坐标」「录制键鼠」开始录制，结束后自动新增一条步骤并填入数据；键鼠录制会同时记录按键、鼠标与操作间隔延迟。录制中按
-          ESC 或鼠标右键取消，点「结束录制」提交；ESC
-          与鼠标右键为保留键，不能录制进步骤；已录制的行可点「重录…」覆盖，在标签上双击即移除该项，至少保留
-          1 条。
-        </Text>
-      </Flex>
-    </Modal>
+      </Modal>
+      {delayEditor ? (
+        <Modal
+          title="设置延迟"
+          eyebrow="STEP DELAY"
+          width="440px"
+          onClose={() => setDelayEditor(null)}
+          footer={
+            <>
+              {delayEditorHasDelay ? (
+                <KButton
+                  size="md"
+                  variant="ghost"
+                  mr="auto"
+                  onClick={clearDelay}
+                >
+                  清除延迟
+                </KButton>
+              ) : null}
+              <KButton size="md" onClick={() => setDelayEditor(null)}>
+                取消
+              </KButton>
+              <KButton size="md" variant="primary" onClick={saveDelay}>
+                保存延迟
+              </KButton>
+            </>
+          }
+        >
+          <TextField
+            label="延迟时间（毫秒）"
+            value={delayDraft}
+            inputMode="numeric"
+            hint="步骤执行后等待"
+            onChange={(event) => {
+              setDelayDraft(event.currentTarget.value);
+              setDelayError(null);
+            }}
+          />
+          <Flex gap="6px" mt="10px" wrap="wrap">
+            {[100, 300, 500, 1000, 2000].map((ms) => (
+              <KButton
+                key={ms}
+                size="xs"
+                onClick={() => setDelayDraft(String(ms))}
+              >
+                {ms} ms
+              </KButton>
+            ))}
+          </Flex>
+          {delayError ? (
+            <Text mt="8px" fontSize="9.5px" color="red">
+              {delayError}
+            </Text>
+          ) : null}
+          <Text mt="10px" fontSize="9.5px" color="textFaint" lineHeight="1.7">
+            延迟与坐标、键鼠可同时存在；「重录…」「改延迟」会覆盖已有值，三者至少保留一项。
+          </Text>
+        </Modal>
+      ) : null}
+    </>
   );
 }
