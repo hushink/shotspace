@@ -53,7 +53,7 @@
 | shotspace host  | ✅ `plan/` 域模型、`runtime/` 运行态、`db.rs` 方案持久化、`tray.rs` 托盘；命令层含方案 CRUD；未依赖 `license-core`                                                                                                                |
 | keygen host     | ✅ SeaORM 2 + sqlx-sqlite + 8 个业务命令 + 签发/导入导出/验签                                                                                                                                                                     |
 | license-core    | ✅ HMAC-SHA256 + 机器码 + 套餐（待换 Ed25519）                                                                                                                                                                                    |
-| 测试            | 205 个默认运行的 Rust（shotspace 152：plan 54 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 4 / recognition 7 / commands 7 / roi_pipeline 14；legend-coords 33；license-core 10；keygen 10）；前端 21 keygen + 98 shotspace |
+| 测试            | 209 个默认运行的 Rust（shotspace 156：plan 54 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 4 / recognition 7 / commands 8 / roi_pipeline 14 / template_store 3；legend-coords 33；license-core 10；keygen 10）；前端 21 keygen + 101 shotspace |
 
 ### 3.2 已声明但未落地
 
@@ -61,7 +61,9 @@
 
 OCR 模型资源已就位并已接入配置期识别：`apps/shotspace/host/resources/ocr/ppocrv6_*.rten`。
 
-识别管线 `roi_pipeline` 固定为：一次整窗截图 → 按 ROI 基准矩形切分 → 每个 ROI 交给各自的 `RoiRecognizer` 并行识别 → 等全部完成后返回 `Map<ROI 标识, RawRecognition>`。OCR 实现 `OcrRecognizer` 使用共享 `OcrPool`，逐 ROI 灰度化、放大编码后识别；模板匹配实现 `TemplateMatchRecognizer` 各自持有模板图、相似度阈值与颜色兜底，不占用 OCR 池。`RoiTask` 把矩形与识别实现绑定，因此同一批次可以混用不同实现。`recognize_template_rois` 目前只调度 OCR 项，模板匹配项在模板图上传/存储接入前跳过；任一 ROI 失败时整批返回带标识的错误。管线只产出原始识别结果，解析与类型转换仍由 `recognition` / `plan` 完成。
+识别管线 `roi_pipeline` 固定为：一次整窗截图 → 按 ROI 基准矩形切分 → 每个 ROI 交给各自的 `RoiRecognizer` 并行识别 → 等全部完成后返回 `Map<ROI 标识, RawRecognition>`。OCR 实现 `OcrRecognizer` 使用共享 `OcrPool`，逐 ROI 灰度化、放大编码后识别；模板匹配实现 `TemplateMatchRecognizer` 各自持有模板图、相似度阈值与颜色兜底，不占用 OCR 池。`RoiTask` 把矩形与识别实现绑定，因此同一批次可以混用不同实现。`recognize_template_rois` 会加载模板图并为模板匹配项构造独立实现；任一 ROI 失败时整批返回带标识的错误。管线只产出原始识别结果，解析与类型转换仍由 `recognition` / `plan` 完成。
+
+模板图通过 `choose_template_image` 选择并复制到应用数据目录 `template-images/`，配置只保存文件名；`read_template_image` 供前端预览，`test_template_match` 在游戏窗口 ROI 上返回命中与相似度。颜色取值通过 `pick_color` 调起 Windows 系统颜色选择器（`ChooseColorW`），返回 `#RRGGBB` 并随模板配置一起保存。
 
 PP-OCRv6 检测配置固定为 `limit_type = "max"`、`limit_side_len = 960`：小 ROI 不再被放大到短边 960 再检测（默认 `min` 会把 236×46 的小图放大到约 4930×960）。本机 debug 构建同帧对比（不含截图）：单 ROI 生产管线约 34.5 ms（旧整图灰度方案约 64.9 ms），14 个 ROI 约 433 ms（旧方案约 460 ms）；截图单次约 60 ms，单 ROI 端到端约 100–120 ms。批量时编码与 OCR 是主要耗时，逐 ROI 灰度只省掉整图灰度这一步。逐 ROI 灰度与旧方案 14 项文本完全一致；逐 ROI Otsu 会把坐标 `138` 误读为 `133` 并影响另外 9 项。
 
@@ -180,7 +182,7 @@ PP-OCRv6 检测配置固定为 `limit_type = "max"`、`limit_side_len = 960`：�
 - **模板继承** 🧭：默认模板作基准；其余模板每项可为 继承 / 覆盖 / 显式禁用；必录项未就绪不可启动。
 - **识别方式与解析层级** 🧭：数据类型固定于识别项；数值 / 文本仅 OCR，布尔可选 OCR 或模板匹配；解析方式随「数据类型 + 识别方式」变化（数值 / 文本用各自 OCR 解析，布尔 OCR 用判为真条件，模板匹配用模板卡）。
 - **ROI 录制与保存** 🧭：圈选只把 ROI 写入当前表单草稿，不自动落库；识别方式、解析方式与参数均以表单当前值为准，用户确认后点「保存规则」才写入方案。未选择识别方式 / 解析方式或未圈选 ROI 时不允许保存。
-- **测试识别** 🧭：圈选完成后自动 OCR 当前 ROI，把原始文本填入「测试值」，再用当前解析规则解析；修改解析方式、参数或测试值都会重新解析。解析出有效值才算成功；模板匹配测试尚未接入。
+- **测试识别** 🧭：圈选完成后自动 OCR 当前 ROI，把原始文本填入「测试值」，再用当前解析规则解析；修改解析方式、参数或测试值都会重新解析。模板匹配项先上传模板图，测试时在 ROI 上计算相似度并结合颜色兜底判定，面板显示命中结果与相似度。
 - **模板绑定** 🧭：环节显式绑定模板 ID，运行期不自动切换；编辑器在读取到地图名时给建议。
 - **默认模板** 🧭：一项一块 1024×768 基准 ROI；内置默认模板可用 `UiRoi` 预填必录 4 项（MapName / Coordinate / AutoFarm / AutoPick）与 Revive / HpMp / AttributeText / Panel，其余由用户圈选。
 
@@ -271,7 +273,7 @@ PP-OCRv6 检测配置固定为 `limit_type = "max"`、`limit_side_len = 960`：�
 | 识别配置      | `RecognitionConfig`：Number / Text / Boolean；`RecognitionItemConfig.fallback: FailureFallback`（2 次重试 + 耗尽策略）                                                                                                                                                                                   | ✅ 默认 `Unknown`，沿用上次需显式勾选                                                              |
 | ROI           | `Rect` 204：窗口像素 x / y / w / h                                                                                                                                                                                                                                                                       | 🚧 改为 1024×768 基准矩形（`BaseRect`，f32），运行时用 `CaptureGeometry::roi_to_region` 转截图像素 |
 | 解析规则      | `NumberParseRule` 458、`TextParseRule` 500、`BooleanParseRule` 542；JSON 用 camelCase，兼容旧 snake_case                                                                                                                                                                                                 | ✅；识别失败兜底见 `FailureFallback`（Q24 / Q39）                                                  |
-| 模板匹配      | `TemplateMatch` 565 + `ColorFallback` 576                                                                                                                                                                                                                                                                | ✅；布尔三态结果 🚧                                                                                |
+| 模板匹配      | `TemplateMatch` 565 + `ColorFallback` 576                                                                                                                                                                                                                                                                | ✅ 模板上传 / 匹配 / 颜色兜底；运行时布尔三态 🚧                                                   |
 | 路线          | `Route` 842：id / name / enabled / time_window / stages                                                                                                                                                                                                                                                  | ✅                                                                                                 |
 | 轮转          | `RoutePlan` 858 + `RotationStrategy` 817：mode / loop_forever / retries / allow_slot_override                                                                                                                                                                                                            | ✅；AI 枚举保留占位，顺序 / 随机 🧭                                                                |
 | 环节          | `Stage` 886：id / name / kind / map_name / template_id / steps                                                                                                                                                                                                                                           | ✅；环节按地图划分 🧭                                                                              |

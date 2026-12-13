@@ -191,6 +191,16 @@ export interface TemplateMatch {
   } | null;
 }
 
+export interface TemplateImageInfo {
+  name: string;
+  bytes: number[];
+}
+
+export interface TemplateMatchTestResult {
+  matched: boolean;
+  similarity: number;
+}
+
 export type BooleanRecognitionMethod =
   | { kind: 'ocr'; parse: BooleanParseRule }
   | ({ kind: 'templateMatch' } & TemplateMatch);

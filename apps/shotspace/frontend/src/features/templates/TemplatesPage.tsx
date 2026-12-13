@@ -868,23 +868,102 @@ function ParseResultRow({ result }: { result: ParseSpec['result'] }) {
 
 type BooleanDraft = Extract<RecognitionDraft, { dataType: 'boolean' }>;
 
+function templatePreviewUrl(bytes: number[]): string | undefined {
+  if (bytes.length === 0 || typeof URL.createObjectURL !== 'function') {
+    return undefined;
+  }
+  return URL.createObjectURL(
+    new Blob([new Uint8Array(bytes)], { type: 'image/png' }),
+  );
+}
+
 function TemplateMatchCard({
   draft,
+  testResult,
   testError,
   onChange,
   onToast,
 }: {
   draft: BooleanDraft;
+  testResult?: RecognitionTestResult;
   testError?: string;
   onChange: (draft: RecognitionDraft) => void;
   onToast: (message: string) => void;
 }) {
   const method = draft.method;
+  const [preview, setPreview] = useState<string | undefined>(undefined);
+  const [uploading, setUploading] = useState(false);
+  const [picking, setPicking] = useState(false);
+  useEffect(() => {
+    const name = method?.kind === 'templateMatch' ? method.templateImage : '';
+    if (!name || !isTauriWindow()) {
+      setPreview(undefined);
+      return;
+    }
+    let cancelled = false;
+    let url: string | undefined;
+    void (async () => {
+      try {
+        const bytes = await planApi.readTemplateImage(name);
+        if (cancelled) return;
+        url = templatePreviewUrl(bytes);
+        setPreview(url);
+      } catch {
+        if (!cancelled) setPreview(undefined);
+      }
+    })();
+    return () => {
+      cancelled = true;
+      if (url && typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(url);
+      }
+    };
+  }, [method?.kind === 'templateMatch' ? method.templateImage : '']);
   if (method?.kind !== 'templateMatch') return null;
   const threshold = method.similarityThreshold;
   const colorFallback = method.colorFallback;
   const update = (next: BooleanRecognitionMethod) =>
     onChange({ ...draft, method: next });
+
+  const uploadTemplate = async () => {
+    if (!isTauriWindow()) {
+      onToast('预览环境无法选择模板图');
+      return;
+    }
+    setUploading(true);
+    try {
+      const info = await planApi.chooseTemplateImage();
+      if (!info) return;
+      update({ ...method, templateImage: info.name });
+      onToast(`已上传模板图：${info.name}`);
+    } catch (cause) {
+      onToast(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const pickColor = async () => {
+    if (!colorFallback) return;
+    if (!isTauriWindow()) {
+      onToast('预览环境无法调用系统颜色选择器');
+      return;
+    }
+    setPicking(true);
+    try {
+      const color = await planApi.pickColor(colorFallback.targetColor);
+      if (!color) return;
+      update({
+        ...method,
+        colorFallback: { ...colorFallback, targetColor: color },
+      });
+      onToast(`已选择颜色 ${color}，保存规则后生效`);
+    } catch (cause) {
+      onToast(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setPicking(false);
+    }
+  };
   return (
     <Box bg="ink" borderWidth="1px" borderColor="line" flexShrink={0}>
       <Flex
@@ -921,8 +1000,19 @@ function TemplateMatchCard({
             borderColor="line"
             align="center"
             justify="center"
+            overflow="hidden"
           >
-            <Scan size={20} color="var(--chakra-colors-gold)" />
+            {preview ? (
+              <chakra.img
+                src={preview}
+                alt="模板图预览"
+                width="100%"
+                height="100%"
+                objectFit="cover"
+              />
+            ) : (
+              <Scan size={20} color="var(--chakra-colors-gold)" />
+            )}
           </Flex>
           <Box
             flex="1"
@@ -941,8 +1031,12 @@ function TemplateMatchCard({
               · {method.templateImage ? '已上传' : '待上传'} · 拖入可替换
             </Text>
           </Box>
-          <KButton size="xs" onClick={() => onToast('模板图上传尚未接入')}>
-            替换模板
+          <KButton
+            size="xs"
+            disabled={uploading}
+            onClick={() => void uploadTemplate()}
+          >
+            {uploading ? '导入中…' : '替换模板'}
           </KButton>
         </Flex>
         <Flex align="center" gap="10px" height="23px">
@@ -1015,13 +1109,19 @@ function TemplateMatchCard({
             borderColor="line"
             p="6px 9px"
           >
-            <Box
+            <chakra.button
+              type="button"
+              aria-label="选择颜色"
               boxSize="16px"
-              bg="jade"
+              bg={colorFallback?.targetColor ?? 'jade'}
               borderWidth="1px"
               borderColor="lineSoft"
               flexShrink={0}
               mt="6px"
+              cursor={colorFallback ? 'pointer' : 'not-allowed'}
+              opacity={colorFallback ? 1 : 0.5}
+              disabled={!colorFallback || picking}
+              onClick={() => void pickColor()}
             />
             <Box minW="0" display="flex" flexDirection="column" gap="3px">
               <Text fontSize="8.5px" lineHeight="12px" color="textFaint">
@@ -1037,17 +1137,23 @@ function TemplateMatchCard({
           result={
             testError
               ? { value: '识别失败', note: testError, tone: 'red' }
-              : method.templateImage
+              : testResult
                 ? {
-                    value: '未测试',
-                    note: '模板匹配测试尚未接入',
-                    tone: 'amber',
+                    value: testResult.value || '未命中',
+                    note: `相似度 ${testResult.parsedText || '—'} · 阈值 ${threshold}`,
+                    tone: testResult.matched ? 'jade' : 'amber',
                   }
-                : {
-                    value: '待上传',
-                    note: '请先上传模板图',
-                    tone: 'amber',
-                  }
+                : method.templateImage
+                  ? {
+                      value: '未测试',
+                      note: '点击「测试识别」运行模板匹配',
+                      tone: 'amber',
+                    }
+                  : {
+                      value: '待上传',
+                      note: '请先上传模板图',
+                      tone: 'amber',
+                    }
           }
         />
       </Flex>
@@ -1517,6 +1623,7 @@ function ParseCard({
       return (
         <TemplateMatchCard
           draft={draft}
+          testResult={result}
           testError={testError}
           onChange={onChange}
           onToast={onToast}
@@ -2013,14 +2120,55 @@ export function TemplatesSection() {
       draft.dataType === 'boolean' &&
       draft.method?.kind === 'templateMatch'
     ) {
-      const message = '模板匹配测试尚未接入';
-      setTestErrors((previous) => ({ ...previous, [id]: message }));
-      setTestResults((previous) => {
-        const updated = { ...previous };
-        delete updated[id];
-        return updated;
-      });
-      pushToast(message, { tone: 'red' });
+      if (!draft.method.templateImage) {
+        const message = '请先上传模板图';
+        setTestErrors((previous) => ({ ...previous, [id]: message }));
+        setTestResults((previous) => {
+          const updated = { ...previous };
+          delete updated[id];
+          return updated;
+        });
+        pushToast(message, { tone: 'red' });
+        return;
+      }
+      setOcrBusy((previous) => ({ ...previous, [id]: true }));
+      pushToast('正在匹配模板…');
+      try {
+        const result = await planApi.testTemplateMatch(
+          plan.id,
+          draft.roi,
+          draft.method,
+        );
+        setTestResults((previous) => ({
+          ...previous,
+          [id]: {
+            rawText: '',
+            parsedText: result.similarity.toFixed(3),
+            value: result.matched ? '命中' : '未命中',
+            matched: result.matched,
+          },
+        }));
+        setTestErrors((previous) => {
+          const updated = { ...previous };
+          delete updated[id];
+          return updated;
+        });
+        pushToast(
+          `模板匹配${result.matched ? '命中' : '未命中'} · 相似度 ${result.similarity.toFixed(3)}`,
+          result.matched ? undefined : { tone: 'red' },
+        );
+      } catch (cause) {
+        const message = cause instanceof Error ? cause.message : String(cause);
+        setTestErrors((previous) => ({ ...previous, [id]: message }));
+        setTestResults((previous) => {
+          const updated = { ...previous };
+          delete updated[id];
+          return updated;
+        });
+        pushToast(message, { tone: 'red' });
+      } finally {
+        setOcrBusy((previous) => ({ ...previous, [id]: false }));
+      }
       return;
     }
     setOcrBusy((previous) => ({ ...previous, [id]: true }));
@@ -2104,6 +2252,10 @@ export function TemplatesSection() {
       ...previous,
       [id]: next,
     }));
+    if (next.dataType === 'boolean' && next.method?.kind === 'templateMatch') {
+      clearItemResult(id);
+      return;
+    }
     const text = testValuesRef.current[id] ?? '';
     if (next.roi && text.trim()) {
       void evaluateTestValue(id, next, text);

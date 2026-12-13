@@ -562,6 +562,78 @@ describe('map templates', () => {
     expect(screen.getByLabelText('正则')).toBeInTheDocument();
   });
 
+  test('uploads a template image for template matching', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('planTemplates');
+
+    fireEvent.click(screen.getByRole('button', { name: /自动挂机/ }));
+    fireEvent.click(screen.getByRole('button', { name: '替换模板' }));
+
+    await waitFor(() =>
+      expect(screen.getByText('uploaded-template.png')).toBeInTheDocument(),
+    );
+    expect(
+      screen.getByText('已上传模板图：uploaded-template.png'),
+    ).toBeInTheDocument();
+  });
+
+  test('picks a color and saves it into the template config', async () => {
+    const calls: { command: string; args?: Record<string, unknown> }[] = [];
+    const backend = createMockInvoke();
+    const restore = installMockInvoke(async (command, args) => {
+      calls.push({ command, args });
+      return backend(command, args);
+    });
+    try {
+      await renderApp();
+      await activate();
+      await selectScenario('planTemplates');
+
+      fireEvent.click(screen.getByRole('button', { name: /自动挂机/ }));
+      fireEvent.click(screen.getByRole('button', { name: '选择颜色' }));
+      await waitFor(() =>
+        expect(screen.getByText('#2468AC')).toBeInTheDocument(),
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: '保存规则' }));
+      await waitFor(() =>
+        expect(calls.some((call) => call.command === 'save_template')).toBe(
+          true,
+        ),
+      );
+
+      const saved = calls.find((call) => call.command === 'save_template')?.args
+        ?.template as MapTemplate;
+      const autoGrind = saved.recognitionItems.find(
+        (item) => item.item === 'autoGrind',
+      );
+      expect(
+        autoGrind?.config.dataType === 'boolean'
+          ? autoGrind.config.method
+          : null,
+      ).toMatchObject({
+        kind: 'templateMatch',
+        colorFallback: { targetColor: '#2468AC' },
+      });
+    } finally {
+      restore();
+    }
+  });
+
+  test('tests template matching and shows the similarity', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('planTemplates');
+
+    fireEvent.click(screen.getByRole('button', { name: /自动挂机/ }));
+    fireEvent.click(screen.getByRole('button', { name: '测试识别' }));
+
+    await waitFor(() => expect(screen.getByText('命中')).toBeInTheDocument());
+    expect(screen.getByText('相似度 0.970 · 阈值 0.85')).toBeInTheDocument();
+    expect(screen.getByText('模板匹配命中 · 相似度 0.970')).toBeInTheDocument();
+  });
+
   test('saves the parse rule currently entered in the form', async () => {
     const calls: { command: string; args?: Record<string, unknown> }[] = [];
     const backend = createMockInvoke();

@@ -174,6 +174,11 @@ impl TemplateMatchRecognizer {
             config.color_fallback.clone(),
         )
     }
+
+    /// 与模板图的相似度（0–1），用于测试面板展示。
+    pub fn similarity(&self, crop: &RgbaImage) -> f32 {
+        template_similarity(crop, &self.template)
+    }
 }
 
 impl RoiRecognizer for TemplateMatchRecognizer {
@@ -286,16 +291,27 @@ fn crop_rois(
             return Err(format!("ROI 标识重复：{}", roi.id));
         }
         let region = geometry.roi_to_region(roi.rect);
-        let x = region.x.min(image.width().saturating_sub(1));
-        let y = region.y.min(image.height().saturating_sub(1));
-        let width = region.width.min(image.width().saturating_sub(x)).max(1);
-        let height = region.height.min(image.height().saturating_sub(y)).max(1);
         crops.push(RoiCrop {
             id: roi.id.clone(),
-            image: image::imageops::crop_imm(image, x, y, width, height).to_image(),
+            image: crop_region(image, region),
         });
     }
     Ok(crops)
+}
+
+fn crop_region(image: &RgbaImage, region: legend_coords::Region) -> RgbaImage {
+    let x = region.x.min(image.width().saturating_sub(1));
+    let y = region.y.min(image.height().saturating_sub(1));
+    let width = region.width.min(image.width().saturating_sub(x)).max(1);
+    let height = region.height.min(image.height().saturating_sub(y)).max(1);
+    image::imageops::crop_imm(image, x, y, width, height).to_image()
+}
+
+/// 截取窗口并按基准矩形取一张 ROI 彩色小图。
+pub fn capture_roi(handle: &str, rect: BaseRect) -> Result<RgbaImage, String> {
+    let image = crate::capture::capture_window(handle)?;
+    let geometry = CaptureGeometry::detect(image.width(), image.height());
+    Ok(crop_region(&image, geometry.roi_to_region(rect)))
 }
 
 fn encode_image(image: &RgbaImage) -> Result<Vec<u8>, String> {

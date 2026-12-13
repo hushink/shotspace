@@ -555,6 +555,14 @@ export function createMockInvoke(initialPlans: Plan[] = defaultPlans()) {
         );
         plan.updatedAt = Date.now();
         return null;
+      case 'choose_template_image':
+        return { name: 'uploaded-template.png', bytes: [] };
+      case 'read_template_image':
+        return [];
+      case 'test_template_match':
+        return { matched: true, similarity: 0.97 };
+      case 'pick_color':
+        return '#2468AC';
       case 'save_route': {
         if (!plan) throw new Error('方案不存在');
         const route = clone(args.route as Route);

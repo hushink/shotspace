@@ -7,6 +7,7 @@ pub mod plan;
 pub mod recognition;
 pub mod roi_pipeline;
 pub mod runtime;
+pub mod template_store;
 pub mod tray;
 pub mod window_scan;
 
@@ -91,7 +92,11 @@ pub fn run() {
             commands::plan::template::delete_template,
             commands::plan::template::ocr_region,
             commands::plan::template::recognize_template_rois,
+            commands::plan::template::choose_template_image,
+            commands::plan::template::read_template_image,
+            commands::plan::template::test_template_match,
             commands::plan::template::evaluate_recognition,
+            commands::color::pick_color,
             commands::plan::route::save_route,
             commands::plan::route::delete_route,
             commands::plan::stage::save_stage,

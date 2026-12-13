@@ -14,6 +14,9 @@ import type {
   Stage,
   Step,
   StepCoordinateResult,
+  TemplateImageInfo,
+  TemplateMatch,
+  TemplateMatchTestResult,
   WindowBinding,
   WindowScanResult,
   WindowTarget,
@@ -63,6 +66,18 @@ export const planApi = {
     invoke<void>('save_template', { id, template }),
   deleteTemplate: (id: string, templateId: string) =>
     invoke<void>('delete_template', { id, templateId }),
+  chooseTemplateImage: () =>
+    invoke<TemplateImageInfo | null>('choose_template_image'),
+  readTemplateImage: (name: string) =>
+    invoke<number[]>('read_template_image', { name }),
+  testTemplateMatch: (id: string, roi: Rect, method: TemplateMatch) =>
+    invoke<TemplateMatchTestResult>('test_template_match', {
+      id,
+      roi,
+      method,
+    }),
+  pickColor: (initial?: string) =>
+    invoke<string | null>('pick_color', { initial }),
   saveRoute: (id: string, route: Route) =>
     invoke<void>('save_route', { id, route }),
   deleteRoute: (id: string, routeId: string) =>
