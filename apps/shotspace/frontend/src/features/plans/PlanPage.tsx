@@ -1508,41 +1508,47 @@ function RulesSection({
                     />
                   </Flex>
                 ))}
-                <chakra.button
-                  type="button"
-                  display="flex"
-                  alignItems="center"
-                  gap="7px"
-                  height="33px"
-                  px="16px"
-                  color="gold"
-                  cursor="pointer"
+                <Flex
+                  data-testid="add-condition-row"
+                  width="full"
                   borderTopWidth="1px"
                   borderColor="lineSoft"
-                  width="full"
-                  onClick={() =>
-                    setGroups((current) =>
-                      current.map((item) =>
-                        item.id === group.id
-                          ? {
-                              ...item,
-                              conditions: [
-                                ...item.conditions,
-                                {
-                                  field: 'windowTitle' as const,
-                                  operator: 'contains' as const,
-                                  value: '',
-                                },
-                              ],
-                            }
-                          : item,
-                      ),
-                    )
-                  }
+                  flexShrink={0}
                 >
-                  <Plus size={11} />
-                  <Text fontSize="10.5px">添加条件</Text>
-                </chakra.button>
+                  <chakra.button
+                    type="button"
+                    display="flex"
+                    alignItems="center"
+                    gap="7px"
+                    height="33px"
+                    px="16px"
+                    color="gold"
+                    cursor="pointer"
+                    _hover={{ bg: 'panelHi' }}
+                    onClick={() =>
+                      setGroups((current) =>
+                        current.map((item) =>
+                          item.id === group.id
+                            ? {
+                                ...item,
+                                conditions: [
+                                  ...item.conditions,
+                                  {
+                                    field: 'windowTitle' as const,
+                                    operator: 'contains' as const,
+                                    value: '',
+                                  },
+                                ],
+                              }
+                            : item,
+                        ),
+                      )
+                    }
+                  >
+                    <Plus size={11} />
+                    <Text fontSize="10.5px">添加条件</Text>
+                  </chakra.button>
+                </Flex>
               </Panel>
             ))}
             <Panel height="80px" flexShrink={0} px="16px" py="11px">

@@ -297,6 +297,22 @@ describe('plan pages', () => {
     expect(screen.getByText('匹配规则已保存')).toBeInTheDocument();
   });
 
+  test('limits the add-condition click target to its label', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('planRules');
+
+    const conditionRows = () =>
+      screen.getAllByRole('button', { name: /条件 \d+ 字段：/ });
+    expect(conditionRows()).toHaveLength(1);
+
+    fireEvent.click(screen.getByTestId('add-condition-row'));
+    expect(conditionRows()).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole('button', { name: '添加条件' }));
+    expect(conditionRows()).toHaveLength(2);
+  });
+
   test('opens the purchase item dialog', async () => {
     await renderApp();
     await activate();
