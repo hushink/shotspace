@@ -17,11 +17,7 @@ const InputBase = chakra('input');
 const TextareaBase = chakra('textarea');
 
 export type KButtonVariant =
-  | 'primary'
-  | 'secondary'
-  | 'danger'
-  | 'dangerGhost'
-  | 'goldGhost';
+  'primary' | 'secondary' | 'danger' | 'dangerGhost' | 'goldGhost';
 
 export type KButtonProps = ComponentProps<typeof ButtonBase> & {
   variant?: KButtonVariant;
