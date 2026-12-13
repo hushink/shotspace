@@ -113,6 +113,9 @@ describe('plan pages', () => {
       expect(
         screen.getByRole('heading', { name: '方案库' }),
       ).toBeInTheDocument();
+      expect(screen.getByTestId('plan-library-empty')).toHaveStyle({
+        flexDirection: 'column',
+      });
       expect(screen.getByText('0 个方案')).toBeInTheDocument();
       expect(screen.getByText('还没有方案')).toBeInTheDocument();
       expect(screen.getByText(/方案是助手的基本单位/)).toBeInTheDocument();

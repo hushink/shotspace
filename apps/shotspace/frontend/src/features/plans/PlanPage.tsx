@@ -147,12 +147,13 @@ function PlanLibraryEmptyState({
         }
       />
       <Panel
+        data-testid="plan-library-empty"
         flex="1"
         minH="0"
         borderStyle="dashed"
         borderColor="lineSoft"
         display="flex"
-        direction="column"
+        flexDirection="column"
         alignItems="center"
         justifyContent="center"
         gap="20px"
