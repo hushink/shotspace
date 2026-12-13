@@ -30,6 +30,8 @@ type SharedImage = Arc<RgbaImage>;
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(2);
 /// 捕获失败后的冷却时间，避免每次识别都重复等待首帧。
 const FAILURE_COOLDOWN: Duration = Duration::from_secs(60);
+/// 同时保持的窗口捕获会话上限，避免预热多个方案时无限占用资源。
+const MAX_SESSIONS: usize = 5;
 
 #[derive(Default)]
 enum SessionState {
@@ -118,6 +120,7 @@ impl GraphicsCaptureApiHandler for FrameHandler {
 struct Session {
     latest: Arc<LatestFrame>,
     thread_id: Arc<AtomicU32>,
+    last_used: Instant,
 }
 
 static SESSIONS: OnceLock<Mutex<HashMap<usize, Session>>> = OnceLock::new();
@@ -215,7 +218,18 @@ fn start_session(handle: usize) -> Result<Session, String> {
             thread_latest.ready.notify_all();
         })
         .map_err(|error| format!("启动捕获线程失败：{error}"))?;
-    Ok(Session { latest, thread_id })
+    Ok(Session {
+        latest,
+        thread_id,
+        last_used: Instant::now(),
+    })
+}
+
+fn oldest_session(sessions: &HashMap<usize, Session>) -> Option<usize> {
+    sessions
+        .iter()
+        .min_by_key(|(_, session)| session.last_used)
+        .map(|(handle, _)| *handle)
 }
 
 fn stop_session(session: Session) {
@@ -228,7 +242,7 @@ fn stop_session(session: Session) {
 }
 
 /// 读取指定窗口的最新帧；会话不存在时创建，失败时返回错误。
-pub fn capture_window(handle: usize) -> Result<RgbaImage, String> {
+fn latest_frame(handle: usize) -> Result<SharedImage, String> {
     if handle == 0 || !unsafe { IsWindow(Some(HWND(handle as *mut c_void))) }.as_bool() {
         return Err("窗口句柄无效或已关闭".to_string());
     }
@@ -250,19 +264,28 @@ pub fn capture_window(handle: usize) -> Result<RgbaImage, String> {
                 stop_session(session);
             }
         }
-        match sessions.get(&handle) {
-            Some(session) => session.latest.clone(),
-            None => {
-                let session = start_session(handle)?;
-                let latest = session.latest.clone();
-                sessions.insert(handle, session);
-                latest
+        if let Some(session) = sessions.get_mut(&handle) {
+            session.last_used = Instant::now();
+            session.latest.clone()
+        } else {
+            while sessions.len() >= MAX_SESSIONS
+                && let Some(oldest) = oldest_session(&sessions)
+            {
+                if let Some(session) = sessions.remove(&oldest) {
+                    stop_session(session);
+                } else {
+                    break;
+                }
             }
+            let session = start_session(handle)?;
+            let latest = session.latest.clone();
+            sessions.insert(handle, session);
+            latest
         }
     };
 
     match wait_for_frame(&latest, FIRST_FRAME_TIMEOUT) {
-        Ok(image) => Ok((*image).clone()),
+        Ok(image) => Ok(image),
         Err(error) => {
             mark_failed(handle);
             if let Ok(mut sessions) = sessions().lock()
@@ -275,6 +298,16 @@ pub fn capture_window(handle: usize) -> Result<RgbaImage, String> {
             Err(error)
         }
     }
+}
+
+/// 截取指定窗口的最新一帧。
+pub fn capture_window(handle: usize) -> Result<RgbaImage, String> {
+    latest_frame(handle).map(|image| (*image).clone())
+}
+
+/// 预热指定窗口的捕获会话；只等待首帧，不复制像素。
+pub fn prewarm_window(handle: usize) -> Result<(), String> {
+    latest_frame(handle).map(|_| ())
 }
 
 #[cfg(test)]
@@ -334,5 +367,38 @@ mod tests {
     fn rejects_invalid_window_handles() {
         let error = capture_window(0).unwrap_err();
         assert!(error.contains("无效"));
+    }
+
+    #[test]
+    fn prewarm_rejects_invalid_window_handles() {
+        let error = prewarm_window(0).unwrap_err();
+        assert!(error.contains("无效"));
+    }
+
+    #[test]
+    fn finds_the_least_recently_used_session() {
+        let now = Instant::now();
+        let mut sessions = HashMap::new();
+        sessions.insert(
+            1,
+            Session {
+                latest: Arc::new(LatestFrame::default()),
+                thread_id: Arc::new(AtomicU32::new(0)),
+                last_used: now,
+            },
+        );
+        sessions.insert(
+            2,
+            Session {
+                latest: Arc::new(LatestFrame::default()),
+                thread_id: Arc::new(AtomicU32::new(0)),
+                last_used: now + Duration::from_secs(1),
+            },
+        );
+
+        assert_eq!(oldest_session(&sessions), Some(1));
+        sessions.get_mut(&1).expect("会话存在").last_used = now + Duration::from_secs(2);
+        assert_eq!(oldest_session(&sessions), Some(2));
+        assert_eq!(oldest_session(&HashMap::new()), None);
     }
 }

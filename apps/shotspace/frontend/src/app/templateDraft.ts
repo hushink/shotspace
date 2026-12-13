@@ -5,6 +5,7 @@ import type {
   NumberParseRule,
   RecognitionConfig,
   RecognitionItemId,
+  RecognitionRoiRequest,
   RecognitionTestResult,
   Rect,
   TextParseRule,
@@ -150,6 +151,20 @@ export function withDraftRoi(
   roi: Rect,
 ): RecognitionDraft {
   return { ...draft, roi };
+}
+
+/** 汇总可批量 OCR 的草稿；模板匹配与尚未圈选 ROI 的项不参与。 */
+export function ocrBatchRequests(
+  entries: Array<{ id: RecognitionItemId; draft: RecognitionDraft }>,
+): RecognitionRoiRequest[] {
+  return entries.flatMap(({ id, draft }) => {
+    const roi = draft.roi;
+    if (!roi || roi.width <= 0 || roi.height <= 0) return [];
+    if (draft.dataType === 'boolean' && draft.method?.kind === 'templateMatch') {
+      return [];
+    }
+    return [{ item: id, roi }];
+  });
 }
 
 /** 取模板对某个识别项生效的配置；本模板覆盖优先，否则继承默认模板。 */

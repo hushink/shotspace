@@ -103,6 +103,15 @@ export interface RecognitionTestResult {
   matched: boolean | null;
 }
 
+export type RawRecognition =
+  | { kind: 'text'; text: string }
+  | { kind: 'boolean'; matched: boolean };
+
+export interface RecognitionRoiRequest {
+  item: RecognitionItemId;
+  roi: Rect;
+}
+
 export interface Rect {
   x: number;
   y: number;

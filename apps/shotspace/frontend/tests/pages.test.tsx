@@ -712,12 +712,24 @@ describe('map templates', () => {
         ).toBeInTheDocument(),
       );
 
-      expect(
-        calls.find((call) => call.command === 'ocr_region')?.args,
-      ).toMatchObject({
-        id: PRIMARY_PLAN_ID,
-        roi: { width: 100, height: 28 },
-      });
+      const batch = calls.find(
+        (call) => call.command === 'recognize_template_rois',
+      )?.args;
+      expect(batch).toMatchObject({ id: PRIMARY_PLAN_ID });
+      expect(batch?.rois).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            item: 'hp',
+            roi: expect.objectContaining({ width: 100, height: 28 }),
+          }),
+        ]),
+      );
+      expect(batch?.items).toEqual(
+        expect.arrayContaining([
+          'hp',
+        ]),
+      );
+      expect(calls.some((call) => call.command === 'ocr_region')).toBe(false);
       expect(
         calls.find((call) => call.command === 'evaluate_recognition')?.args,
       ).toMatchObject({

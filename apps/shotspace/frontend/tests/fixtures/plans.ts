@@ -347,6 +347,21 @@ export function createMockInvoke(initialPlans: Plan[] = defaultPlans()) {
         if (!plan) throw new Error('方案不存在');
         return '21139406/21139406';
       }
+      case 'recognize_template_rois': {
+        if (!plan) throw new Error('方案不存在');
+        const requests =
+          (args.rois as Array<{ item: string; roi: unknown }> | undefined) ??
+          [];
+        const keys =
+          requests.length > 0
+            ? requests.map((request) => request.item)
+            : ((args.items as string[] | undefined) ?? []);
+        const results: Record<string, { kind: 'text'; text: string }> = {};
+        for (const key of keys) {
+          results[key] = { kind: 'text', text: '21139406/21139406' };
+        }
+        return results;
+      }
       case 'evaluate_recognition': {
         const config = args.config as RecognitionConfig;
         const text = String(args.text ?? '');

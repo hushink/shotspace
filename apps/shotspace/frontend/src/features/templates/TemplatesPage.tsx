@@ -50,6 +50,7 @@ import {
   draftFromItem,
   evaluateDraftText,
   numberParseFor,
+  ocrBatchRequests,
   type RecognitionDraft,
   recognitionItemTypes,
   templateWithConfig,
@@ -2403,7 +2404,26 @@ export function TemplatesSection() {
     setOcrBusy((previous) => ({ ...previous, [id]: true }));
     pushToast('正在识别 ROI…');
     try {
-      const text = await planApi.ocrRegion(plan.id, draft.roi);
+      const entries = recognitionItems.map((row) => {
+        const itemId = row.id as RecognitionItemId;
+        return {
+          id: itemId,
+          draft:
+            itemId === id
+              ? draft
+              : (draftsRef.current[itemId] ??
+                draftFromItem(itemId, row.config)),
+        };
+      });
+      const requests = ocrBatchRequests(entries);
+      const results = await planApi.recognizeTemplateRois(
+        plan.id,
+        selectedTemplate,
+        requests.map((request) => request.item),
+        requests,
+      );
+      const result = results[id];
+      const text = result?.kind === 'text' ? result.text : '';
       setTestValues((previous) => ({ ...previous, [id]: text }));
       const outcome = await evaluateTestValue(id, draft, text);
       if (outcome.ok) {

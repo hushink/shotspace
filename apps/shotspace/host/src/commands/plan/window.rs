@@ -6,9 +6,10 @@ use tauri::State;
 
 use crate::db::Database;
 use crate::ocr::OcrPool;
-use crate::plan::{Plan, RecognitionConfig, RecognitionItemId, TemplateId, parse_value};
+use crate::plan::{Plan, RecognitionConfig, RecognitionItemId, Rect, TemplateId, parse_value};
 use crate::recognition::PlayerCoordinateProcessor;
-use crate::roi_pipeline::{self, RoiSpec};
+use crate::recognition_cache::RecognitionCache;
+use crate::roi_pipeline::{self, OcrRecognizer, RoiSpec, RoiTask};
 use crate::window_scan::{self, WindowScanResult, WindowTarget};
 
 #[derive(Debug, Clone, Serialize)]
@@ -31,9 +32,14 @@ pub async fn scan_plan_windows(
         .await
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "方案不存在".to_string())?;
-    tauri::async_runtime::spawn_blocking(move || window_scan::scan(&plan.window_binding))
-        .await
-        .map_err(|error| error.to_string())
+    let result =
+        tauri::async_runtime::spawn_blocking(move || window_scan::scan(&plan.window_binding))
+            .await
+            .map_err(|error| error.to_string())?;
+    if let Some(window) = result.matched.iter().find(|window| !window.minimized) {
+        prewarm_handle(&window.handle);
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -46,12 +52,33 @@ pub async fn focus_matched_window(
         .await
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "方案不存在".to_string())?;
-    tauri::async_runtime::spawn_blocking(move || {
+    let target = tauri::async_runtime::spawn_blocking(move || {
         window_scan::focus_first_matched(&plan.window_binding)
     })
     .await
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?;
+    if let Some(window) = &target {
+        prewarm_handle(&window.handle);
+    }
+    Ok(target)
 }
+
+fn parse_handle(handle: &str) -> Option<usize> {
+    usize::from_str_radix(handle.trim_start_matches("0x"), 16).ok()
+}
+
+#[cfg(windows)]
+fn prewarm_handle(handle: &str) {
+    let Some(address) = parse_handle(handle) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let _ = crate::persistent_capture::prewarm_window(address);
+    });
+}
+
+#[cfg(not(windows))]
+fn prewarm_handle(_handle: &str) {}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -81,8 +108,18 @@ fn resolve_player_anchor(config: &RecognitionConfig, raw_text: &str) -> Result<M
     PlayerCoordinateProcessor.convert(&parsed_text)
 }
 
+fn coordinate_cache_key(plan_id: &str, template_id: &str, handle: &str, roi: Rect) -> String {
+    format!(
+        "player-anchor:{plan_id}:{template_id}:{handle}:{}:{}:{}:{}",
+        roi.x, roi.y, roi.width, roi.height
+    )
+}
+
 fn recognize_coordinate(
     pool: &OcrPool,
+    cache: &RecognitionCache,
+    plan_id: &str,
+    template_id: &str,
     handle: &str,
     config: &RecognitionConfig,
 ) -> Result<String, String> {
@@ -96,8 +133,15 @@ fn recognize_coordinate(
             roi.height as f32,
         ),
     );
-    roi_pipeline::capture_and_recognize(handle, &[spec], pool)?
+    let key = coordinate_cache_key(plan_id, template_id, handle, roi);
+    let task = RoiTask::new(
+        spec.id,
+        spec.rect,
+        OcrRecognizer::with_cache(pool.clone(), cache.clone(), key),
+    );
+    roi_pipeline::capture_and_recognize_tasks(handle, &[task])?
         .remove("coordinate")
+        .and_then(|result| result.text().map(str::to_string))
         .ok_or_else(|| "人物坐标识别结果缺失".to_string())
 }
 
@@ -105,6 +149,7 @@ fn recognize_coordinate(
 pub async fn read_player_anchor(
     db: State<'_, Database>,
     ocr: State<'_, OcrPool>,
+    cache: State<'_, RecognitionCache>,
     id: String,
     template_id: String,
 ) -> Result<PlayerAnchorResult, String> {
@@ -116,9 +161,18 @@ pub async fn read_player_anchor(
     let config = character_position_config(&plan, &template_id)?;
     let window = window_scan::first_matched_window(&plan.window_binding)
         .ok_or_else(|| "未找到匹配窗口，请先启动游戏并检查匹配规则".to_string())?;
+    let plan_id = id.clone();
     let pool = (*ocr).clone();
+    let cache = (*cache).clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<PlayerAnchorResult, String> {
-        let raw_text = recognize_coordinate(&pool, &window.handle, &config)?;
+        let raw_text = recognize_coordinate(
+            &pool,
+            &cache,
+            &plan_id,
+            &template_id,
+            &window.handle,
+            &config,
+        )?;
         let point = resolve_player_anchor(&config, &raw_text)?;
         Ok(PlayerAnchorResult {
             x: point.x,
@@ -134,6 +188,7 @@ pub async fn read_player_anchor(
 pub async fn resolve_step_coordinate(
     db: State<'_, Database>,
     ocr: State<'_, OcrPool>,
+    cache: State<'_, RecognitionCache>,
     id: String,
     template_id: String,
     x_ratio: f64,
@@ -150,9 +205,18 @@ pub async fn resolve_step_coordinate(
     let config = character_position_config(&plan, &template_id)?;
     let window = window_scan::first_matched_window(&plan.window_binding)
         .ok_or_else(|| "未找到匹配窗口，请先启动游戏并检查匹配规则".to_string())?;
+    let plan_id = id.clone();
     let pool = (*ocr).clone();
+    let cache = (*cache).clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<StepCoordinateResult, String> {
-        let raw_text = recognize_coordinate(&pool, &window.handle, &config)?;
+        let raw_text = recognize_coordinate(
+            &pool,
+            &cache,
+            &plan_id,
+            &template_id,
+            &window.handle,
+            &config,
+        )?;
         let anchor = resolve_player_anchor(&config, &raw_text)?;
         let map = window_scan::map_point_from_ratio(anchor, x_ratio, y_ratio);
         Ok(StepCoordinateResult {
@@ -243,6 +307,32 @@ mod tests {
         assert_eq!(
             character_position_config(&plan, "missing"),
             Err("所选模板未配置「人物坐标」识别项".to_string())
+        );
+    }
+
+    #[test]
+    fn parses_hex_window_handles() {
+        assert_eq!(parse_handle("0x230074"), Some(0x230074));
+        assert_eq!(parse_handle("230074"), Some(0x230074));
+        assert_eq!(parse_handle("not-a-handle"), None);
+    }
+
+    #[test]
+    fn coordinate_cache_key_separates_plan_template_window_and_roi() {
+        let roi = Rect {
+            x: 700,
+            y: 8,
+            width: 120,
+            height: 24,
+        };
+        let key = coordinate_cache_key("plan-1", "default", "0x1", roi);
+        assert!(key.contains("player-anchor:plan-1:default:0x1:700:8:120:24"));
+        assert_ne!(key, coordinate_cache_key("plan-2", "default", "0x1", roi));
+        assert_ne!(key, coordinate_cache_key("plan-1", "other", "0x1", roi));
+        assert_ne!(key, coordinate_cache_key("plan-1", "default", "0x2", roi));
+        assert_ne!(
+            key,
+            coordinate_cache_key("plan-1", "default", "0x1", Rect { y: 9, ..roi })
         );
     }
 }

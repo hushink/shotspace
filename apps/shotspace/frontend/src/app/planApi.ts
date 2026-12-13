@@ -4,7 +4,10 @@ import type {
   Plan,
   PlanLibrary,
   PlayerAnchorResult,
+  RawRecognition,
   RecognitionConfig,
+  RecognitionItemId,
+  RecognitionRoiRequest,
   RecognitionTestResult,
   Rect,
   RotationStrategy,
@@ -52,6 +55,18 @@ export const planApi = {
     }),
   ocrRegion: (id: string, roi: Rect) =>
     invoke<string>('ocr_region', { id, roi }),
+  recognizeTemplateRois: (
+    id: string,
+    templateId: string,
+    items: RecognitionItemId[],
+    rois?: RecognitionRoiRequest[],
+  ) =>
+    invoke<Record<string, RawRecognition>>('recognize_template_rois', {
+      id,
+      templateId,
+      items,
+      rois,
+    }),
   evaluateRecognition: (config: RecognitionConfig, text: string) =>
     invoke<RecognitionTestResult>('evaluate_recognition', { config, text }),
   saveRotation: (id: string, rotation: RotationStrategy) =>

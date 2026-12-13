@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 
 use legend_coords::BaseRect;
+use serde::Deserialize;
 use tauri::State;
 
 use crate::db::Database;
@@ -45,6 +46,7 @@ pub async fn delete_template(
 pub async fn ocr_region(
     db: State<'_, Database>,
     ocr: State<'_, OcrPool>,
+    cache: State<'_, RecognitionCache>,
     id: String,
     roi: Rect,
 ) -> Result<String, String> {
@@ -59,18 +61,18 @@ pub async fn ocr_region(
     let window = window_scan::first_matched_window(&plan.window_binding)
         .ok_or_else(|| "未找到匹配窗口，请先启动游戏并检查匹配规则".to_string())?;
     let pool = (*ocr).clone();
+    let cache = (*cache).clone();
+    let window_handle = window.handle.clone();
+    let key = region_cache_key(&id, &window_handle, roi);
     tauri::async_runtime::spawn_blocking(move || {
-        let rois = [RoiSpec::new(
+        let task = RoiTask::new(
             "roi",
-            BaseRect::new(
-                roi.x as f32,
-                roi.y as f32,
-                roi.width as f32,
-                roi.height as f32,
-            ),
-        )];
-        roi_pipeline::capture_and_recognize(&window.handle, &rois, &pool)?
+            base_rect(roi),
+            OcrRecognizer::with_cache(pool, cache, key),
+        );
+        roi_pipeline::capture_and_recognize_tasks(&window_handle, &[task])?
             .remove("roi")
+            .and_then(|result| result.text().map(str::to_string))
             .ok_or_else(|| "ROI 识别结果缺失".to_string())
     })
     .await
@@ -84,6 +86,54 @@ fn base_rect(roi: Rect) -> BaseRect {
         roi.width as f32,
         roi.height as f32,
     )
+}
+
+fn region_cache_key(plan_id: &str, handle: &str, roi: Rect) -> String {
+    format!(
+        "ocr-region:{plan_id}:{handle}:{}:{}:{}:{}",
+        roi.x, roi.y, roi.width, roi.height
+    )
+}
+
+/// 草稿 ROI 覆盖：识别测试使用未保存的 ROI，而不是模板里的已保存配置。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecognitionRoiOverride {
+    /// 识别项。
+    pub item: RecognitionItemId,
+    /// 1024×768 基准矩形。
+    pub roi: Rect,
+}
+
+fn override_roi_specs(overrides: Vec<RecognitionRoiOverride>) -> Result<Vec<RoiSpec>, String> {
+    let mut seen = HashSet::new();
+    let mut specs = Vec::with_capacity(overrides.len());
+    for entry in overrides {
+        let key = entry.item.key();
+        if entry.roi.width == 0 || entry.roi.height == 0 {
+            return Err(format!("{key} 的 ROI 不能为空"));
+        }
+        if !seen.insert(key) {
+            return Err(format!("识别项重复：{key}"));
+        }
+        specs.push(RoiSpec::new(key, base_rect(entry.roi)));
+    }
+    Ok(specs)
+}
+
+fn items_without_overrides(
+    items: &[RecognitionItemId],
+    overrides: &[RecognitionRoiOverride],
+) -> Vec<RecognitionItemId> {
+    let overridden = overrides
+        .iter()
+        .map(|entry| entry.item)
+        .collect::<HashSet<_>>();
+    items
+        .iter()
+        .copied()
+        .filter(|item| !overridden.contains(item))
+        .collect()
 }
 
 /// 从模板的有效配置生成 OCR 待识别 ROI；跳过禁用、未配置与模板匹配项。
@@ -245,14 +295,19 @@ pub async fn recognize_template_rois(
     id: String,
     template_id: String,
     items: Vec<RecognitionItemId>,
+    rois: Option<Vec<RecognitionRoiOverride>>,
 ) -> Result<Recognitions, String> {
     let plan = db
         .load_plan(&id)
         .await
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "方案不存在".to_string())?;
-    let ocr_rois = template_roi_specs(&plan, &template_id, &items)?;
-    let match_specs = template_match_specs(&plan, &template_id, &items)?;
+    let match_items = items_without_overrides(&items, rois.as_deref().unwrap_or(&[]));
+    let ocr_rois = match rois {
+        Some(overrides) => override_roi_specs(overrides)?,
+        None => template_roi_specs(&plan, &template_id, &items)?,
+    };
+    let match_specs = template_match_specs(&plan, &template_id, &match_items)?;
     if ocr_rois.is_empty() && match_specs.is_empty() {
         return Ok(Recognitions::new());
     }
@@ -478,6 +533,120 @@ mod tests {
         assert_eq!(
             template_roi_specs(&plan, "missing", &[RecognitionItemId::Hp]),
             Err("地图模板不存在".to_string())
+        );
+    }
+
+    #[test]
+    fn builds_ocr_specs_from_draft_roi_overrides() {
+        let specs = override_roi_specs(vec![
+            RecognitionRoiOverride {
+                item: RecognitionItemId::CurrentMap,
+                roi: Rect {
+                    x: 10,
+                    y: 20,
+                    width: 30,
+                    height: 40,
+                },
+            },
+            RecognitionRoiOverride {
+                item: RecognitionItemId::Hp,
+                roi: Rect {
+                    x: 50,
+                    y: 60,
+                    width: 70,
+                    height: 80,
+                },
+            },
+        ])
+        .expect("ROI 有效");
+
+        assert_eq!(
+            specs,
+            vec![
+                RoiSpec::new("currentMap", BaseRect::new(10.0, 20.0, 30.0, 40.0)),
+                RoiSpec::new("hp", BaseRect::new(50.0, 60.0, 70.0, 80.0)),
+            ]
+        );
+    }
+
+    #[test]
+    fn draft_roi_overrides_reject_empty_or_duplicate_items() {
+        let empty = RecognitionRoiOverride {
+            item: RecognitionItemId::CurrentMap,
+            roi: Rect {
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 10,
+            },
+        };
+        assert_eq!(
+            override_roi_specs(vec![empty]),
+            Err("currentMap 的 ROI 不能为空".to_string())
+        );
+
+        let duplicate = RecognitionItemId::Hp;
+        let roi = Rect {
+            x: 1,
+            y: 2,
+            width: 3,
+            height: 4,
+        };
+        assert_eq!(
+            override_roi_specs(vec![
+                RecognitionRoiOverride {
+                    item: duplicate,
+                    roi,
+                },
+                RecognitionRoiOverride {
+                    item: duplicate,
+                    roi,
+                },
+            ]),
+            Err("识别项重复：hp".to_string())
+        );
+    }
+
+    #[test]
+    fn draft_roi_overrides_exclude_saved_template_match_items() {
+        let override_roi = RecognitionRoiOverride {
+            item: RecognitionItemId::AutoGrind,
+            roi: Rect {
+                x: 1,
+                y: 2,
+                width: 3,
+                height: 4,
+            },
+        };
+
+        assert_eq!(
+            items_without_overrides(
+                &[
+                    RecognitionItemId::CurrentMap,
+                    RecognitionItemId::AutoGrind,
+                    RecognitionItemId::Hp,
+                ],
+                &[override_roi],
+            ),
+            vec![RecognitionItemId::CurrentMap, RecognitionItemId::Hp]
+        );
+    }
+
+    #[test]
+    fn region_cache_key_separates_plan_window_and_roi() {
+        let roi = Rect {
+            x: 18,
+            y: 812,
+            width: 100,
+            height: 28,
+        };
+        let key = region_cache_key("plan-1", "0x1", roi);
+        assert!(key.contains("ocr-region:plan-1:0x1:18:812:100:28"));
+        assert_ne!(key, region_cache_key("plan-2", "0x1", roi));
+        assert_ne!(key, region_cache_key("plan-1", "0x2", roi));
+        assert_ne!(
+            key,
+            region_cache_key("plan-1", "0x1", Rect { x: 19, ..roi })
         );
     }
 }

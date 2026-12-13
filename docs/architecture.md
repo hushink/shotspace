@@ -53,7 +53,7 @@
 | shotspace host  | ✅ `plan/` 域模型、`runtime/` 运行态、`db.rs` 方案持久化、`tray.rs` 托盘；命令层含方案 CRUD；未依赖 `license-core`                                                                                                                                                                                 |
 | keygen host     | ✅ SeaORM 2 + sqlx-sqlite + 8 个业务命令 + 签发/导入导出/验签                                                                                                                                                                                                                                      |
 | license-core    | ✅ HMAC-SHA256 + 机器码 + 套餐（待换 Ed25519）                                                                                                                                                                                                                                                     |
-| 测试            | 220 个默认运行的 Rust（shotspace 167：plan 55 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 4 / recognition 7 / commands 8 / roi_pipeline 16 / recognition_cache 3 / template_store 3 / persistent_capture 5；legend-coords 33；license-core 10；keygen 10）；前端 21 keygen + 117 shotspace |
+| 测试            | 228 个默认运行的 Rust（shotspace 175：plan 55 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 4 / recognition 7 / commands 14 / roi_pipeline 16 / recognition_cache 3 / template_store 3 / persistent_capture 7；legend-coords 33；license-core 10；keygen 10）；前端 21 keygen + 118 shotspace |
 
 ### 3.2 已声明但未落地
 
@@ -61,17 +61,19 @@
 
 OCR 模型资源已就位并已接入配置期识别：`apps/shotspace/host/resources/ocr/ppocrv6_*.rten`。
 
-识别管线 `roi_pipeline` 固定为：一次整窗截图 → 按 ROI 基准矩形切分 → 每个 ROI 交给各自的 `RoiRecognizer` 并行识别 → 等全部完成后返回 `Map<ROI 标识, RawRecognition>`。OCR 实现 `OcrRecognizer` 使用共享 `OcrPool`，逐 ROI 灰度化、放大编码后识别；可挂 `RecognitionCache`（`recognition_cache`），按方案 / 模板 / 窗口 / 识别项 / ROI 组合键与像素指纹缓存原始文本，指纹未变时跳过灰度、编码与 OCR。模板匹配实现 `TemplateMatchRecognizer` 各自持有模板图、相似度阈值与颜色兜底，不占用 OCR 池。`RoiTask` 把矩形与识别实现绑定，因此同一批次可以混用不同实现。`recognize_template_rois` 会加载模板图并为模板匹配项构造独立实现；任一 ROI 失败时整批返回带标识的错误。管线只产出原始识别结果，解析与类型转换仍由 `recognition` / `plan` 完成。
+识别管线 `roi_pipeline` 固定为：一次整窗截图 → 按 ROI 基准矩形切分 → 每个 ROI 交给各自的 `RoiRecognizer` 并行识别 → 等全部完成后返回 `Map<ROI 标识, RawRecognition>`。OCR 实现 `OcrRecognizer` 使用共享 `OcrPool`，逐 ROI 灰度化、放大编码后识别；可挂 `RecognitionCache`（`recognition_cache`），按方案 / 模板 / 窗口 / 识别项 / ROI 组合键与像素指纹缓存原始文本，指纹未变时跳过灰度、编码与 OCR。`recognize_template_rois` 支持 `rois` 覆盖：配置期批量测试可用未保存的草稿 ROI 覆盖已保存配置，被覆盖的识别项会从模板匹配集合中剔除以避免重复 ROI；前端一次「测试识别」会把所有可 OCR 的草稿合并成一次截图 + 一批任务。`ocr_region`、人物坐标录制链路 `read_player_anchor` / `resolve_step_coordinate` 也都使用带缓存的 `OcrRecognizer`。模板匹配实现 `TemplateMatchRecognizer` 各自持有模板图、相似度阈值与颜色兜底，不占用 OCR 池。`RoiTask` 把矩形与识别实现绑定，因此同一批次可以混用不同实现。`recognize_template_rois` 会加载模板图并为模板匹配项构造独立实现；任一 ROI 失败时整批返回带标识的错误。管线只产出原始识别结果，解析与类型转换仍由 `recognition` / `plan` 完成。
 
 模板图通过 `choose_template_image` 选择并复制到应用数据目录 `template-images/`，配置只保存文件名；`read_template_image` 供前端预览，`test_template_match` 在游戏窗口 ROI 上返回命中与相似度。颜色取值使用 Chakra UI 的 `ColorPicker` 弹层（色域 + 色相 + 预设色块 + 屏幕取色）。吸管优先使用浏览器 EyeDropper；`bundle.windows.minimumWebview2Version` 设为 `120.0.2210.0`，运行时低于该版本或页面不是安全上下文时，降级为自建 `color-pick-overlay` 透明叠层（覆盖所有显示器，支持点击取色、Esc / 右键 / 取消按钮退出），由 `pick_screen_color` 调用 Win32 `GetCursorPos` + `GetPixel` 读取像素。选中的 `#RRGGBB` 随模板配置一起保存。
 
 PP-OCRv6 检测配置固定为 `limit_type = "max"`、`limit_side_len = 960`：小 ROI 不再被放大到短边 960 再检测（默认 `min` 会把 236×46 的小图放大到约 4930×960）。本机 debug 构建同帧对比（不含截图）：单 ROI 生产管线约 34.5 ms（旧整图灰度方案约 64.9 ms），14 个 ROI 约 433 ms（旧方案约 460 ms）。
 
-release 构建实测（窗口 1539×1193，16 个识别项，同帧热态）：池大小 2 时生产管线约 200 ms（OCR 160.7 ms），池大小 14 约 123–140 ms（OCR 约 98–123 ms）。2026-12-14 的持久捕获版本中位数为生产管线 139.5 ms、单 ROI 11.2 ms。持久 WGC 捕获把截图中位数从上版约 59.4 ms 降到 **1.4 ms**（约 42 倍），单 ROI 端到端 `capture_and_recognize` 从约 71.7 ms 降到 **12.3 ms**；16 项端到端约 **141 ms**。捕获会话首次启动是一次性开销（约 258.5 ms，含 WGC / D3D 初始化与首帧）；启动后 OCR 引擎首次初始化仅约 25.1 ms。必要时可在进入方案页或扫描窗口后预热捕获会话，隐藏这次冷启动。
+release 构建实测（窗口 1539×1193，16 个识别项，同帧热态）：池大小 2 时生产管线约 200 ms（OCR 160.7 ms），池大小 14 约 123–140 ms（OCR 约 98–123 ms）。2026-12-14 的持久捕获版本中位数为生产管线 **133.9–139.5 ms**、单 ROI **11–17 ms**（随画面文字量波动）。持久 WGC 捕获把截图中位数从上版约 59.4 ms 降到 **1.4 ms**（约 42 倍），单 ROI 端到端 `capture_and_recognize` 从约 71.7 ms 降到 **12–20 ms**；16 项端到端约 **135–141 ms**。捕获会话首次启动是一次性开销（约 235–259 ms，含 WGC / D3D 初始化与首帧）；启动后 OCR 引擎首次初始化仅约 25–35 ms。窗口扫描 / 聚焦时会在后台预热捕获会话，隐藏这次冷启动。
 
-启用 `RecognitionCache` 后同一帧 16 项首次约 115.8 ms、二次约 **2.3 ms**，稳定画面 16 项端到端约 **4 ms**。缓存按方案 / 模板 / 窗口 / 识别项 / ROI 组合键与像素指纹命中，画面未变时跳过灰度、编码与 OCR。
+ROI 拼图策略也做了实测：把全部 ROI 灰度图纵向拼成一张图只调用一次 OCR，16 项中位数 **157.0 ms**（编码 30.0 ms、OCR 128.5 ms），比逐 ROI 的 133.9 ms 更慢，且拼接后的合并文本与逐 ROI 结果不一致（无法可靠还原每个 ROI 的文本）；单 ROI 时二者相当。因此批量识别仍采用逐 ROI 并行 OCR。
 
-内存实测（`GetProcessMemoryInfo`，同一次 release 运行）：基线工作集 **10.9 MB**；启动持久捕获会话后 **66.3 MB**（峰值 73.3 MB），主要是 WGC / D3D / DXGI 运行时映射与一帧 1539×1193 RGBA 缓冲；首个 OCR 引擎后 **75.2 MB**（峰值 92.2 MB）；连续截图 10 次后 **82.5 MB**（峰值 105.5 MB，分配器保留，不再线性增长）；14 个 OCR 引擎 + 识别缓存全部就绪后 **201.6 MB**（峰值 348.6 MB，含并发初始化峰值）。池大小 14 的稳态工作集约 120 MB，是内存占用的主要来源；运行时若同时持有多个窗口的捕获会话，需要为每个会话预留约一帧缓冲与 D3D 资源。
+启用 `RecognitionCache` 后同一帧 16 项首次约 115.2 ms、二次约 **1.8 ms**，稳定画面 16 项端到端约 **3–4 ms**。缓存按方案 / 模板 / 窗口 / 识别项 / ROI 组合键与像素指纹命中，画面未变时跳过灰度、编码与 OCR；配置期批量测试、`ocr_region` 与人物坐标录制链路都走该缓存。
+
+内存实测（`GetProcessMemoryInfo`，release 多次运行）：基线工作集 **11.0 MB**；启动持久捕获会话后 **66.4 MB**（峰值 73.4 MB），主要是 WGC / D3D / DXGI 运行时映射与一帧 1539×1193 RGBA 缓冲；首个 OCR 引擎后 **75.4 MB**（峰值 92.3 MB）；连续截图 10 次后 **84.6 MB**（峰值 107.9 MB，分配器保留，不再线性增长）；14 个 OCR 引擎 + 识别缓存全部就绪后工作集 **200–212 MB**、峰值 **346–349 MB**（含并发初始化峰值）。池大小 14 的稳态工作集约 120 MB，是内存占用的主要来源；持久捕获最多同时保持 5 个窗口会话，超出时按最近使用时间淘汰。
 
 批量时编码与 OCR 是主要耗时，逐 ROI 灰度只省掉整图灰度这一步。逐 ROI 灰度与旧方案文本一致；逐 ROI Otsu 会把坐标 `138` 误读为 `133` 并影响多个识别项。
 
@@ -169,7 +171,7 @@ release 构建实测（窗口 1539×1193，16 个识别项，同帧热态）：�
   - **换算对**：Map ↔ Internal（人物坐标 + 瓦片）、Internal ↔ Client（客户区宽高）、Client ↔ Screen（origin）、Map ↔ Client、Map ↔ Screen、Screen ↔ Map；Internal ↔ Screen 也要显式提供（组合 client）。
   - **录制**：模板 ROI 以叠层视口比例 → 1024×768 `Internal` 矩形保存；步骤点击以叠层视口比例 → `Internal` → OCR 人物坐标锚点 → `internal_to_map`，落库为 `MapPoint`。**执行**：`map_to_screen`，目标不在可视区 → 小地图 / 分段。
   - **批量识别管线** 🧭：`roi_pipeline`（整窗截图 → 按 ROI 切分 → 逐 ROI 并行识别（OCR / 模板匹配）→ `Map<ROI 标识, 原始结果>`）→ `parse`（OCR 文本 + 解析规则 → 解析字符串）→ `convert`（解析字符串 + 数据类型 → 数值 / 文本 / 布尔）。截图、切分、识别、解析、类型转换互不耦合；当前服务于配置期，运行时会复用同一管线。
-  - **截图层**：`capture::capture_window` 优先走 `persistent_capture`（Windows）：每个窗口保持一个 WGC 会话，`FrameArrived` 持续把最新帧放进缓存，截图只做一次内存拷贝；首次等待首帧上限 2 秒，失败或窗口无帧时自动回退到 `xcap`，并对该窗口冷却 60 秒后重试。捕获关闭光标与边框，最小更新间隔 50 ms；窗口关闭 / 会话结束时清理会话。`encode_region` 把像素区域放大编码为 PNG；不包含 OCR 或解析。
+  - **截图层**：`capture::capture_window` 优先走 `persistent_capture`（Windows）：每个窗口保持一个 WGC 会话，`FrameArrived` 持续把最新帧放进缓存，截图只做一次内存拷贝；首次等待首帧上限 2 秒，失败或窗口无帧时自动回退到 `xcap`，并对该窗口冷却 60 秒后重试。捕获关闭光标与边框，最小更新间隔 50 ms；窗口扫描 / 聚焦时在后台预热首个匹配窗口的会话，最多同时保持 5 个会话，超出时按最近使用时间淘汰；窗口关闭 / 会话结束时清理。`encode_region` 把像素区域放大编码为 PNG；不包含 OCR 或解析。
   - **OCR 资源层**：`ocr::OcrPool` 只负责模型初始化、引擎分配与回收（默认容量 14，超出容量时等待归还）；不感知窗口、ROI、识别项或解析规则。
   - **识别处理器**：`recognition::PlayerCoordinateProcessor` 只把模板解析出的 `X:Y` 文本转换为地图格坐标；`recognition::ConfiguredItemProcessor` 只把原始文本按配置解析并转换为目标类型。两者都不做截图或 OCR。
   - **ROI**：`CaptureGeometry::roi_to_region` 把 1024×768 基准矩形映射到截图像素；`CaptureGeometry::detect` 每实例自动检测 internal + DPI + canvas_top（Q37 B，不做模板配置）。
@@ -349,7 +351,7 @@ struct RuntimeStatus {            // 给 UI 的可序列化快照
 | 方案存储 `db.rs`              | ✅ 按领域拆表（7 张实体表）+ 空壳创建 + 逐层局部保存（无 DDL / 原始 SQL）+ 20 测试            | 设置 / 运行数据 / 日志                            |
 | 坐标层 `crates/legend-coords` | ✅ 已建（参考 `host_src/game-layout` 重写；32 tests）                                         | 四套坐标双向转换 + `CaptureGeometry` + `UiRoi`    |
 | 窗口扫描 / 匹配               | ✅ 方案页临时扫描（Win32 枚举 + 规则引擎 + 指纹；不改动 `runtime/`）                          | 运行时扫描 / 自动接管                             |
-| 截图                          | 🟡 `capture` 模块用于配置期抓窗与 ROI 裁剪；Windows 走持久 WGC 会话（`xcap` 兜底）            | 运行时按实例管理捕获生命周期 / 多窗口会话         |
+| 截图                          | 🟡 持久 WGC 会话 + 扫描/聚焦预热 + `xcap` 兜底；会话上限 5 个（LRU）                          | 运行时按实例管理捕获生命周期                      |
 | 识别                          | 🟡 OCR 引擎池 + 纯文本处理器（原始文本 → 解析字符串 → 目标类型）                              | 运行时 16 项识别 + 模板匹配 + 颜色兜底 + 并行 ROI |
 | 调度                          | 🚧                                                                                            | 前台租约 + 队列 + 看门狗                          |
 | 执行                          | 🚧 `playact` 依赖已声明                                                                       | 行为树编译 / 执行 + 键鼠注入                      |
@@ -378,7 +380,7 @@ struct RuntimeStatus {            // 给 UI 的可序列化快照
 - **前台切换可靠性**：`SetForegroundWindow` 限制、DirectInput / raw input、客户端反自动化；需要最小原型验证。
 - **地图格坐标投影**：classic 锚点 (485,270)、瓦片 48×32；`map_to_internal` 映射的是「锚点 + 瓦片」（≈格子右下角），点击目标语义需实测；跨屏 / 不可见时走小地图或分段。
 - **ROI 基准与自动检测**：ROI 存 1024×768 基准；每实例用 `CaptureGeometry::detect` 自动推断 internal / DPI / canvas_top（Q37 B，不做模板配置）。1366×768 会回退到 1280×720（scale≈1.067），需用真截图验证；客户区非等比拉伸时 ROI 与点击的缩放规则可能不一致。
-- **OCR 性能与内存**：单窗口实测已覆盖（14 引擎稳态约 201.6 MB 工作集、峰值 348.6 MB；截图 1.4 ms、16 项约 141 ms、缓存命中约 4 ms）。5 实例 × 16 项同时识别时，OCR 池共享但有界，仍需验证租约轮转下的尾延迟；多窗口持久捕获会为每个会话增加一帧缓冲与 D3D 资源，需限制同时保持的会话数。
+- **OCR 性能与内存**：单窗口实测已覆盖（14 引擎稳态约 200–212 MB 工作集、峰值 346–349 MB；截图 1.4 ms、16 项约 135–141 ms、缓存命中约 3–4 ms）。5 实例 × 16 项同时识别时，OCR 池共享但有界，仍需验证租约轮转下的尾延迟；多窗口持久捕获会为每个会话增加一帧缓冲与 D3D 资源，当前已限制为 5 个会话并按 LRU 淘汰，运行时仍需按实例管理生命周期。
 - **增量更新**：差分包生成、断点续传、回滚原子性、签名密钥管理。
 - **授权迁移**：HMAC → Ed25519 的序列号 / 许可证格式与存量兼容。
 - **playact 边界**：模型编译到行为树的映射稳定性、宏 / schema 版本。

@@ -4,6 +4,7 @@ import {
   defaultDraft,
   draftFromItem,
   evaluateDraftText,
+  ocrBatchRequests,
   resolveTemplateConfig,
   templateWithConfig,
   withDraftRoi,
@@ -277,5 +278,57 @@ describe('recognition drafts', () => {
       config,
       fallback: { retries: 2, onExhausted: 'unknown' },
     });
+  });
+
+  test('batches OCR drafts and skips template matching or missing ROIs', () => {
+    const roi = { x: 1, y: 2, width: 3, height: 4 };
+    const requests = ocrBatchRequests([
+      {
+        id: 'hp',
+        draft: {
+          dataType: 'number',
+          roi,
+          parse: {
+            method: 'segment',
+            delimiter: '/',
+            segment: 1,
+            stripPrefix: null,
+          },
+        },
+      },
+      {
+        id: 'currentMap',
+        draft: { dataType: 'text', roi: null, parse: null },
+      },
+      {
+        id: 'autoGrind',
+        draft: {
+          dataType: 'boolean',
+          roi,
+          method: {
+            kind: 'templateMatch',
+            templateImage: 'auto_on.png',
+            similarityThreshold: 0.85,
+            colorFallback: null,
+          },
+        },
+      },
+      {
+        id: 'autoLoot',
+        draft: {
+          dataType: 'boolean',
+          roi,
+          method: {
+            kind: 'ocr',
+            parse: { condition: 'notEmpty' },
+          },
+        },
+      },
+    ]);
+
+    expect(requests).toEqual([
+      { item: 'hp', roi },
+      { item: 'autoLoot', roi },
+    ]);
   });
 });

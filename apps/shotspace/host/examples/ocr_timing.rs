@@ -372,9 +372,15 @@ fn compare_strategies(
     let mut otsu_preprocesses = Vec::with_capacity(runs);
     let mut otsu_encodes = Vec::with_capacity(runs);
     let mut otsu_ocrs = Vec::with_capacity(runs);
+    let mut mosaic_totals = Vec::with_capacity(runs);
+    let mut mosaic_splits = Vec::with_capacity(runs);
+    let mut mosaic_preprocesses = Vec::with_capacity(runs);
+    let mut mosaic_encodes = Vec::with_capacity(runs);
+    let mut mosaic_ocrs = Vec::with_capacity(runs);
     let mut old_texts = BTreeMap::new();
     let mut production_texts = BTreeMap::new();
     let mut otsu_texts = BTreeMap::new();
+    let mut mosaic_text = String::new();
 
     for _ in 0..runs {
         let started = Instant::now();
@@ -393,6 +399,15 @@ fn compare_strategies(
         otsu_encodes.push(stages.encode);
         otsu_ocrs.push(stages.ocr);
         otsu_texts = texts;
+
+        let started = Instant::now();
+        let (text, stages) = mosaic_recognize_image(image, rois, pool)?;
+        mosaic_totals.push(started.elapsed());
+        mosaic_splits.push(stages.split);
+        mosaic_preprocesses.push(stages.preprocess);
+        mosaic_encodes.push(stages.encode);
+        mosaic_ocrs.push(stages.ocr);
+        mosaic_text = text;
     }
 
     println!("\n{label}（同一帧，不含截图；{runs} 次中位数）：");
@@ -411,6 +426,20 @@ fn compare_strategies(
         median(&mut otsu_preprocesses),
         median(&mut otsu_encodes),
         median(&mut otsu_ocrs)
+    );
+    let production_joined = production_texts
+        .values()
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" ");
+    println!(
+        "  ROI 拼图 → 单次 OCR：{:.1} ms（切分 {:.1} / 灰度 {:.1} / 编码 {:.1} / OCR {:.1}）· 文本与逐 ROI 一致：{}",
+        median(&mut mosaic_totals),
+        median(&mut mosaic_splits),
+        median(&mut mosaic_preprocesses),
+        median(&mut mosaic_encodes),
+        median(&mut mosaic_ocrs),
+        normalized(&mosaic_text) == normalized(&production_joined)
     );
     println!(
         "  characterPosition：旧={} │ 生产={} │ Otsu={}",
@@ -515,6 +544,65 @@ fn roi_first_recognize_image(
     stages.ocr = ocr_start.elapsed();
 
     Ok((texts, stages))
+}
+
+/// 策略 D：把所有 ROI 灰度图纵向拼成一张图，只调用一次 OCR。
+fn mosaic_recognize_image(
+    image: &image::RgbaImage,
+    rois: &[RoiSpec],
+    pool: &OcrPool,
+) -> Result<(String, StageTimes), String> {
+    let mut stages = StageTimes::default();
+    if rois.is_empty() {
+        return Ok((String::new(), stages));
+    }
+    let geometry = CaptureGeometry::detect(image.width(), image.height());
+
+    let split_start = Instant::now();
+    let mut crops = Vec::with_capacity(rois.len());
+    for roi in rois {
+        let region = geometry.roi_to_region(roi.rect);
+        let x = region.x.min(image.width().saturating_sub(1));
+        let y = region.y.min(image.height().saturating_sub(1));
+        let width = region.width.min(image.width().saturating_sub(x)).max(1);
+        let height = region.height.min(image.height().saturating_sub(y)).max(1);
+        crops.push(image::imageops::crop_imm(image, x, y, width, height).to_image());
+    }
+    stages.split = split_start.elapsed();
+
+    let preprocess_start = Instant::now();
+    let processed = crops.iter().map(grayscale_only).collect::<Vec<_>>();
+    stages.preprocess = preprocess_start.elapsed();
+
+    let gap = 8u32;
+    let width = processed
+        .iter()
+        .map(image::RgbaImage::width)
+        .max()
+        .unwrap_or(1);
+    let height = processed.iter().map(image::RgbaImage::height).sum::<u32>()
+        + gap * (processed.len().saturating_sub(1) as u32);
+    let mut mosaic =
+        image::RgbaImage::from_pixel(width, height.max(1), image::Rgba([255, 255, 255, 255]));
+    let mut offset = 0u32;
+    for crop in &processed {
+        image::imageops::replace(&mut mosaic, crop, 0, i64::from(offset));
+        offset += crop.height() + gap;
+    }
+
+    let encode_start = Instant::now();
+    let png = capture::encode_region(&mosaic, Region::new(0, 0, width, height))?;
+    stages.encode = encode_start.elapsed();
+
+    let ocr_start = Instant::now();
+    let text = pool.recognize_png(png)?;
+    stages.ocr = ocr_start.elapsed();
+
+    Ok((text, stages))
+}
+
+fn normalized(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn grayscale_otsu(image: &image::RgbaImage) -> image::RgbaImage {
