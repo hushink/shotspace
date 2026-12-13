@@ -83,6 +83,7 @@ export interface PlanSummary {
 }
 
 export interface PlanDetail extends PlanSummary {
+  ordinal: number;
   routes: number;
   updatedAt: string;
 }

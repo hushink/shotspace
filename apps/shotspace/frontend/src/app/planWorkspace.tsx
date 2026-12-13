@@ -4,6 +4,7 @@ import type { Plan } from './planTypes';
 export type PlanWorkspaceValue = {
   plan: Plan;
   planId: string;
+  ordinal: number;
   refresh: () => Promise<void>;
   run: (action: () => Promise<unknown>, success: string) => Promise<boolean>;
   toastError: (message: string) => void;

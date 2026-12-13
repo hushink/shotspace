@@ -8,6 +8,7 @@ import {
   within,
 } from '@testing-library/react';
 import App from '../src/App';
+import { PRIMARY_PLAN_ID } from './fixtures/plans';
 
 afterEach(() => {
   cleanup();
@@ -85,6 +86,17 @@ describe('plan pages', () => {
     ).toBeInTheDocument();
     expect(screen.getByText('识别项')).toBeInTheDocument();
     expect(screen.getByText('复古通用')).toBeInTheDocument();
+  });
+
+  test('shows the plan order index instead of the raw plan id', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('planBinding');
+
+    const card = screen.getByText('主号日常').closest('button');
+    expect(card).not.toBeNull();
+    expect(within(card as HTMLElement).getByText('01')).toBeInTheDocument();
+    expect(within(card as HTMLElement).queryByText(PRIMARY_PLAN_ID)).toBeNull();
   });
 
   test('opens the route dialog from the routes page', async () => {

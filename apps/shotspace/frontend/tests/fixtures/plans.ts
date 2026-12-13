@@ -151,7 +151,11 @@ function routes(): Route[] {
   ];
 }
 
-export function makePlanFixture(id = '01', name = '主号日常'): Plan {
+export const PRIMARY_PLAN_ID = 'plan-3fe80f36-5bf0-4c89-8489-9a0dbc771dc3';
+export const SECONDARY_PLAN_ID = 'plan-8a91c2d4-7f3e-4b10-a5d6-2c9e4f1a7b30';
+export const THIRD_PLAN_ID = 'plan-c4e7a1b2-9d38-4f60-b8e2-5a1c7d3f9e04';
+
+export function makePlanFixture(id = PRIMARY_PLAN_ID, name = '主号日常'): Plan {
   const purchase: PurchaseItems = {
     autoPurchase: true,
     refreshIntervalSeconds: 30,
@@ -341,9 +345,9 @@ export function createMockPlanApi() {
 
 export function createMockInvoke() {
   const plans = new Map<string, Plan>([
-    ['01', makePlanFixture('01', '主号日常')],
-    ['02', makePlanFixture('02', '夜间挂机')],
-    ['03', makePlanFixture('03', '打宝专线')],
+    [PRIMARY_PLAN_ID, makePlanFixture(PRIMARY_PLAN_ID, '主号日常')],
+    [SECONDARY_PLAN_ID, makePlanFixture(SECONDARY_PLAN_ID, '夜间挂机')],
+    [THIRD_PLAN_ID, makePlanFixture(THIRD_PLAN_ID, '打宝专线')],
   ]);
 
   return async (command: string, args: Record<string, unknown> = {}) => {

@@ -80,15 +80,20 @@ function formatClock(value: number) {
   });
 }
 
-function toPlanDetail(plan: Plan): PlanDetail {
+function toPlanDetail(plan: Plan, ordinal: number): PlanDetail {
   return {
     id: plan.id,
+    ordinal,
     name: plan.name,
     instances: 0,
     routes: plan.routePlan.routes.length,
     enabled: plan.enabled,
     updatedAt: formatClock(plan.updatedAt),
   };
+}
+
+function formatOrdinal(value: number) {
+  return String(value).padStart(2, '0');
 }
 
 const stageKindLabels: Record<StageKind, string> = {
@@ -273,7 +278,7 @@ function PlanSidebar({
                 fontSize="9.5px"
                 color={active ? 'gold' : 'textFaint'}
               >
-                {plan.id}
+                {formatOrdinal(plan.ordinal)}
               </MonoText>
               <Box position="absolute" left="35px" top="11px">
                 <Text
@@ -910,8 +915,9 @@ function RulesSection({
   onBack: () => void;
   onNavigate: (section: PlanSection) => void;
 }) {
-  const { plan, run } = usePlanWorkspace();
+  const { plan, run, ordinal } = usePlanWorkspace();
   const { pushToast } = useToast();
+  const planLabel = formatOrdinal(ordinal);
   const [tab] = useState<'binding'>('binding');
   const [groups, setGroups] = useState(plan.windowBinding.matchRules.groups);
   useEffect(() => {
@@ -974,7 +980,7 @@ function RulesSection({
             </Text>
           </Flex>
           <Text fontSize="12px" color="textSub" mt="9px">
-            方案 {plan.id} · 命中即自动接管 · 规则变化实时重算
+            方案 {planLabel} · 命中即自动接管 · 规则变化实时重算
           </Text>
         </Box>
         <Flex gap="9px" align="center" pb="3px">
@@ -1238,7 +1244,7 @@ function RulesSection({
                   表达式预览
                 </Text>
                 <Text fontSize="8.5px" color="textFaint">
-                  方案 {plan.id} · 命中即自动接管 · 规则变化实时重算
+                  方案 {planLabel} · 命中即自动接管 · 规则变化实时重算
                 </Text>
                 <Box flex="1" />
                 <Text fontSize="8.5px" color="textFaint">
@@ -3082,7 +3088,7 @@ export function PlanPage({
     isError,
     error,
   } = useQuery(planLibraryQuery);
-  const plans = library.map(toPlanDetail);
+  const plans = library.map((plan, index) => toPlanDetail(plan, index + 1));
   const [selectedPlan, setSelectedPlan] = useState(planId);
   const [planMenu, setPlanMenu] = useState<{
     plan: PlanDetail;
@@ -3287,6 +3293,8 @@ export function PlanPage({
   }
 
   const baseMeta = sectionMeta[section];
+  const planOrdinal = plans.find((item) => item.id === plan.id)?.ordinal ?? 1;
+  const planLabel = formatOrdinal(planOrdinal);
   const groups = plan.windowBinding.matchRules.groups;
   const conditionCount = groups.reduce(
     (total, group) => total + group.conditions.length,
@@ -3301,12 +3309,12 @@ export function PlanPage({
     .map((route) => `${route.name}${route.enabled ? '' : '（关闭）'}`)
     .join(' → ');
   const subtitleBySection: Record<PlanSection, string> = {
-    binding: `方案 ${plan.id} · ${groups.length} 组匹配规则 · ${conditionCount} 条条件 · ${plan.routePlan.routes.length} 条路线`,
-    rules: `方案 ${plan.id} · ${groups.length} 组 · ${conditionCount} 条条件 · 规则变化实时重算`,
+    binding: `方案 ${planLabel} · ${groups.length} 组匹配规则 · ${conditionCount} 条条件 · ${plan.routePlan.routes.length} 条路线`,
+    rules: `方案 ${planLabel} · ${groups.length} 组 · ${conditionCount} 条条件 · 规则变化实时重算`,
     templates: `${plan.mapTemplates.length} 个模板 · 默认「${defaultTemplate?.name ?? '未设置'}」 · 共 ${overrideCount} 项覆盖`,
-    routes: `方案 ${plan.id} · ${routeNames || '尚未添加路线'} · 线内环节固定顺序`,
-    purchase: `方案 ${plan.id} · ${plan.purchaseItems.items.length} 项补货规则 · 自动购买${plan.purchaseItems.autoPurchase ? '开启' : '关闭'}`,
-    settings: `方案 ${plan.id} · 回城与周期参数 · 运行 ${plan.otherSettings.runCycle.runMinutes} 分 / 休息 ${plan.otherSettings.runCycle.restMinutes} 分`,
+    routes: `方案 ${planLabel} · ${routeNames || '尚未添加路线'} · 线内环节固定顺序`,
+    purchase: `方案 ${planLabel} · ${plan.purchaseItems.items.length} 项补货规则 · 自动购买${plan.purchaseItems.autoPurchase ? '开启' : '关闭'}`,
+    settings: `方案 ${planLabel} · 回城与周期参数 · 运行 ${plan.otherSettings.runCycle.runMinutes} 分 / 休息 ${plan.otherSettings.runCycle.restMinutes} 分`,
   };
   const hintBySection: Record<PlanSection, string> = {
     binding: `${groups.length} 组规则 · 改动即时生效`,
@@ -3326,6 +3334,7 @@ export function PlanPage({
   const workspace: PlanWorkspaceValue = {
     plan,
     planId: plan.id,
+    ordinal: planOrdinal,
     refresh,
     run,
     toastError,
