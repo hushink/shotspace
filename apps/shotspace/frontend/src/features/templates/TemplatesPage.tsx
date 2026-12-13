@@ -2357,7 +2357,9 @@ export function TemplatesSection() {
             : 'none');
         const colorText =
           result.colorRatio == null
-            ? '颜色未启用'
+            ? matchedBy === 'color'
+              ? '颜色兜底命中'
+              : '颜色未启用'
             : `颜色占比 ${(result.colorRatio * 100).toFixed(1)}%`;
         const note =
           matchedBy === 'similarity'
