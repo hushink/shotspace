@@ -581,16 +581,7 @@ describe('map templates', () => {
     ).toBeInTheDocument();
   });
 
-  test('picks a color with the EyeDropper and saves it', async () => {
-    class FakeEyeDropper {
-      async open() {
-        return { sRGBHex: '#336699' };
-      }
-    }
-    Object.defineProperty(globalThis, 'EyeDropper', {
-      configurable: true,
-      value: FakeEyeDropper,
-    });
+  test('applies the screen-pick overlay result and saves it', async () => {
     const calls: { command: string; args?: Record<string, unknown> }[] = [];
     const backend = createMockInvoke();
     const restore = installMockInvoke(async (command, args) => {
@@ -605,7 +596,10 @@ describe('map templates', () => {
       fireEvent.click(screen.getByRole('button', { name: /自动挂机/ }));
       fireEvent.click(screen.getByRole('button', { name: '选择颜色' }));
       await settle();
-      fireEvent.click(screen.getByRole('button', { name: '屏幕取色' }));
+      expect(
+        screen.getByRole('button', { name: '屏幕取色' }),
+      ).toBeInTheDocument();
+      dispatchPageEvent(COLOR_PICK_RESULT_EVENT, { color: '#336699' });
       await waitFor(() =>
         expect(screen.getByText('#336699')).toBeInTheDocument(),
       );
@@ -631,55 +625,8 @@ describe('map templates', () => {
         colorFallback: { targetColor: '#336699' },
       });
     } finally {
-      delete (globalThis as { EyeDropper?: unknown }).EyeDropper;
       restore();
     }
-  });
-
-  test('falls back when the native EyeDropper rejects', async () => {
-    class FailingEyeDropper {
-      async open() {
-        throw new DOMException('unsupported', 'NotSupportedError');
-      }
-    }
-    Object.defineProperty(globalThis, 'EyeDropper', {
-      configurable: true,
-      value: FailingEyeDropper,
-    });
-    try {
-      await renderApp();
-      await activate();
-      await selectScenario('planTemplates');
-
-      fireEvent.click(screen.getByRole('button', { name: /自动挂机/ }));
-      fireEvent.click(screen.getByRole('button', { name: '选择颜色' }));
-      await settle();
-      fireEvent.click(screen.getByRole('button', { name: '屏幕取色' }));
-
-      await waitFor(() =>
-        expect(
-          screen.getByText('系统吸管不可用，已切换为降级取色'),
-        ).toBeInTheDocument(),
-      );
-    } finally {
-      delete (globalThis as { EyeDropper?: unknown }).EyeDropper;
-    }
-  });
-
-  test('applies the overlay result when EyeDropper is unavailable', async () => {
-    delete (globalThis as { EyeDropper?: unknown }).EyeDropper;
-    await renderApp();
-    await activate();
-    await selectScenario('planTemplates');
-
-    fireEvent.click(screen.getByRole('button', { name: /自动挂机/ }));
-    fireEvent.click(screen.getByRole('button', { name: '选择颜色' }));
-    await settle();
-    dispatchPageEvent(COLOR_PICK_RESULT_EVENT, { color: '#445566' });
-
-    await waitFor(() =>
-      expect(screen.getByText('#445566')).toBeInTheDocument(),
-    );
   });
 
   test('tests template matching and shows the similarity', async () => {

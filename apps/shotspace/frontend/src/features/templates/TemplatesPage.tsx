@@ -1048,6 +1048,17 @@ function TemplateMatchCard({
   };
 
   const pickScreenColor = async () => {
+    if (isTauriWindow()) {
+      onToast('正在打开屏幕取色叠层…');
+      const opened = await Promise.race([
+        openColorPickOverlay(),
+        new Promise<boolean>((resolve) =>
+          window.setTimeout(() => resolve(false), 4000),
+        ),
+      ]);
+      if (opened) return;
+      onToast('取色叠层打开失败，尝试系统吸管');
+    }
     const ctor = (
       window as unknown as {
         EyeDropper?: new () => {
@@ -1063,17 +1074,11 @@ function TemplateMatchCard({
       } catch (cause) {
         const name = cause instanceof DOMException ? cause.name : String(cause);
         if (name === 'AbortError') return;
-        onToast('系统吸管不可用，已切换为降级取色');
+        onToast('系统吸管不可用');
       }
-    }
-    if (!isTauriWindow()) {
-      onToast('当前环境不支持屏幕取色');
       return;
     }
-    const opened = await openColorPickOverlay();
-    if (!opened) {
-      onToast('无法打开屏幕取色叠层');
-    }
+    onToast('当前环境不支持屏幕取色');
   };
 
   const changeColor = (value: string) => {
