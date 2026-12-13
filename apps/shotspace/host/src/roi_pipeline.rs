@@ -193,7 +193,7 @@ impl TemplateMatchRecognizer {
         }
         if let Some(fallback) = &self.color_fallback {
             let ratio = color_ratio(crop, fallback);
-            if ratio >= fallback.min_pixel_ratio {
+            if ratio > 0.0 {
                 return TemplateMatchEvaluation {
                     matched: true,
                     similarity,
@@ -856,5 +856,27 @@ mod tests {
         assert!(evaluation.matched);
         assert_eq!(evaluation.source, MatchSource::Color);
         assert_eq!(evaluation.color_ratio, Some(1.0));
+    }
+
+    #[test]
+    fn color_fallback_matches_with_a_single_pixel() {
+        let recognizer = TemplateMatchRecognizer::new(
+            solid_image([0, 200, 0, 255]),
+            0.99,
+            Some(ColorFallback {
+                target_color: "#C80A0A".into(),
+                tolerance: 0,
+                min_pixel_ratio: 0.5,
+            }),
+        )
+        .expect("模板配置有效");
+        let mut crop = RgbaImage::from_pixel(100, 100, Rgba([0, 0, 0, 255]));
+        crop.put_pixel(50, 50, Rgba([200, 10, 10, 255]));
+
+        let evaluation = recognizer.evaluate(&crop);
+
+        assert!(evaluation.matched);
+        assert_eq!(evaluation.source, MatchSource::Color);
+        assert_eq!(evaluation.color_ratio, Some(0.0001));
     }
 }

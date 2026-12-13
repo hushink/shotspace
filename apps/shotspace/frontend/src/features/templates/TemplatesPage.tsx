@@ -1196,7 +1196,7 @@ function TemplateMatchCard({
                   ? (colorFallback ?? {
                       targetColor: '#78B492',
                       tolerance: 12,
-                      minPixelRatio: 0.03,
+                      minPixelRatio: 0,
                     })
                   : null,
               })
@@ -1219,10 +1219,7 @@ function TemplateMatchCard({
               扫描范围
             </Text>
             <Text fontSize="9.5px" lineHeight="14px" color="textMain">
-              整个 ROI · 命中像素 ≥{' '}
-              {colorFallback
-                ? `${Math.round(colorFallback.minPixelRatio * 100)}%`
-                : '—'}
+              整个 ROI · {colorFallback ? '任意命中像素即可' : '未启用'}
             </Text>
           </Flex>
           <Flex
@@ -2355,12 +2352,16 @@ export function TemplatesSection() {
               ? 'similarity'
               : 'color'
             : 'none');
+        const colorRatio = result.colorRatio;
+        const percent = (colorRatio ?? 0) * 100;
         const colorText =
-          result.colorRatio == null
+          colorRatio == null
             ? matchedBy === 'color'
               ? '颜色兜底命中'
               : '颜色未启用'
-            : `颜色占比 ${(result.colorRatio * 100).toFixed(1)}%`;
+            : colorRatio > 0 && percent < 0.1
+              ? '颜色命中（占比 <0.1%）'
+              : `颜色占比 ${percent.toFixed(1)}%`;
         const note =
           matchedBy === 'similarity'
             ? `相似度 ${result.similarity.toFixed(3)}`
