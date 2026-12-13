@@ -2348,14 +2348,21 @@ export function TemplatesSection() {
           draft.roi,
           draft.method,
         );
+        const matchedBy =
+          result.matchedBy ??
+          (result.matched
+            ? result.similarity >= draft.method.similarityThreshold
+              ? 'similarity'
+              : 'color'
+            : 'none');
         const colorText =
           result.colorRatio == null
             ? '颜色未启用'
             : `颜色占比 ${(result.colorRatio * 100).toFixed(1)}%`;
         const note =
-          result.matchedBy === 'similarity'
+          matchedBy === 'similarity'
             ? `相似度 ${result.similarity.toFixed(3)}`
-            : result.matchedBy === 'color'
+            : matchedBy === 'color'
               ? colorText
               : `相似度 ${result.similarity.toFixed(3)} · ${colorText}`;
         setTestResults((previous) => ({
