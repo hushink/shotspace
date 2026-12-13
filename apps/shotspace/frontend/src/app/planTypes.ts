@@ -104,8 +104,7 @@ export interface RecognitionTestResult {
 }
 
 export type RawRecognition =
-  | { kind: 'text'; text: string }
-  | { kind: 'boolean'; matched: boolean };
+  { kind: 'text'; text: string } | { kind: 'boolean'; matched: boolean };
 
 export interface RecognitionRoiRequest {
   item: RecognitionItemId;

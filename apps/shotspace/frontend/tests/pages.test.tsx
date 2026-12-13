@@ -724,11 +724,7 @@ describe('map templates', () => {
           }),
         ]),
       );
-      expect(batch?.items).toEqual(
-        expect.arrayContaining([
-          'hp',
-        ]),
-      );
+      expect(batch?.items).toEqual(expect.arrayContaining(['hp']));
       expect(calls.some((call) => call.command === 'ocr_region')).toBe(false);
       expect(
         calls.find((call) => call.command === 'evaluate_recognition')?.args,

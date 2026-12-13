@@ -160,7 +160,10 @@ export function ocrBatchRequests(
   return entries.flatMap(({ id, draft }) => {
     const roi = draft.roi;
     if (!roi || roi.width <= 0 || roi.height <= 0) return [];
-    if (draft.dataType === 'boolean' && draft.method?.kind === 'templateMatch') {
+    if (
+      draft.dataType === 'boolean' &&
+      draft.method?.kind === 'templateMatch'
+    ) {
       return [];
     }
     return [{ item: id, roi }];
