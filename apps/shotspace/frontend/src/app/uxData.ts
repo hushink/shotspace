@@ -2,26 +2,29 @@ import type { StatusExample, ToastExample } from './types';
 
 export const toastExamples: ToastExample[] = [
   {
-    message: '窗口 01 已绑定 · 已载入方案 05（20 步）',
-    time: '刚刚 · 自动保存',
+    message: '路线 03「打宝专线」已保存',
+    description: '改动已作用于实例 01 – 03',
     action: '撤销',
+    tone: 'jade',
   },
   {
-    message: '步骤 05 失败 · 3 秒后自动重试（2/3）',
-    time: '刚刚 · 自动保存',
-    action: '处理',
+    message: '步骤 05 未命中「传送员」',
+    description: '重试 2/3 · 3 秒后继续',
+    action: '重试',
+    tone: 'red',
   },
   {
-    message: '已复制「夜间挂机」为「夜间挂机 2」',
-    time: '刚刚 · 可在窗口绑定中分配',
-    action: '撤销',
+    message: '窗口 05 尺寸不匹配（1024 × 768）',
+    description: '识别区域可能偏移，建议重新圈选',
+    action: '重录',
+    tone: 'amber',
   },
   {
-    message: '方案数量已达上限 20，先删除不用的方案',
-    time: '刚刚 · 未写入任何改动',
-    action: '去清理',
+    message: 'v1.5.0 已就绪',
+    description: '关闭助手后安装，约 12 MB',
+    action: '立即更新',
+    tone: 'blue',
   },
-  { message: '服务已暂停 · 全部实例停止', time: '21:06:02', action: '撤销' },
 ];
 
 export const statusMatrix: StatusExample[] = [

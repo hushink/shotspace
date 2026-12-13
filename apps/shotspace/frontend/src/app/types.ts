@@ -136,10 +136,13 @@ export interface RecognitionItemRow {
   config?: RecognitionConfig;
 }
 
+export type ToastTone = 'jade' | 'red' | 'amber' | 'blue';
+
 export interface ToastExample {
   message: string;
-  time: string;
+  description: string;
   action?: string;
+  tone: ToastTone;
 }
 
 export interface StatusExample {

@@ -11,7 +11,7 @@ import {
   Tag,
   type TagTone,
 } from '../../components/ui/Primitives';
-import { useToast } from '../../components/ui/Toast';
+import { ToastCard, useToast } from '../../components/ui/Toast';
 import { RouteDialog, StageDialog } from '../plans/PlanDialogs';
 
 const statusTone: Record<string, TagTone> = {
@@ -110,38 +110,26 @@ export function FeedbackPage() {
                 color="gold"
                 cursor="pointer"
                 onClick={() =>
-                  pushToast(toastExamples[0].message, { action: '撤销' })
+                  pushToast(toastExamples[0].message, {
+                    tone: toastExamples[0].tone,
+                    description: toastExamples[0].description,
+                    action: toastExamples[0].action,
+                  })
                 }
               >
                 触发示例 Toast
               </chakra.button>
             </Flex>
-            {toastExamples.slice(0, 3).map((toast) => (
-              <Flex
+            {toastExamples.map((toast) => (
+              <ToastCard
                 key={toast.message}
-                justify="space-between"
-                align="center"
-                gap="10px"
-                minH="46px"
-                px="12px"
-                py="8px"
-                bg="ink"
-                borderWidth="1px"
-                borderColor="line"
-              >
-                <Flex align="center" gap="8px" minW="0">
-                  <Box boxSize="5px" borderRadius="full" bg="jade" />
-                  <Box minW="0">
-                    <Text fontSize="10px" color="textMain" truncate>
-                      {toast.message}
-                    </Text>
-                    <MonoText fontSize="8.5px" color="textFaint">
-                      {toast.time}
-                    </MonoText>
-                  </Box>
-                </Flex>
-                {toast.action ? <Tag tone="gold">{toast.action}</Tag> : null}
-              </Flex>
+                title={toast.message}
+                description={toast.description}
+                tone={toast.tone}
+                action={toast.action}
+                onClose={() => undefined}
+                width="100%"
+              />
             ))}
 
             <Flex align="center" gap="8px" height="20px" mt="2px">

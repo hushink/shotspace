@@ -53,7 +53,7 @@
 | shotspace host  | ✅ `plan/` 域模型、`runtime/` 运行态、`db.rs` 方案持久化、`tray.rs` 托盘；命令层含方案 CRUD；未依赖 `license-core`                                                                                                                                    |
 | keygen host     | ✅ SeaORM 2 + sqlx-sqlite + 8 个业务命令 + 签发/导入导出/验签                                                                                                                                                                                         |
 | license-core    | ✅ HMAC-SHA256 + 机器码 + 套餐（待换 Ed25519）                                                                                                                                                                                                        |
-| 测试            | 208 个默认运行的 Rust（shotspace 155：plan 52 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 4 / recognition 7 / commands 8 / roi_pipeline 15 / template_store 3；legend-coords 33；license-core 10；keygen 10）；前端 21 keygen + 101 shotspace |
+| 测试            | 208 个默认运行的 Rust（shotspace 155：plan 52 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 4 / recognition 7 / commands 8 / roi_pipeline 15 / template_store 3；legend-coords 33；license-core 10；keygen 10）；前端 21 keygen + 111 shotspace |
 
 ### 3.2 已声明但未落地
 
@@ -192,6 +192,7 @@ PP-OCRv6 检测配置固定为 `limit_type = "max"`、`limit_side_len = 960`：�
 - **轮转** 🎯：顺序 / 随机；路线可设生效时段；无限循环；失败重试 2 次；`Slot 覆盖` = 允许路线覆盖窗口槽位分配 🧭；AI 择优暂缓（枚举保留占位，UI 不暴露）。
 - **playact** 🧭：加载方案时把模型编译成行为树——路线轮转 = 选择器 / 序列，环节 = 序列，步骤 = 动作节点 + 条件节点；playact 只执行与推进状态，不做持久化；UI 是唯一编辑入口。
 - **轮次**：一轮 = 一条路线的一次执行；轮转概览显示各路线环节进度；一轮结束写事件、进入下一路线。
+- **步骤录制** 🎯：坐标为地图格；键鼠录制使用 `@tanstack/react-hotkeys` 的 `KeyStateTracker` 捕获按键按下 / 抬起，并监听鼠标左 / 中键；相邻操作间隔 ≥50 ms 时写入 `delay` 事件。ESC 与鼠标右键取消，点击「结束录制」提交；录制结束自动生成或覆盖步骤。
 
 ### 4.6 持久化、日志与检查点
 
@@ -211,6 +212,7 @@ PP-OCRv6 检测配置固定为 `limit_type = "max"`、`limit_side_len = 960`：�
 - 托盘图标主体恒为墨玉色「传」，右上角状态点变色；状态优先级：异常 > 待运行 > 运行中 > 已暂停 > 未接管。
 - 右键菜单：打开工作台 / 全部开始 / 全部暂停 / 停止全部 / 设置 / 授权管理 / 关于 / 退出；未激活时除授权、关于、退出外全部置灰。
 - 单击显示 / 隐藏主窗，双击打开工作台，关闭最小化到托盘；系统通知可直达对应窗口并带操作按钮。🚧
+- 应用内 Toast 统一四色规范：成功 / 失败 / 警告 / 提示，左侧色条 + 圆形图标 + 标题 / 说明 + 动作 + 关闭。
 
 ### 4.9 实例隔离与故障边界
 

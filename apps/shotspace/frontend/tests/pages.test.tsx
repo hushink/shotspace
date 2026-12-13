@@ -1024,7 +1024,7 @@ describe('update, feedback, tray and brand', () => {
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '触发示例 Toast' }));
     expect(
-      screen.getAllByText('窗口 01 已绑定 · 已载入方案 05（20 步）').length,
+      screen.getAllByText('路线 03「打宝专线」已保存').length,
     ).toBeGreaterThan(0);
 
     fireEvent.click(screen.getByRole('button', { name: '删除步骤 2' }));

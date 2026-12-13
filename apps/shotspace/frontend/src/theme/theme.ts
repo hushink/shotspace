@@ -65,6 +65,8 @@ const config = defineConfig({
         amberWash: { value: '#221A0F' },
         red: { value: '#C75841' },
         redWash: { value: '#241411' },
+        blue: { value: '#6E8FB8' },
+        blueWash: { value: '#131A22' },
       },
       fonts: {
         heading: { value: serif },
