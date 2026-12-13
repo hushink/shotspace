@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from '@rstest/core';
+import { afterEach, describe, expect, rs, test } from '@rstest/core';
 import {
   act,
   cleanup,
@@ -10,6 +10,7 @@ import {
 } from '@testing-library/react';
 import App from '../src/App';
 import type { MapTemplate } from '../src/app/planTypes';
+import { ROI_RESULT_EVENT } from '../src/app/roiOverlay';
 import {
   createMockInvoke,
   defaultPlans,
@@ -17,8 +18,38 @@ import {
   PRIMARY_PLAN_ID,
 } from './fixtures/plans';
 
+type PageEventListener = (event: { payload: unknown }) => void;
+
+rs.mock('@tauri-apps/api/event', () => {
+  const listeners = new Map<string, Set<PageEventListener>>();
+  (globalThis as { __pageListeners?: typeof listeners }).__pageListeners =
+    listeners;
+  return {
+    listen: async (event: string, listener: PageEventListener) => {
+      const group = listeners.get(event) ?? new Set<PageEventListener>();
+      group.add(listener);
+      listeners.set(event, group);
+      return () => group.delete(listener);
+    },
+    emitTo: async () => undefined,
+  };
+});
+
+function pageListeners() {
+  return (
+    globalThis as { __pageListeners?: Map<string, Set<PageEventListener>> }
+  ).__pageListeners;
+}
+
+function dispatchPageEvent(event: string, payload: unknown) {
+  for (const listener of pageListeners()?.get(event) ?? []) {
+    listener({ payload });
+  }
+}
+
 afterEach(() => {
   cleanup();
+  pageListeners()?.clear();
 });
 
 async function settle() {
@@ -571,7 +602,7 @@ describe('map templates', () => {
     }
   });
 
-  test('tests recognition with the current form config', async () => {
+  test('fills the OCR text into the test value and parses it', async () => {
     const calls: { command: string; args?: Record<string, unknown> }[] = [];
     const backend = createMockInvoke();
     const restore = installMockInvoke(async (command, args) => {
@@ -585,20 +616,99 @@ describe('map templates', () => {
 
       fireEvent.click(screen.getByRole('button', { name: /总HP/ }));
       fireEvent.click(screen.getByRole('button', { name: '测试识别' }));
-      await settle();
+      await waitFor(() =>
+        expect(
+          screen.getByText('原始文本：21139406/21139406'),
+        ).toBeInTheDocument(),
+      );
 
-      const test = calls.find((call) => call.command === 'test_recognition');
-      expect(test?.args).toMatchObject({
+      expect(
+        calls.find((call) => call.command === 'ocr_region')?.args,
+      ).toMatchObject({
         id: PRIMARY_PLAN_ID,
+        roi: { width: 100, height: 28 },
+      });
+      expect(
+        calls.find((call) => call.command === 'evaluate_recognition')?.args,
+      ).toMatchObject({
+        text: '21139406/21139406',
         config: {
           dataType: 'number',
           parse: { method: 'segment' },
         },
       });
-      expect(screen.getByText('原始文本：21139406')).toBeInTheDocument();
+      expect(screen.getByLabelText('测试值')).toHaveValue('21139406/21139406');
     } finally {
       restore();
     }
+  });
+
+  test('re-parses when the test value changes', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('planTemplates');
+
+    fireEvent.click(screen.getByRole('button', { name: /总HP/ }));
+    fireEvent.click(screen.getByRole('button', { name: '测试识别' }));
+    await waitFor(() =>
+      expect(screen.getByLabelText('测试值')).toHaveValue('21139406/21139406'),
+    );
+
+    fireEvent.change(screen.getByLabelText('测试值'), {
+      target: { value: '111/9876' },
+    });
+    await waitFor(() =>
+      expect(screen.getByText('原始文本：111/9876')).toBeInTheDocument(),
+    );
+    expect(screen.getByText('9876')).toBeInTheDocument();
+  });
+
+  test('re-parses the test value when the parse rule changes', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('planTemplates');
+
+    fireEvent.click(screen.getByRole('button', { name: /总HP/ }));
+    fireEvent.click(screen.getByRole('button', { name: '测试识别' }));
+    await waitFor(() =>
+      expect(screen.getByLabelText('测试值')).toHaveValue('21139406/21139406'),
+    );
+
+    fireEvent.change(screen.getByLabelText('测试值'), {
+      target: { value: '111/222' },
+    });
+    await waitFor(() =>
+      expect(screen.getByText('原始文本：111/222')).toBeInTheDocument(),
+    );
+    expect(screen.getByText('222')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('段序'), {
+      target: { value: '1' },
+    });
+    await waitFor(() =>
+      expect(screen.getByText('原始文本：111/222')).toBeInTheDocument(),
+    );
+    expect(screen.getByText('111')).toBeInTheDocument();
+  });
+
+  test('recognizes and parses immediately after ROI recording', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('planTemplates');
+    fireEvent.click(screen.getByRole('button', { name: /总HP/ }));
+    await settle();
+
+    dispatchPageEvent(ROI_RESULT_EVENT, {
+      itemId: 'maxHp',
+      rect: { x: 18, y: 812, width: 100, height: 28 },
+    });
+
+    await waitFor(() =>
+      expect(screen.getByLabelText('测试值')).toHaveValue('21139406/21139406'),
+    );
+    expect(screen.getByText('原始文本：21139406/21139406')).toBeInTheDocument();
+    expect(screen.getByText('X 18 · Y 812 · W 100 · H 28')).toBeInTheDocument();
+    expect(screen.getByText('识别成功：21139406')).toBeInTheDocument();
   });
 
   test('requires an ROI before testing recognition', async () => {

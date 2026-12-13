@@ -3,6 +3,7 @@ import {
   configFromDraft,
   defaultDraft,
   draftFromItem,
+  evaluateDraftText,
   templateWithConfig,
   withDraftRoi,
 } from '../src/app/templateDraft';
@@ -96,6 +97,106 @@ describe('recognition drafts', () => {
   test('refuses to save before an ROI is recorded', () => {
     const result = configFromDraft(defaultDraft('text'));
     expect(result).toEqual({ ok: false, error: '请先在实例窗口圈选 ROI' });
+  });
+
+  test('tests the current draft and returns the parsed value', async () => {
+    const calls: unknown[] = [];
+    const draft = {
+      dataType: 'number' as const,
+      roi: { x: 10, y: 20, width: 30, height: 40 },
+      parse: {
+        method: 'segment' as const,
+        delimiter: '/',
+        segment: 2,
+        stripPrefix: null,
+      },
+    };
+
+    const outcome = await evaluateDraftText(
+      draft,
+      '1/99',
+      async (config, text) => {
+        calls.push({ config, text });
+        return { rawText: text, value: '99', matched: null };
+      },
+    );
+
+    expect(outcome).toEqual({
+      ok: true,
+      result: { rawText: '1/99', value: '99', matched: null },
+    });
+    expect(calls).toEqual([
+      {
+        config: {
+          dataType: 'number',
+          roi: draft.roi,
+          parse: draft.parse,
+        },
+        text: '1/99',
+      },
+    ]);
+  });
+
+  test('does not test an incomplete draft', async () => {
+    let called = false;
+    const outcome = await evaluateDraftText(
+      {
+        dataType: 'text',
+        roi: { x: 10, y: 20, width: 30, height: 40 },
+        parse: null,
+      },
+      '任意文字',
+      async () => {
+        called = true;
+        return { rawText: '', value: '', matched: null };
+      },
+    );
+
+    expect(outcome).toEqual({ ok: false, error: '请选择解析方式' });
+    expect(called).toBe(false);
+  });
+
+  test('treats an empty parsed value as a failed recognition', async () => {
+    const outcome = await evaluateDraftText(
+      {
+        dataType: 'text',
+        roi: { x: 10, y: 20, width: 30, height: 40 },
+        parse: {
+          method: 'keyword',
+          keyword: '王座',
+          keepWholeOnHit: true,
+          emptyOnMiss: true,
+        },
+      },
+      '比奇省',
+      async (_config, text) => ({ rawText: text, value: '', matched: null }),
+    );
+
+    expect(outcome).toEqual({
+      ok: false,
+      error: '未解析出有效值（原始文本：比奇省）',
+    });
+  });
+
+  test('reports a recognition error', async () => {
+    const outcome = await evaluateDraftText(
+      {
+        dataType: 'text',
+        roi: { x: 10, y: 20, width: 30, height: 40 },
+        parse: {
+          method: 'whole',
+          trim: true,
+          stripWrapper: null,
+          maxChars: null,
+        },
+      },
+      '任意文字',
+      async () => {
+        throw new Error('未找到匹配窗口');
+      },
+    );
+
+    expect(outcome).toEqual({ ok: false, error: '未找到匹配窗口' });
   });
 
   test('writes the edited config into an existing template item', () => {

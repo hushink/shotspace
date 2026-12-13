@@ -3,8 +3,8 @@
 use tauri::State;
 
 use crate::db::Database;
-use crate::plan::{MapTemplate, RecognitionConfig};
-use crate::recognition::{RecognitionOutcome, RecognitionService};
+use crate::plan::{MapTemplate, RecognitionConfig, Rect};
+use crate::recognition::{RecognitionOutcome, RecognitionService, evaluate_config};
 use crate::window_scan;
 
 #[tauri::command]
@@ -30,12 +30,12 @@ pub async fn delete_template(
 }
 
 #[tauri::command]
-pub async fn test_recognition(
+pub async fn ocr_region(
     db: State<'_, Database>,
     recognition: State<'_, RecognitionService>,
     id: String,
-    config: RecognitionConfig,
-) -> Result<RecognitionOutcome, String> {
+    roi: Rect,
+) -> Result<String, String> {
     let plan = db
         .load_plan(&id)
         .await
@@ -45,8 +45,16 @@ pub async fn test_recognition(
         .ok_or_else(|| "未找到匹配窗口，请先启动游戏并检查匹配规则".to_string())?;
     let service = (*recognition).clone();
     tauri::async_runtime::spawn_blocking(move || {
-        service.configured_item().recognize(&window.handle, &config)
+        service.configured_item().read_text(&window.handle, roi)
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub fn evaluate_recognition(
+    config: RecognitionConfig,
+    text: String,
+) -> Result<RecognitionOutcome, String> {
+    evaluate_config(&config, &text)
 }

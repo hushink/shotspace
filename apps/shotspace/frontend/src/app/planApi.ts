@@ -7,6 +7,7 @@ import type {
   PurchaseItems,
   RecognitionConfig,
   RecognitionTestResult,
+  Rect,
   RotationStrategy,
   Route,
   Stage,
@@ -39,8 +40,10 @@ export const planApi = {
       xRatio,
       yRatio,
     }),
-  testRecognition: (id: string, config: RecognitionConfig) =>
-    invoke<RecognitionTestResult>('test_recognition', { id, config }),
+  ocrRegion: (id: string, roi: Rect) =>
+    invoke<string>('ocr_region', { id, roi }),
+  evaluateRecognition: (config: RecognitionConfig, text: string) =>
+    invoke<RecognitionTestResult>('evaluate_recognition', { config, text }),
   saveRotation: (id: string, rotation: RotationStrategy) =>
     invoke<void>('save_rotation', { id, rotation }),
   savePurchaseItems: (id: string, items: PurchaseItems) =>

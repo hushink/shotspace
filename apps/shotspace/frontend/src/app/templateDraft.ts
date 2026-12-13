@@ -5,6 +5,7 @@ import type {
   NumberParseRule,
   RecognitionConfig,
   RecognitionItemId,
+  RecognitionTestResult,
   Rect,
   TextParseRule,
 } from './planTypes';
@@ -220,6 +221,39 @@ export function configFromDraft(draft: RecognitionDraft): DraftConfigResult {
     ok: true,
     config: { dataType: 'boolean', roi: draft.roi, method },
   };
+}
+
+export type DraftTestOutcome =
+  | { ok: true; result: RecognitionTestResult }
+  | { ok: false; error: string };
+
+/** 用当前草稿解析测试值；测试值为空或解析值为空都视为失败。 */
+export async function evaluateDraftText(
+  draft: RecognitionDraft,
+  text: string,
+  evaluate: (
+    config: RecognitionConfig,
+    text: string,
+  ) => Promise<RecognitionTestResult>,
+): Promise<DraftTestOutcome> {
+  const built = configFromDraft(draft);
+  if (!built.ok) return built;
+  if (!text.trim()) return { ok: false, error: '测试值为空' };
+  try {
+    const result = await evaluate(built.config, text);
+    if (!result.value.trim()) {
+      return {
+        ok: false,
+        error: `未解析出有效值（原始文本：${result.rawText}）`,
+      };
+    }
+    return { ok: true, result };
+  } catch (cause) {
+    return {
+      ok: false,
+      error: cause instanceof Error ? cause.message : String(cause),
+    };
+  }
 }
 
 /** 把当前表单配置写入模板；已有项只替换配置，不另外生成默认值。 */

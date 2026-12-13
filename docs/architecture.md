@@ -53,11 +53,11 @@
 | shotspace host  | ✅ `plan/` 域模型、`runtime/` 运行态、`db.rs` 方案持久化、`tray.rs` 托盘；命令层含方案 CRUD；未依赖 `license-core`                                                                                 |
 | keygen host     | ✅ SeaORM 2 + sqlx-sqlite + 8 个业务命令 + 签发/导入导出/验签                                                                                                                                      |
 | license-core    | ✅ HMAC-SHA256 + 机器码 + 套餐（待换 Ed25519）                                                                                                                                                     |
-| 测试            | 172 个默认运行的 Rust（shotspace 120：plan 49 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 3 / recognition 2；legend-coords 32；license-core 10；keygen 10）；前端 21 keygen + 85 shotspace |
+| 测试            | 174 个默认运行的 Rust（shotspace 122：plan 49 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 3 / recognition 4；legend-coords 32；license-core 10；keygen 10）；前端 21 keygen + 92 shotspace |
 
 ### 3.2 已声明但未落地
 
-`xcap`、`image`、`rusto-rs` 已用于**方案页配置期链路**：坐标录制识别人物坐标锚点，地图模板页测试识别；OCR 引擎由 `ocr::OcrPool` 池化管理，截图 / ROI / 解析由 `recognition` 处理器完成。该链路不参与运行时识别调度。仅声明未引用的能力：`rustautogui` / `enigo` / `playact`（输入与行为树）、`winit`（叠加层）。Tauri 插件中 `clipboard-manager` / `dialog` / `fs` / `store` / `log` 已初始化并写入 capability；`updater` / `autostart` 待接入。
+`xcap`、`image`、`rusto-rs` 已用于**方案页配置期链路**：坐标录制识别人物坐标锚点；地图模板页圈选后 OCR 填入测试值，再按解析规则求值。OCR 引擎由 `ocr::OcrPool` 池化管理，截图 / ROI / 解析由 `recognition` 处理器完成。该链路不参与运行时识别调度。仅声明未引用的能力：`rustautogui` / `enigo` / `playact`（输入与行为树）、`winit`（叠加层）。Tauri 插件中 `clipboard-manager` / `dialog` / `fs` / `store` / `log` 已初始化并写入 capability；`updater` / `autostart` 待接入。
 
 OCR 模型资源已就位并已接入配置期识别：`apps/shotspace/host/resources/ocr/ppocrv6_*.rten`。
 
@@ -154,7 +154,7 @@ OCR 模型资源已就位并已接入配置期识别：`apps/shotspace/host/reso
   - **录制**：模板 ROI 以叠层视口比例 → 1024×768 `Internal` 矩形保存；步骤点击以叠层视口比例 → `Internal` → OCR 人物坐标锚点 → `internal_to_map`，落库为 `MapPoint`。**执行**：`map_to_screen`，目标不在可视区 → 小地图 / 分段。
   - **临时 OCR**：坐标录制与配置页测试使用 `xcap` 抓窗口 + `rusto-rs`；该链路不进入 `runtime/`。
   - **OCR 资源层**：`ocr::OcrPool` 只负责模型初始化、引擎分配与回收（默认容量 2，超出容量时等待归还）；不感知窗口、ROI、识别项或解析规则。
-  - **识别处理器**：`recognition::PlayerCoordinateProcessor` 处理人物坐标锚点；`recognition::ConfiguredItemProcessor` 按配置 ROI + 识别方式 + 解析规则处理测试识别。窗口截图与 ROI 裁剪在 `recognition::capture`，不在 OCR 池内。
+  - **识别处理器**：`recognition::PlayerCoordinateProcessor` 处理人物坐标锚点；`recognition::ConfiguredItemProcessor::read_text` 只做 ROI OCR，`recognition::evaluate_config` 只解析测试值。窗口截图与 ROI 裁剪在 `recognition::capture`，不在 OCR 池内。
   - **ROI**：`CaptureGeometry::roi_to_region` 把 1024×768 基准矩形映射到截图像素；`CaptureGeometry::detect` 每实例自动检测 internal + DPI + canvas_top（Q37 B，不做模板配置）。
   - **转换矩阵**：
 
@@ -173,7 +173,7 @@ OCR 模型资源已就位并已接入配置期识别：`apps/shotspace/host/reso
 - **模板继承** 🧭：默认模板作基准；其余模板每项可为 继承 / 覆盖 / 显式禁用；必录项未就绪不可启动。
 - **识别方式与解析层级** 🧭：数据类型固定于识别项；数值 / 文本仅 OCR，布尔可选 OCR 或模板匹配；解析方式随「数据类型 + 识别方式」变化（数值 / 文本用各自 OCR 解析，布尔 OCR 用判为真条件，模板匹配用模板卡）。
 - **ROI 录制与保存** 🧭：圈选只把 ROI 写入当前表单草稿，不自动落库；识别方式、解析方式与参数均以表单当前值为准，用户确认后点「保存规则」才写入方案。未选择识别方式 / 解析方式或未圈选 ROI 时不允许保存。
-- **测试识别** 🧭：配置页按当前草稿截取命中窗口 ROI 做一次 OCR，按当前解析规则返回原始文本与解析值；测试通过后再保存。模板匹配测试尚未接入。
+- **测试识别** 🧭：圈选完成后自动 OCR 当前 ROI，把原始文本填入「测试值」，再用当前解析规则解析；修改解析方式、参数或测试值都会重新解析。解析出有效值才算成功；模板匹配测试尚未接入。
 - **模板绑定** 🧭：环节显式绑定模板 ID，运行期不自动切换；编辑器在读取到地图名时给建议。
 - **默认模板** 🧭：一项一块 1024×768 基准 ROI；内置默认模板可用 `UiRoi` 预填必录 4 项（MapName / Coordinate / AutoFarm / AutoPick）与 Revive / HpMp / AttributeText / Panel，其余由用户圈选。
 

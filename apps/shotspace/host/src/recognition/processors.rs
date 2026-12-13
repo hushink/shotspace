@@ -6,7 +6,7 @@ use legend_coords::{BaseRect, CaptureGeometry, MapPoint, player_coord_ocr_region
 use serde::Serialize;
 
 use crate::ocr::OcrPool;
-use crate::plan::{BooleanRecognitionMethod, RecognitionConfig};
+use crate::plan::{BooleanRecognitionMethod, RecognitionConfig, Rect};
 
 use super::capture;
 
@@ -46,26 +46,13 @@ impl ConfiguredItemProcessor {
         Self { ocr }
     }
 
-    /// 识别指定窗口的配置 ROI。
-    pub fn recognize(
-        &self,
-        handle: &str,
-        config: &RecognitionConfig,
-    ) -> Result<RecognitionOutcome, String> {
-        config.validate().map_err(|error| error.to_string())?;
-        if matches!(
-            config,
-            RecognitionConfig::Boolean(recognition)
-                if matches!(
-                    recognition.method,
-                    BooleanRecognitionMethod::TemplateMatch(_)
-                )
-        ) {
-            return Err("模板匹配测试尚未接入".to_string());
+    /// 只对指定 ROI 做 OCR，返回原始文本；不解析识别项。
+    pub fn read_text(&self, handle: &str, roi: Rect) -> Result<String, String> {
+        if roi.width == 0 || roi.height == 0 {
+            return Err("ROI 不能为空".to_string());
         }
         let image = capture::capture_window(handle)?;
         let geometry = CaptureGeometry::detect(image.width(), image.height());
-        let roi = config.roi();
         let region = geometry.roi_to_region(BaseRect::new(
             roi.x as f32,
             roi.y as f32,
@@ -73,14 +60,43 @@ impl ConfiguredItemProcessor {
             roi.height as f32,
         ));
         let png = capture::encode_region(&image, region)?;
-        let raw_text = self.ocr.recognize_png(png)?;
-        let value = crate::plan::evaluate(config, &raw_text).map_err(|error| error.to_string())?;
-        Ok(RecognitionOutcome {
-            raw_text,
-            value: value.display(),
-            matched: value.boolean(),
-        })
+        self.ocr.recognize_png(png)
     }
+
+    /// 识别并解析指定窗口的配置 ROI。
+    pub fn recognize(
+        &self,
+        handle: &str,
+        config: &RecognitionConfig,
+    ) -> Result<RecognitionOutcome, String> {
+        config.validate().map_err(|error| error.to_string())?;
+        let raw_text = self.read_text(handle, config.roi())?;
+        evaluate_config(config, &raw_text)
+    }
+}
+
+/// 用识别配置解析一段 OCR 文本；不涉及截图或 OCR。
+pub fn evaluate_config(
+    config: &RecognitionConfig,
+    text: &str,
+) -> Result<RecognitionOutcome, String> {
+    config.validate().map_err(|error| error.to_string())?;
+    if matches!(
+        config,
+        RecognitionConfig::Boolean(recognition)
+            if matches!(
+                recognition.method,
+                BooleanRecognitionMethod::TemplateMatch(_)
+            )
+    ) {
+        return Err("模板匹配测试尚未接入".to_string());
+    }
+    let value = crate::plan::evaluate(config, text).map_err(|error| error.to_string())?;
+    Ok(RecognitionOutcome {
+        raw_text: text.to_string(),
+        value: value.display(),
+        matched: value.boolean(),
+    })
 }
 
 /// 步骤坐标录制：识别人物坐标条。
@@ -175,7 +191,57 @@ fn parse_player_coordinate(text: &str) -> Option<MapPoint> {
 
 #[cfg(test)]
 mod tests {
+    use crate::plan::{TextParseRule, TextRecognition};
+
     use super::*;
+
+    #[test]
+    fn evaluates_a_test_value_without_ocr() {
+        let config = RecognitionConfig::Text(TextRecognition {
+            roi: Rect {
+                x: 10,
+                y: 20,
+                width: 30,
+                height: 40,
+            },
+            parse: TextParseRule::Whole {
+                trim: true,
+                strip_wrapper: Some("★".into()),
+                max_chars: None,
+            },
+        });
+
+        assert_eq!(
+            evaluate_config(&config, "★元素王座★"),
+            Ok(RecognitionOutcome {
+                raw_text: "★元素王座★".into(),
+                value: "元素王座".into(),
+                matched: None,
+            })
+        );
+    }
+
+    #[test]
+    fn rejects_an_empty_roi_before_capturing() {
+        let processor = ConfiguredItemProcessor::new(OcrPool::new(
+            "det.rten".into(),
+            "rec.rten".into(),
+            "dict.txt".into(),
+            1,
+        ));
+        assert_eq!(
+            processor.read_text(
+                "0x1",
+                Rect {
+                    x: 0,
+                    y: 0,
+                    width: 0,
+                    height: 10,
+                }
+            ),
+            Err("ROI 不能为空".to_string())
+        );
+    }
 
     #[test]
     fn parses_colon_separated_player_coordinates() {

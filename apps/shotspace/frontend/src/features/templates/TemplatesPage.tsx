@@ -33,7 +33,9 @@ import {
   booleanMethodFor,
   booleanParseFor,
   configFromDraft,
+  type DraftTestOutcome,
   draftFromItem,
+  evaluateDraftText,
   numberParseFor,
   type RecognitionDraft,
   recognitionItemTypes,
@@ -406,7 +408,7 @@ type ParseSpec = {
   desc: string;
   example: string;
   fields: [string, string][];
-  result: { value: string; note: string; tone: 'jade' | 'amber' };
+  result: { value: string; note: string; tone: 'jade' | 'amber' | 'red' };
 };
 
 const numericParseSpecs: Record<string, ParseSpec> = {
@@ -767,7 +769,19 @@ function ParseSwitchRow({
   );
 }
 
-function ParseTestRow({ value }: { value: string }) {
+function ParseTestRow({
+  value,
+  placeholder,
+  onChange,
+  onRefresh,
+  disabled = false,
+}: {
+  value: string;
+  placeholder: string;
+  onChange: (value: string) => void;
+  onRefresh: () => void;
+  disabled?: boolean;
+}) {
   return (
     <Flex align="center" gap="10px" height="23px">
       <Text width="64px" flexShrink={0} fontSize="9.5px" color="textFaint">
@@ -786,7 +800,10 @@ function ParseTestRow({ value }: { value: string }) {
       >
         <chakra.input
           aria-label="测试值"
-          defaultValue={value}
+          value={value}
+          placeholder={placeholder}
+          disabled={disabled}
+          onChange={(event) => onChange(event.currentTarget.value)}
           flex="1"
           minW="0"
           height="full"
@@ -796,11 +813,24 @@ function ParseTestRow({ value }: { value: string }) {
           fontFamily="mono"
           fontSize="10px"
           color="textMain"
+          _disabled={{ color: 'textFaint' }}
           _focusVisible={{ outline: 'none' }}
         />
-        <Text fontSize="8.5px" color="gold" flexShrink={0}>
-          取当前识别
-        </Text>
+        <chakra.button
+          type="button"
+          aria-label="取当前识别"
+          disabled={disabled}
+          onClick={onRefresh}
+          bg="transparent"
+          border="none"
+          p="0"
+          fontSize="8.5px"
+          color={disabled ? 'textFaint' : 'gold'}
+          flexShrink={0}
+          cursor={disabled ? 'default' : 'pointer'}
+        >
+          {disabled ? '识别中…' : '取当前识别'}
+        </chakra.button>
       </Flex>
     </Flex>
   );
@@ -840,10 +870,12 @@ type BooleanDraft = Extract<RecognitionDraft, { dataType: 'boolean' }>;
 
 function TemplateMatchCard({
   draft,
+  testError,
   onChange,
   onToast,
 }: {
   draft: BooleanDraft;
+  testError?: string;
   onChange: (draft: RecognitionDraft) => void;
   onToast: (message: string) => void;
 }) {
@@ -1003,17 +1035,19 @@ function TemplateMatchCard({
         </Flex>
         <ParseResultRow
           result={
-            method.templateImage
-              ? {
-                  value: '未测试',
-                  note: '模板匹配测试尚未接入',
-                  tone: 'amber',
-                }
-              : {
-                  value: '待上传',
-                  note: '请先上传模板图',
-                  tone: 'amber',
-                }
+            testError
+              ? { value: '识别失败', note: testError, tone: 'red' }
+              : method.templateImage
+                ? {
+                    value: '未测试',
+                    note: '模板匹配测试尚未接入',
+                    tone: 'amber',
+                  }
+                : {
+                    value: '待上传',
+                    note: '请先上传模板图',
+                    tone: 'amber',
+                  }
           }
         />
       </Flex>
@@ -1451,13 +1485,23 @@ function ParseCard({
   item,
   draft,
   result,
+  testValue,
+  testError,
+  testing = false,
   onChange,
+  onTestValueChange,
+  onRefreshTest,
   onToast,
 }: {
   item: RecognitionItemRow;
   draft: RecognitionDraft;
   result?: RecognitionTestResult;
+  testValue: string;
+  testError?: string;
+  testing?: boolean;
   onChange: (draft: RecognitionDraft) => void;
+  onTestValueChange: (value: string) => void;
+  onRefreshTest: () => void;
   onToast: (message: string) => void;
 }) {
   if (draft.dataType === 'boolean') {
@@ -1473,6 +1517,7 @@ function ParseCard({
       return (
         <TemplateMatchCard
           draft={draft}
+          testError={testError}
           onChange={onChange}
           onToast={onToast}
         />
@@ -1573,25 +1618,33 @@ function ParseCard({
         {draft.dataType === 'boolean' ? (
           <BooleanParseFields draft={draft} onChange={onChange} />
         ) : null}
-        <ParseTestRow value={spec.example} />
+        <ParseTestRow
+          value={testValue}
+          placeholder={spec.example}
+          onChange={onTestValueChange}
+          onRefresh={onRefreshTest}
+          disabled={testing}
+        />
         <ParseResultRow
           result={
-            result
-              ? {
-                  value: result.value || '空',
-                  note:
-                    result.matched == null
-                      ? `原始文本：${result.rawText}`
-                      : result.matched
-                        ? `判为真 · 原始文本：${result.rawText}`
-                        : `判为假 · 原始文本：${result.rawText}`,
-                  tone: result.matched === false ? 'amber' : 'jade',
-                }
-              : {
-                  value: '未测试',
-                  note: '先测试识别，确认无误后再保存',
-                  tone: 'amber',
-                }
+            testError
+              ? { value: '识别失败', note: testError, tone: 'red' }
+              : result
+                ? {
+                    value: result.value || '空',
+                    note:
+                      result.matched == null
+                        ? `原始文本：${result.rawText}`
+                        : result.matched
+                          ? `判为真 · 原始文本：${result.rawText}`
+                          : `判为假 · 原始文本：${result.rawText}`,
+                    tone: result.matched === false ? 'amber' : 'jade',
+                  }
+                : {
+                    value: '未测试',
+                    note: '圈选或点击「取当前识别」后自动解析',
+                    tone: 'amber',
+                  }
           }
         />
       </Flex>
@@ -1603,7 +1656,11 @@ function DetailPanel({
   item,
   draft,
   testResult,
+  testValue,
+  testError,
+  testing = false,
   onDraftChange,
+  onTestValueChange,
   onRequestRoi,
   onSave,
   onTest,
@@ -1612,7 +1669,11 @@ function DetailPanel({
   item: RecognitionItemRow;
   draft: RecognitionDraft;
   testResult?: RecognitionTestResult;
+  testValue: string;
+  testError?: string;
+  testing?: boolean;
   onDraftChange: (draft: RecognitionDraft) => void;
+  onTestValueChange: (value: string) => void;
   onRequestRoi: () => void;
   onSave: () => void;
   onTest: () => void;
@@ -1760,7 +1821,12 @@ function DetailPanel({
           item={item}
           draft={draft}
           result={testResult}
+          testValue={testValue}
+          testError={testError}
+          testing={testing}
           onChange={onDraftChange}
+          onTestValueChange={onTestValueChange}
+          onRefreshTest={onTest}
           onToast={onToast}
         />
       </Flex>
@@ -1774,8 +1840,8 @@ function DetailPanel({
         borderColor="lineSoft"
         flexShrink={0}
       >
-        <KButton size="sm" onClick={onTest}>
-          测试识别
+        <KButton size="sm" disabled={testing} onClick={onTest}>
+          {testing ? '识别中…' : '测试识别'}
         </KButton>
         <Box flex="1" />
         <KButton size="sm" variant="primary" onClick={onSave}>
@@ -1847,17 +1913,34 @@ export function TemplatesSection() {
   const [testResults, setTestResults] = useState<
     Partial<Record<RecognitionItemId, RecognitionTestResult>>
   >({});
+  const [testValues, setTestValues] = useState<
+    Partial<Record<RecognitionItemId, string>>
+  >({});
+  const [testErrors, setTestErrors] = useState<
+    Partial<Record<RecognitionItemId, string>>
+  >({});
+  const [ocrBusy, setOcrBusy] = useState<
+    Partial<Record<RecognitionItemId, boolean>>
+  >({});
+  const parseRequestRef = useRef<Partial<Record<RecognitionItemId, number>>>(
+    {},
+  );
   const selectedDraft = selectedItem
     ? (drafts[selectedItem.id as RecognitionItemId] ??
       draftFromItem(selectedItem.id as RecognitionItemId, selectedItem.config))
     : null;
   const draftsRef = useRef(drafts);
   draftsRef.current = drafts;
+  const testValuesRef = useRef(testValues);
+  testValuesRef.current = testValues;
   const itemsRef = useRef(recognitionItems);
   itemsRef.current = recognitionItems;
   useEffect(() => {
     setDrafts({});
     setTestResults({});
+    setTestValues({});
+    setTestErrors({});
+    setOcrBusy({});
   }, [selectedTemplate, plan.id]);
   const readyRequired = recognitionItems.filter(
     (item) => item.required && item.status === '已就绪',
@@ -1865,6 +1948,105 @@ export function TemplatesSection() {
   const missingRequired = recognitionItems
     .filter((item) => item.required && item.status !== '已就绪')
     .map((item) => item.label);
+
+  const clearItemResult = (id: RecognitionItemId) => {
+    setTestResults((previous) => {
+      const updated = { ...previous };
+      delete updated[id];
+      return updated;
+    });
+    setTestErrors((previous) => {
+      const updated = { ...previous };
+      delete updated[id];
+      return updated;
+    });
+  };
+
+  const applyTestOutcome = (
+    id: RecognitionItemId,
+    outcome: DraftTestOutcome,
+  ) => {
+    if (outcome.ok) {
+      setTestResults((previous) => ({ ...previous, [id]: outcome.result }));
+      setTestErrors((previous) => {
+        const updated = { ...previous };
+        delete updated[id];
+        return updated;
+      });
+    } else {
+      setTestErrors((previous) => ({ ...previous, [id]: outcome.error }));
+      setTestResults((previous) => {
+        const updated = { ...previous };
+        delete updated[id];
+        return updated;
+      });
+    }
+  };
+
+  const evaluateTestValue = async (
+    id: RecognitionItemId,
+    draft: RecognitionDraft,
+    text: string,
+  ): Promise<DraftTestOutcome> => {
+    const token = (parseRequestRef.current[id] ?? 0) + 1;
+    parseRequestRef.current[id] = token;
+    const outcome = await evaluateDraftText(
+      draft,
+      text,
+      planApi.evaluateRecognition,
+    );
+    if (parseRequestRef.current[id] === token) {
+      applyTestOutcome(id, outcome);
+    }
+    return outcome;
+  };
+
+  const runOcrAndEvaluate = async (
+    id: RecognitionItemId,
+    draft: RecognitionDraft,
+  ): Promise<void> => {
+    if (!draft.roi) {
+      pushToast('请先在实例窗口圈选 ROI', { tone: 'red' });
+      return;
+    }
+    if (
+      draft.dataType === 'boolean' &&
+      draft.method?.kind === 'templateMatch'
+    ) {
+      const message = '模板匹配测试尚未接入';
+      setTestErrors((previous) => ({ ...previous, [id]: message }));
+      setTestResults((previous) => {
+        const updated = { ...previous };
+        delete updated[id];
+        return updated;
+      });
+      pushToast(message, { tone: 'red' });
+      return;
+    }
+    setOcrBusy((previous) => ({ ...previous, [id]: true }));
+    pushToast('正在识别 ROI…');
+    try {
+      const text = await planApi.ocrRegion(plan.id, draft.roi);
+      setTestValues((previous) => ({ ...previous, [id]: text }));
+      const outcome = await evaluateTestValue(id, draft, text);
+      if (outcome.ok) {
+        pushToast(`识别成功：${outcome.result.value}`);
+      } else {
+        pushToast(outcome.error, { tone: 'red' });
+      }
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      setTestErrors((previous) => ({ ...previous, [id]: message }));
+      setTestResults((previous) => {
+        const updated = { ...previous };
+        delete updated[id];
+        return updated;
+      });
+      pushToast(message, { tone: 'red' });
+    } finally {
+      setOcrBusy((previous) => ({ ...previous, [id]: false }));
+    }
+  };
 
   useEffect(() => {
     if (!isTauriWindow()) return;
@@ -1885,12 +2067,9 @@ export function TemplatesSection() {
                 draftsRef.current[id] ?? draftFromItem(id, row.config);
               const next = withDraftRoi(current, rect);
               setDrafts((previous) => ({ ...previous, [id]: next }));
-              setTestResults((previous) => {
-                const next = { ...previous };
-                delete next[id];
-                return next;
-              });
-              pushToast('ROI 已录入，测试识别无误后保存规则');
+              setTestValues((previous) => ({ ...previous, [id]: '' }));
+              clearItemResult(id);
+              void runOcrAndEvaluate(id, next);
             }
             void (async () => {
               try {
@@ -1916,7 +2095,7 @@ export function TemplatesSection() {
       disposed = true;
       unlisten?.();
     };
-  }, [pushToast]);
+  }, [plan.id, pushToast]);
 
   const handleDraftChange = (next: RecognitionDraft) => {
     if (!selectedItem) return;
@@ -1925,11 +2104,23 @@ export function TemplatesSection() {
       ...previous,
       [id]: next,
     }));
-    setTestResults((previous) => {
-      const updated = { ...previous };
-      delete updated[id];
-      return updated;
-    });
+    const text = testValuesRef.current[id] ?? '';
+    if (next.roi && text.trim()) {
+      void evaluateTestValue(id, next, text);
+    } else {
+      clearItemResult(id);
+    }
+  };
+
+  const handleTestValueChange = (value: string) => {
+    if (!selectedItem || !selectedDraft) return;
+    const id = selectedItem.id as RecognitionItemId;
+    setTestValues((previous) => ({ ...previous, [id]: value }));
+    if (!value.trim()) {
+      clearItemResult(id);
+      return;
+    }
+    void evaluateTestValue(id, selectedDraft, value);
   };
 
   const handleSaveRules = () => {
@@ -1956,22 +2147,7 @@ export function TemplatesSection() {
 
   const handleTestRecognition = () => {
     if (!selectedItem || !selectedDraft) return;
-    const built = configFromDraft(selectedDraft);
-    if (!built.ok) {
-      pushToast(built.error, { tone: 'red' });
-      return;
-    }
-    const id = selectedItem.id as RecognitionItemId;
-    void (async () => {
-      try {
-        const result = await planApi.testRecognition(plan.id, built.config);
-        setTestResults((previous) => ({ ...previous, [id]: result }));
-      } catch (cause) {
-        pushToast(cause instanceof Error ? cause.message : String(cause), {
-          tone: 'red',
-        });
-      }
-    })();
+    void runOcrAndEvaluate(selectedItem.id as RecognitionItemId, selectedDraft);
   };
 
   const requestRoi = async (item: RecognitionItemRow) => {
@@ -2309,7 +2485,11 @@ export function TemplatesSection() {
             selectedDraft ?? draftFromItem(selectedItem.id as RecognitionItemId)
           }
           testResult={testResults[selectedItem.id as RecognitionItemId]}
+          testValue={testValues[selectedItem.id as RecognitionItemId] ?? ''}
+          testError={testErrors[selectedItem.id as RecognitionItemId]}
+          testing={ocrBusy[selectedItem.id as RecognitionItemId] ?? false}
           onDraftChange={handleDraftChange}
+          onTestValueChange={handleTestValueChange}
           onRequestRoi={() => void requestRoi(selectedItem)}
           onSave={handleSaveRules}
           onTest={handleTestRecognition}

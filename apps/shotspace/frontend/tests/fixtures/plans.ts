@@ -400,12 +400,31 @@ export function createMockInvoke(initialPlans: Plan[] = defaultPlans()) {
       }
       case 'delete_plan':
         return plans.delete(planId);
-      case 'test_recognition': {
+      case 'ocr_region': {
         if (!plan) throw new Error('方案不存在');
+        return '21139406/21139406';
+      }
+      case 'evaluate_recognition': {
         const config = args.config as RecognitionConfig;
-        return config.dataType === 'boolean'
-          ? { rawText: '复活中', value: '真', matched: true }
-          : { rawText: '21139406', value: '21139406', matched: null };
+        const text = String(args.text ?? '');
+        if (config.dataType === 'boolean') {
+          const matched = text.trim().length > 0;
+          return { rawText: text, value: matched ? '真' : '假', matched };
+        }
+        if (config.dataType === 'number') {
+          if (config.parse.method === 'segment') {
+            const value =
+              text.split(config.parse.delimiter)[config.parse.segment - 1] ??
+              '';
+            return { rawText: text, value: value.trim(), matched: null };
+          }
+          return {
+            rawText: text,
+            value: text.replace(/[^\d.]/g, ''),
+            matched: null,
+          };
+        }
+        return { rawText: text, value: text, matched: null };
       }
       case 'save_window_binding':
         if (!plan) throw new Error('方案不存在');
