@@ -53,7 +53,7 @@
 | shotspace host  | ✅ `plan/` 域模型、`runtime/` 运行态、`db.rs` 方案持久化、`tray.rs` 托盘；命令层含方案 CRUD；未依赖 `license-core`                                                                                                               |
 | keygen host     | ✅ SeaORM 2 + sqlx-sqlite + 8 个业务命令 + 签发/导入导出/验签                                                                                                                                                                    |
 | license-core    | ✅ HMAC-SHA256 + 机器码 + 套餐（待换 Ed25519）                                                                                                                                                                                   |
-| 测试            | 198 个默认运行的 Rust（shotspace 145：plan 54 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 4 / recognition 7 / commands 6 / ocr_pipeline 8；legend-coords 33；license-core 10；keygen 10）；前端 21 keygen + 98 shotspace |
+| 测试            | 199 个默认运行的 Rust（shotspace 146：plan 54 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 4 / recognition 7 / commands 6 / ocr_pipeline 9；legend-coords 33；license-core 10；keygen 10）；前端 21 keygen + 98 shotspace |
 
 ### 3.2 已声明但未落地
 
@@ -61,9 +61,9 @@
 
 OCR 模型资源已就位并已接入配置期识别：`apps/shotspace/host/resources/ocr/ppocrv6_*.rten`。
 
-识别管线 `ocr_pipeline` 固定为：一次整窗截图 → 整图灰度化 → 按 ROI 基准矩形切分并放大 2× → 各 ROI 小图并行 OCR（引擎由 `OcrPool` 分配）→ 等全部完成后返回 `Map<ROI 标识, OCR 原始文本>`。`recognize_template_rois` 按所选模板的有效配置生成 ROI 列表；任一 ROI 失败时整批返回带标识的错误。管线只产出原始文本，解析与类型转换仍由 `recognition` / `plan` 完成。
+识别管线 `ocr_pipeline` 固定为：一次整窗截图 → 按 ROI 基准矩形切分 → 每个小图灰度化并放大 2× → 各 ROI 小图并行 OCR（引擎由 `OcrPool` 分配）→ 等全部完成后返回 `Map<ROI 标识, OCR 原始文本>`。切分先于灰度，整图灰度不再需要。`recognize_template_rois` 按所选模板的有效配置生成 ROI 列表；任一 ROI 失败时整批返回带标识的错误。管线只产出原始文本，解析与类型转换仍由 `recognition` / `plan` 完成。
 
-PP-OCRv6 检测配置固定为 `limit_type = "max"`、`limit_side_len = 960`：小 ROI 不再被放大到短边 960 再检测（默认 `min` 会把 236×46 的小图放大到约 4930×960）。本机 debug 构建实测人物坐标单 ROI：截图 ≈56 ms、灰度化 ≈30 ms、切分 ≈15 ms、OCR ≈15 ms，热态合计 ≈116 ms。示例还对比了「先切分再逐 ROI 预处理」：单 ROI 预处理 + 编码 + OCR 约 45.5 ms（整图灰度方案约 88.3 ms），14 个 ROI 约 663 ms（整图方案约 979 ms）；逐 ROI 灰度与整图方案的 14 项文本完全一致，而逐 ROI Otsu 会把坐标 `138` 误读为 `133` 并影响另外 9 项。因此逐 ROI 灰度是更优的下一步管线策略。
+PP-OCRv6 检测配置固定为 `limit_type = "max"`、`limit_side_len = 960`：小 ROI 不再被放大到短边 960 再检测（默认 `min` 会把 236×46 的小图放大到约 4930×960）。本机 debug 构建同帧对比（不含截图）：单 ROI 生产管线约 34.5 ms（旧整图灰度方案约 64.9 ms），14 个 ROI 约 433 ms（旧方案约 460 ms）；截图单次约 60 ms，单 ROI 端到端约 100–120 ms。批量时编码与 OCR 是主要耗时，逐 ROI 灰度只省掉整图灰度这一步。逐 ROI 灰度与旧方案 14 项文本完全一致；逐 ROI Otsu 会把坐标 `138` 误读为 `133` 并影响另外 9 项。
 
 ### 3.3 系统上下文
 

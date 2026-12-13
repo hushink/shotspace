@@ -109,7 +109,7 @@ fn main() -> Result<(), String> {
     let mut ocr_times = Vec::with_capacity(runs);
     let mut totals = Vec::with_capacity(runs);
 
-    println!("\n热态 {runs} 次：");
+    println!("\n旧方案（整图灰度）热态 {runs} 次：");
     for index in 0..runs {
         let total_start = Instant::now();
 
@@ -164,7 +164,7 @@ fn main() -> Result<(), String> {
     let pipeline_elapsed = pipeline_start.elapsed();
 
     println!(
-        "\n中位数：截图 {:.1} ms │ 预处理 {:.1} ms │ 切分 {:.1} ms │ OCR {:.1} ms │ 合计 {:.1} ms",
+        "\n旧方案中位数：截图 {:.1} ms │ 预处理 {:.1} ms │ 切分 {:.1} ms │ OCR {:.1} ms │ 合计 {:.1} ms",
         median(&mut captures),
         median(&mut preprocesses),
         median(&mut splits),
@@ -172,7 +172,7 @@ fn main() -> Result<(), String> {
         median(&mut totals)
     );
     println!(
-        "管线端到端（capture_and_recognize）：{:.1} ms → {:?}",
+        "生产管线端到端（capture_and_recognize）：{:.1} ms → {:?}",
         millis(pipeline_elapsed),
         texts
     );
@@ -287,91 +287,95 @@ fn compare_strategies(
     pool: &OcrPool,
     runs: usize,
 ) -> Result<(), String> {
-    let mut a_totals = Vec::with_capacity(runs);
-    let mut b_totals = Vec::with_capacity(runs);
-    let mut c_totals = Vec::with_capacity(runs);
-    let mut b_splits = Vec::with_capacity(runs);
-    let mut b_preprocesses = Vec::with_capacity(runs);
-    let mut b_encodes = Vec::with_capacity(runs);
-    let mut b_ocrs = Vec::with_capacity(runs);
-    let mut c_splits = Vec::with_capacity(runs);
-    let mut c_preprocesses = Vec::with_capacity(runs);
-    let mut c_encodes = Vec::with_capacity(runs);
-    let mut c_ocrs = Vec::with_capacity(runs);
-    let mut a_texts = BTreeMap::new();
-    let mut b_texts = BTreeMap::new();
-    let mut c_texts = BTreeMap::new();
+    let mut old_totals = Vec::with_capacity(runs);
+    let mut production_totals = Vec::with_capacity(runs);
+    let mut otsu_totals = Vec::with_capacity(runs);
+    let mut otsu_splits = Vec::with_capacity(runs);
+    let mut otsu_preprocesses = Vec::with_capacity(runs);
+    let mut otsu_encodes = Vec::with_capacity(runs);
+    let mut otsu_ocrs = Vec::with_capacity(runs);
+    let mut old_texts = BTreeMap::new();
+    let mut production_texts = BTreeMap::new();
+    let mut otsu_texts = BTreeMap::new();
 
     for _ in 0..runs {
         let started = Instant::now();
-        a_texts = ocr_pipeline::recognize_image(pool, image, rois)?;
-        a_totals.push(started.elapsed());
+        old_texts = whole_image_recognize(image, rois, pool)?;
+        old_totals.push(started.elapsed());
+
+        let started = Instant::now();
+        production_texts = ocr_pipeline::recognize_image(pool, image, rois)?;
+        production_totals.push(started.elapsed());
 
         let started = Instant::now();
         let (texts, stages) = roi_first_recognize_image(image, rois, pool, true)?;
-        b_totals.push(started.elapsed());
-        b_splits.push(stages.split);
-        b_preprocesses.push(stages.preprocess);
-        b_encodes.push(stages.encode);
-        b_ocrs.push(stages.ocr);
-        b_texts = texts;
-
-        let started = Instant::now();
-        let (texts, stages) = roi_first_recognize_image(image, rois, pool, false)?;
-        c_totals.push(started.elapsed());
-        c_splits.push(stages.split);
-        c_preprocesses.push(stages.preprocess);
-        c_encodes.push(stages.encode);
-        c_ocrs.push(stages.ocr);
-        c_texts = texts;
+        otsu_totals.push(started.elapsed());
+        otsu_splits.push(stages.split);
+        otsu_preprocesses.push(stages.preprocess);
+        otsu_encodes.push(stages.encode);
+        otsu_ocrs.push(stages.ocr);
+        otsu_texts = texts;
     }
 
     println!("\n{label}（同一帧，不含截图；{runs} 次中位数）：");
     println!(
-        "  A 整图灰度 → 切分 → 并行 OCR：{:.1} ms",
-        median(&mut a_totals)
+        "  旧方案 整图灰度 → 切分 → 并行 OCR：{:.1} ms",
+        median(&mut old_totals)
     );
     println!(
-        "  B 切分 → 每 ROI 灰度+Otsu → 并行 OCR：{:.1} ms（切分 {:.1} / 灰度+Otsu {:.1} / 编码 {:.1} / OCR {:.1}）",
-        median(&mut b_totals),
-        median(&mut b_splits),
-        median(&mut b_preprocesses),
-        median(&mut b_encodes),
-        median(&mut b_ocrs)
+        "  生产 切分 → 逐 ROI 灰度 → 并行 OCR：{:.1} ms",
+        median(&mut production_totals)
     );
     println!(
-        "  C 切分 → 每 ROI 仅灰度 → 并行 OCR：{:.1} ms（切分 {:.1} / 灰度 {:.1} / 编码 {:.1} / OCR {:.1}）",
-        median(&mut c_totals),
-        median(&mut c_splits),
-        median(&mut c_preprocesses),
-        median(&mut c_encodes),
-        median(&mut c_ocrs)
+        "  逐 ROI 灰度 + Otsu → 并行 OCR：{:.1} ms（切分 {:.1} / 灰度+Otsu {:.1} / 编码 {:.1} / OCR {:.1}）",
+        median(&mut otsu_totals),
+        median(&mut otsu_splits),
+        median(&mut otsu_preprocesses),
+        median(&mut otsu_encodes),
+        median(&mut otsu_ocrs)
     );
     println!(
-        "  characterPosition：A={} │ B={} │ C={}",
-        a_texts
+        "  characterPosition：旧={} │ 生产={} │ Otsu={}",
+        old_texts
             .get("characterPosition")
             .cloned()
             .unwrap_or_default(),
-        b_texts
+        production_texts
             .get("characterPosition")
             .cloned()
             .unwrap_or_default(),
-        c_texts
+        otsu_texts
             .get("characterPosition")
             .cloned()
             .unwrap_or_default()
     );
     println!(
-        "  B 与 A 文本不一致：{:?}",
-        differing_ids(&a_texts, &b_texts)
+        "  生产与旧方案文本不一致：{:?}",
+        differing_ids(&old_texts, &production_texts)
     );
     println!(
-        "  C 与 A 文本不一致：{:?}",
-        differing_ids(&a_texts, &c_texts)
+        "  Otsu 与生产文本不一致：{:?}",
+        differing_ids(&production_texts, &otsu_texts)
     );
 
     Ok(())
+}
+
+fn whole_image_recognize(
+    image: &image::RgbaImage,
+    rois: &[RoiSpec],
+    pool: &OcrPool,
+) -> Result<BTreeMap<String, String>, String> {
+    let processed = ocr_pipeline::preprocess(image);
+    let geometry = CaptureGeometry::detect(image.width(), image.height());
+    let prepared = ocr_pipeline::split_rois(&processed, geometry, rois)?;
+    parallel_ocr(
+        pool,
+        prepared
+            .into_iter()
+            .map(|item| (item.id, item.png))
+            .collect(),
+    )
 }
 
 fn differing_ids(

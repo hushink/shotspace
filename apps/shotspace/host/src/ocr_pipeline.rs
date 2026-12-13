@@ -1,4 +1,4 @@
-//! OCR 识别管线：整窗截图 → 图像预处理 → 按 ROI 切分 → 并行 OCR → 原始文本 Map。
+//! OCR 识别管线：整窗截图 → 按 ROI 切分 → 逐 ROI 灰度 → 并行 OCR → 原始文本 Map。
 //!
 //! 管线只负责取得每个 ROI 的 OCR 原始文本；解析与类型转换由
 //! [`crate::recognition`] / [`crate::plan`] 完成。OCR 引擎仍由
@@ -43,23 +43,28 @@ impl OcrText for crate::ocr::OcrPool {
     }
 }
 
-/// 预处理整张截图：转为灰度，降低背景色对 OCR 的干扰。
+/// 预处理一张图像：转为灰度，降低背景色对 OCR 的干扰。
 ///
-/// 先整图处理再按 ROI 切分；灰度转换使用 image 的优化实现，避免 debug
-/// 构建下逐像素循环带来的额外耗时。
+/// 管线在切分后对每个 ROI 小图调用；灰度转换使用 image 的优化实现，
+/// 避免 debug 构建下逐像素循环带来的额外耗时。
 pub fn preprocess(image: &RgbaImage) -> RgbaImage {
     let gray = DynamicImage::ImageRgba8(image.clone()).to_luma8();
     DynamicImage::ImageLuma8(gray).to_rgba8()
 }
 
-/// 在预处理后的截图上按 ROI 切分，返回放大的 PNG 小图。
-pub fn split_rois(
+/// 切分出的原始 ROI 小图（尚未预处理）。
+struct RoiCrop {
+    id: String,
+    image: RgbaImage,
+}
+
+fn crop_rois(
     image: &RgbaImage,
     geometry: CaptureGeometry,
     rois: &[RoiSpec],
-) -> Result<Vec<PreparedRoi>, String> {
+) -> Result<Vec<RoiCrop>, String> {
     let mut seen = std::collections::HashSet::new();
-    let mut prepared = Vec::with_capacity(rois.len());
+    let mut crops = Vec::with_capacity(rois.len());
     for roi in rois {
         if roi.rect.width <= 0.0 || roi.rect.height <= 0.0 {
             return Err(format!("ROI 尺寸无效：{}", roi.id));
@@ -68,13 +73,48 @@ pub fn split_rois(
             return Err(format!("ROI 标识重复：{}", roi.id));
         }
         let region = geometry.roi_to_region(roi.rect);
-        let png = crate::capture::encode_region(image, region)?;
-        prepared.push(PreparedRoi {
+        let x = region.x.min(image.width().saturating_sub(1));
+        let y = region.y.min(image.height().saturating_sub(1));
+        let width = region.width.min(image.width().saturating_sub(x)).max(1);
+        let height = region.height.min(image.height().saturating_sub(y)).max(1);
+        crops.push(RoiCrop {
             id: roi.id.clone(),
-            png,
+            image: image::imageops::crop_imm(image, x, y, width, height).to_image(),
         });
     }
-    Ok(prepared)
+    Ok(crops)
+}
+
+fn encode_crop(id: String, image: &RgbaImage) -> Result<PreparedRoi, String> {
+    let region = legend_coords::Region::new(0, 0, image.width(), image.height());
+    Ok(PreparedRoi {
+        id,
+        png: crate::capture::encode_region(image, region)?,
+    })
+}
+
+/// 按 ROI 切分并放大编码，不做预处理（用于需要原始小图的场景）。
+pub fn split_rois(
+    image: &RgbaImage,
+    geometry: CaptureGeometry,
+    rois: &[RoiSpec],
+) -> Result<Vec<PreparedRoi>, String> {
+    crop_rois(image, geometry, rois)?
+        .into_iter()
+        .map(|crop| encode_crop(crop.id, &crop.image))
+        .collect()
+}
+
+/// 按 ROI 切分，再逐个 ROI 灰度化、放大编码。
+pub fn prepare_rois(
+    image: &RgbaImage,
+    geometry: CaptureGeometry,
+    rois: &[RoiSpec],
+) -> Result<Vec<PreparedRoi>, String> {
+    crop_rois(image, geometry, rois)?
+        .into_iter()
+        .map(|crop| encode_crop(crop.id, &preprocess(&crop.image)))
+        .collect()
 }
 
 /// 已切分好的小图。
@@ -86,7 +126,7 @@ pub struct PreparedRoi {
     pub png: Vec<u8>,
 }
 
-/// 对整张截图执行完整管线：预处理 → 切分 → 并行 OCR。
+/// 对整张截图执行完整管线：按 ROI 切分 → 逐 ROI 灰度 → 并行 OCR。
 pub fn recognize_image<O: OcrText + ?Sized>(
     ocr: &O,
     image: &RgbaImage,
@@ -96,9 +136,8 @@ pub fn recognize_image<O: OcrText + ?Sized>(
         return Ok(OcrTexts::new());
     }
 
-    let preprocessed = preprocess(image);
     let geometry = CaptureGeometry::detect(image.width(), image.height());
-    let prepared = split_rois(&preprocessed, geometry, rois)?;
+    let prepared = prepare_rois(image, geometry, rois)?;
 
     std::thread::scope(|scope| {
         let handles = prepared
@@ -242,6 +281,39 @@ mod tests {
         );
 
         assert_eq!(result, Err("ROI 尺寸无效：hp".to_string()));
+    }
+
+    #[test]
+    fn prepare_rois_grayscales_each_crop() {
+        let mut image = white_image();
+        for y in 0..10 {
+            for x in 0..10 {
+                image.put_pixel(x, y, Rgba([255, 0, 0, 255]));
+                image.put_pixel(x + 20, y, Rgba([0, 0, 255, 255]));
+            }
+        }
+
+        let prepared = prepare_rois(
+            &image,
+            identity_geometry(),
+            &[
+                roi("red", 0.0, 0.0, 10.0, 10.0),
+                roi("blue", 20.0, 0.0, 10.0, 10.0),
+            ],
+        )
+        .expect("预处理应成功");
+
+        for item in prepared {
+            let crop = image::load_from_memory(&item.png)
+                .expect("应能解码 PNG")
+                .to_rgba8();
+            assert!(
+                crop.pixels()
+                    .all(|pixel| pixel[0] == pixel[1] && pixel[1] == pixel[2]),
+                "{} 应为灰度图",
+                item.id
+            );
+        }
     }
 
     struct SizeOcr;
