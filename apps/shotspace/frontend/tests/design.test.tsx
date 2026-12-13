@@ -106,16 +106,6 @@ describe('design fidelity', () => {
     ).toBeInTheDocument();
   });
 
-  test('settings page shows the log and reminder panel', async () => {
-    await renderApp();
-    await activate();
-    await selectScenario('planSettings');
-
-    expect(screen.getByText('日志与提醒')).toBeInTheDocument();
-    expect(screen.getByText('触发顺序')).toBeInTheDocument();
-    expect(screen.getByText('连续无怪')).toBeInTheDocument();
-  });
-
   test('routes page shows the add-route hint', async () => {
     await renderApp();
     await activate();
@@ -123,17 +113,6 @@ describe('design fidelity', () => {
 
     expect(
       screen.getByText('添加路线（方案内可有多条路线，按顺序轮转）'),
-    ).toBeInTheDocument();
-  });
-
-  test('purchase page shows replenishment rules', async () => {
-    await renderApp();
-    await activate();
-    await selectScenario('planPurchase');
-
-    expect(screen.getByText('补货规则')).toBeInTheDocument();
-    expect(
-      screen.getByText('按清单顺序执行，金币不足时跳过并记录'),
     ).toBeInTheDocument();
   });
 });

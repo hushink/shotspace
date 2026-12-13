@@ -28,14 +28,7 @@ import { scenarioPath } from './scenarios';
 import { TrayBridge } from './TrayBridge';
 import type { PlanSection, Scenario, WorkbenchMode } from './types';
 
-const planSections: PlanSection[] = [
-  'binding',
-  'templates',
-  'routes',
-  'purchase',
-  'settings',
-  'rules',
-];
+const planSections: PlanSection[] = ['binding', 'templates', 'routes', 'rules'];
 
 function RootLayout() {
   const { activated, serviceRunning, toggleService, scenario, setScenario } =

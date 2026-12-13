@@ -30,13 +30,12 @@ import {
   openCoordinateOverlay,
 } from '../../app/roiOverlay';
 import { resolveTemplateConfig } from '../../app/templateDraft';
-import type { PurchaseRow, RouteRow } from '../../app/types';
+import type { RouteRow } from '../../app/types';
 import { isTauriWindow } from '../../app/windowControls';
 import {
   KButton,
   Modal,
   MonoText,
-  SelectField,
   Switch,
   Tag,
   TextField,
@@ -47,7 +46,6 @@ export type PlanDialogMode = 'new' | 'rename' | 'copy' | 'delete';
 
 export type PlanCopyOptions = {
   routes: boolean;
-  purchaseItems: boolean;
   matchRules: boolean;
 };
 
@@ -121,7 +119,6 @@ export function PlanDialog({
   const [error, setError] = useState<string | null>(null);
   const [copyOptions, setCopyOptions] = useState<PlanCopyOptions>({
     routes: true,
-    purchaseItems: true,
     matchRules: true,
   });
   const title =
@@ -140,7 +137,6 @@ export function PlanDialog({
       (total, route) => total + route.stages.length,
       0,
     ) ?? 0;
-  const purchaseCount = sourcePlan?.purchaseItems.items.length ?? 0;
   const groupCount = sourcePlan?.windowBinding.matchRules.groups.length ?? 0;
   const conditionCount =
     sourcePlan?.windowBinding.matchRules.groups.reduce(
@@ -286,17 +282,6 @@ export function PlanDialog({
                     }
                   />
                   <CopyContentRow
-                    name="购买物品"
-                    meta={sourcePlan ? `${purchaseCount} 项 · 按优先级` : '—'}
-                    checked={copyOptions.purchaseItems}
-                    onChange={(checked) =>
-                      setCopyOptions((current) => ({
-                        ...current,
-                        purchaseItems: checked,
-                      }))
-                    }
-                  />
-                  <CopyContentRow
                     name="匹配规则"
                     meta={
                       sourcePlan
@@ -320,7 +305,7 @@ export function PlanDialog({
           ) : null}
           {mode === 'new' ? (
             <Text fontSize="10px" color="textFaint" lineHeight="1.7">
-              新建只填名称：窗口在「窗口绑定」里指定，路线、物品与匹配规则在各自页签配置。最多
+              新建只填名称：窗口在「窗口绑定」里指定，路线与匹配规则在各自页签配置。最多
               20 个方案。
             </Text>
           ) : null}
@@ -1371,101 +1356,6 @@ export function StageDialog({
           ESC 或鼠标右键取消。ESC
           与鼠标右键为保留键，不能录制进步骤；已录制的行可点「重录…」覆盖，在标签上双击即移除该项，至少保留
           1 条。
-        </Text>
-      </Flex>
-    </Modal>
-  );
-}
-
-export function PurchaseDialog({
-  item,
-  onClose,
-  onConfirm,
-}: {
-  item?: PurchaseRow;
-  onClose: () => void;
-  onConfirm: (value: {
-    name: string;
-    trigger: number;
-    target: number;
-    rule: '系统联动' | '手动';
-  }) => void;
-}) {
-  const [name, setName] = useState(item?.name ?? '金创药（大）');
-  const [trigger, setTrigger] = useState(String(item?.trigger ?? 2));
-  const [target, setTarget] = useState(String(item?.target ?? 20));
-  const [rule, setRule] = useState<'系统联动' | '手动'>(item?.rule ?? '手动');
-
-  return (
-    <Modal
-      title="添加物品"
-      eyebrow="ADD ITEM"
-      onClose={onClose}
-      width="660px"
-      footer={
-        <>
-          <KButton variant="secondary" size="md" onClick={onClose}>
-            取消
-          </KButton>
-          <KButton
-            variant="primary"
-            size="md"
-            onClick={() => {
-              onConfirm({
-                name,
-                trigger: Number(trigger) || 0,
-                target: Number(target) || 0,
-                rule,
-              });
-              onClose();
-            }}
-          >
-            {item ? '保存' : '添加到清单'}
-          </KButton>
-        </>
-      }
-    >
-      <Flex direction="column" gap="14px">
-        <Flex align="flex-end" gap="10px">
-          <Box flex="1">
-            <TextField
-              label="物品名称"
-              value={name}
-              onChange={(event) => setName(event.currentTarget.value)}
-            />
-          </Box>
-          <KButton size="sm" variant="ghost">
-            扫描背包
-          </KButton>
-        </Flex>
-        <Flex gap="12px">
-          <Box flex="1">
-            <TextField
-              label="库存低于"
-              value={trigger}
-              onChange={(event) => setTrigger(event.currentTarget.value)}
-            />
-          </Box>
-          <Box flex="1">
-            <TextField
-              label="补充到"
-              value={target}
-              onChange={(event) => setTarget(event.currentTarget.value)}
-            />
-          </Box>
-        </Flex>
-        <SelectField
-          label="执行规则"
-          options={['手动补货', '系统联动']}
-          value={rule === '手动' ? '手动补货' : '系统联动'}
-          onChange={(event) =>
-            setRule(
-              event.currentTarget.value === '系统联动' ? '系统联动' : '手动',
-            )
-          }
-        />
-        <Text fontSize="9.5px" color="textFaint">
-          名称需与背包中文字完全一致；清单最多 5 项，低于阈值时按顺序补货。
         </Text>
       </Flex>
     </Modal>

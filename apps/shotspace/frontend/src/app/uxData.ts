@@ -7,11 +7,6 @@ export const toastExamples: ToastExample[] = [
     action: '撤销',
   },
   {
-    message: '购买清单已保存 · 立即作用于运行中的窗口',
-    time: '刚刚 · 自动保存',
-    action: '查看',
-  },
-  {
     message: '步骤 05 失败 · 3 秒后自动重试（2/3）',
     time: '刚刚 · 自动保存',
     action: '处理',

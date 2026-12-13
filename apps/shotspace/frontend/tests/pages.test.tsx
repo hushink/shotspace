@@ -110,20 +110,6 @@ describe('plan pages', () => {
     expect(screen.getByText('白天刷图')).toBeInTheDocument();
     expect(screen.getAllByText('回城补给').length).toBeGreaterThan(0);
 
-    await selectScenario('planPurchase');
-    expect(
-      screen.getByRole('heading', { name: '购买物品' }),
-    ).toBeInTheDocument();
-    expect(screen.getByText('补货清单')).toBeInTheDocument();
-    expect(screen.getByText('回城石')).toBeInTheDocument();
-
-    await selectScenario('planSettings');
-    expect(
-      screen.getByRole('heading', { name: '其他设置' }),
-    ).toBeInTheDocument();
-    expect(screen.getByText('回城与物品')).toBeInTheDocument();
-    expect(screen.getByText('运行周期')).toBeInTheDocument();
-
     await selectScenario('planTemplates');
     expect(
       screen.getByRole('heading', { name: '地图模板' }),
@@ -161,7 +147,6 @@ describe('plan pages', () => {
       expect(screen.getByText(/方案是助手的基本单位/)).toBeInTheDocument();
       expect(screen.getByText('1 个游戏窗口 · 自动接管')).toBeInTheDocument();
       expect(screen.getByText('路线按顺序轮转 · 线内固定')).toBeInTheDocument();
-      expect(screen.getByText('回城补给清单 · 按优先级')).toBeInTheDocument();
       const buttons = screen.getAllByRole('button', { name: '新建方案' });
       expect(buttons).toHaveLength(2);
       fireEvent.click(buttons[1]);
@@ -209,7 +194,7 @@ describe('plan pages', () => {
       '主号日常 · 副本',
     );
     expect(within(dialog).getByText('复制内容')).toBeInTheDocument();
-    for (const name of ['进图路线', '购买物品', '匹配规则']) {
+    for (const name of ['进图路线', '匹配规则']) {
       expect(within(dialog).getByRole('checkbox', { name })).toBeChecked();
     }
     expect(
@@ -462,18 +447,6 @@ describe('plan pages', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '添加条件' }));
     expect(conditionRows()).toHaveLength(2);
-  });
-
-  test('opens the purchase item dialog', async () => {
-    await renderApp();
-    await activate();
-    await selectScenario('planPurchase');
-
-    fireEvent.click(screen.getAllByRole('button', { name: '添加物品' })[0]);
-    const dialog = screen.getByRole('dialog', { name: '添加物品' });
-    fireEvent.click(within(dialog).getByRole('button', { name: '添加到清单' }));
-
-    expect(screen.getByText('物品已加入清单')).toBeInTheDocument();
   });
 });
 

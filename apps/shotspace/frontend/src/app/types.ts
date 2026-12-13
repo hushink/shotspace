@@ -2,13 +2,7 @@ import type { RecognitionConfig } from './planTypes';
 
 export type View = 'workbench' | 'plans' | 'authorization';
 
-export type PlanSection =
-  | 'binding'
-  | 'rules'
-  | 'routes'
-  | 'purchase'
-  | 'settings'
-  | 'templates';
+export type PlanSection = 'binding' | 'rules' | 'routes' | 'templates';
 
 export type WorkbenchMode = 'live' | 'unbound' | 'settled' | 'random' | 'ai';
 
@@ -27,8 +21,6 @@ export type Scenario =
   | 'planBinding'
   | 'planRules'
   | 'planRoutes'
-  | 'planPurchase'
-  | 'planSettings'
   | 'planTemplates'
   | 'update'
   | 'feedback'
@@ -118,16 +110,6 @@ export interface RouteRow {
   enabled: boolean;
   time: string;
   stages: RouteStageRow[];
-}
-
-export interface PurchaseRow {
-  id: string;
-  name: string;
-  rule: '系统联动' | '手动';
-  trigger: number;
-  target: number;
-  stock: number;
-  enabled: boolean;
 }
 
 export interface TemplateRow {

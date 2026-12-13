@@ -33,8 +33,6 @@ export const scenarioOptions: { value: Scenario; label: string }[] = [
   { value: 'planBinding', label: '方案 · 窗口绑定' },
   { value: 'planRules', label: '方案 · 匹配规则' },
   { value: 'planRoutes', label: '方案 · 进图路线' },
-  { value: 'planPurchase', label: '方案 · 购买物品' },
-  { value: 'planSettings', label: '方案 · 其他设置' },
   { value: 'planTemplates', label: '方案 · 地图模板' },
   { value: 'update', label: '更新 · 发现新版本' },
   { value: 'feedback', label: '弹窗与反馈' },
