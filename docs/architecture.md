@@ -65,7 +65,7 @@ OCR 模型资源已就位并已接入配置期识别：`apps/shotspace/host/reso
 
 模板图通过 `choose_template_image` 选择并复制到应用数据目录 `template-images/`，配置只保存文件名；`read_template_image` 供前端预览，`test_template_match` 在游戏窗口 ROI 上返回命中与相似度。颜色取值使用 Chakra UI 的 `ColorPicker` 弹层（色域 + 色相 + 预设色块 + 屏幕取色）。吸管优先使用浏览器 EyeDropper；`bundle.windows.minimumWebview2Version` 设为 `120.0.2210.0`，运行时低于该版本或页面不是安全上下文时，降级为自建 `color-pick-overlay` 透明叠层（覆盖所有显示器，支持点击取色、Esc / 右键 / 取消按钮退出），由 `pick_screen_color` 调用 Win32 `GetCursorPos` + `GetPixel` 读取像素。选中的 `#RRGGBB` 随模板配置一起保存。
 
-PP-OCRv6 检测配置固定为 `limit_type = "max"`、`limit_side_len = 960`：小 ROI 不再被放大到短边 960 再检测（默认 `min` 会把 236×46 的小图放大到约 4930×960）。本机 debug 构建同帧对比（不含截图）：单 ROI 生产管线约 34.5 ms（旧整图灰度方案约 64.9 ms），14 个 ROI 约 433 ms（旧方案约 460 ms）；截图单次约 60 ms，单 ROI 端到端约 100–120 ms。批量时编码与 OCR 是主要耗时，逐 ROI 灰度只省掉整图灰度这一步。逐 ROI 灰度与旧方案 14 项文本完全一致；逐 ROI Otsu 会把坐标 `138` 误读为 `133` 并影响另外 9 项。
+PP-OCRv6 检测配置固定为 `limit_type = "max"`、`limit_side_len = 960`：小 ROI 不再被放大到短边 960 再检测（默认 `min` 会把 236×46 的小图放大到约 4930×960）。本机 debug 构建同帧对比（不含截图）：单 ROI 生产管线约 34.5 ms（旧整图灰度方案约 64.9 ms），14 个 ROI 约 433 ms（旧方案约 460 ms）；截图单次约 60 ms，单 ROI 端到端约 100–120 ms。release 构建同帧热态（16 个识别项）：池大小 2 时生产管线约 200 ms（OCR 160.7 ms），池大小 14 约 123 ms（OCR 97.8 ms）；加截图后端到端约 260 ms / 175 ms。池大小 14 首次批量会按需初始化更多引擎，冷启动与内存开销更高。批量时编码与 OCR 是主要耗时，逐 ROI 灰度只省掉整图灰度这一步。逐 ROI 灰度与旧方案文本一致；逐 ROI Otsu 会把坐标 `138` 误读为 `133` 并影响多个识别项。
 
 ### 3.3 系统上下文
 

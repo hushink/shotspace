@@ -13,7 +13,7 @@ use rusto::{
 static REGISTER_RTEN: Once = Once::new();
 
 /// 默认 OCR 池容量。
-pub const DEFAULT_POOL_SIZE: usize = 2;
+pub const DEFAULT_POOL_SIZE: usize = 14;
 
 /// 池化的 OCR 服务；克隆只会共享同一个池。
 #[derive(Clone)]
