@@ -14,6 +14,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Crosshair,
+  Pipette,
   Plus,
   Scan,
   Square,
@@ -34,6 +35,9 @@ import type {
 } from '../../app/planTypes';
 import { usePlanWorkspace } from '../../app/planWorkspace';
 import {
+  COLOR_PICK_RESULT_EVENT,
+  type ColorPickResult,
+  openColorPickOverlay,
   openRoiOverlay,
   ROI_RESULT_EVENT,
   type RoiSelectionResult,
@@ -944,6 +948,81 @@ function TemplateMatchCard({
       }
     };
   }, [method?.kind === 'templateMatch' ? method.templateImage : '']);
+  const colorStateRef = useRef({
+    draft,
+    method,
+    colorFallback:
+      method?.kind === 'templateMatch' ? method.colorFallback : null,
+    onChange,
+    onToast,
+  });
+  colorStateRef.current = {
+    draft,
+    method,
+    colorFallback:
+      method?.kind === 'templateMatch' ? method.colorFallback : null,
+    onChange,
+    onToast,
+  };
+  useEffect(() => {
+    if (!isTauriWindow()) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void (async () => {
+      try {
+        const { listen } = await import('@tauri-apps/api/event');
+        const off = await listen<ColorPickResult>(
+          COLOR_PICK_RESULT_EVENT,
+          (event) => {
+            const latest = colorStateRef.current;
+            const payload = event.payload;
+            if (payload.error) {
+              latest.onToast(payload.error);
+              return;
+            }
+            if (
+              !payload.color ||
+              !latest.colorFallback ||
+              latest.method?.kind !== 'templateMatch'
+            ) {
+              return;
+            }
+            latest.onChange({
+              ...latest.draft,
+              method: {
+                ...latest.method,
+                colorFallback: {
+                  ...latest.colorFallback,
+                  targetColor: payload.color,
+                },
+              },
+            });
+            latest.onToast(`已吸取颜色 ${payload.color}，保存规则后生效`);
+            void (async () => {
+              try {
+                const { getCurrentWindow } = await import(
+                  '@tauri-apps/api/window'
+                );
+                const main = getCurrentWindow();
+                await main.show();
+                await main.setFocus();
+              } catch {
+                // 预览环境中没有原生窗口。
+              }
+            })();
+          },
+        );
+        if (disposed) off();
+        else unlisten = off;
+      } catch {
+        // 预览环境中没有 Tauri 事件通道。
+      }
+    })();
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
   if (method?.kind !== 'templateMatch') return null;
   const threshold = method.similarityThreshold;
   const colorFallback = method.colorFallback;
@@ -965,6 +1044,35 @@ function TemplateMatchCard({
       onToast(cause instanceof Error ? cause.message : String(cause));
     } finally {
       setUploading(false);
+    }
+  };
+
+  const pickScreenColor = async () => {
+    const ctor = (
+      window as unknown as {
+        EyeDropper?: new () => {
+          open(): Promise<{ sRGBHex: string }>;
+        };
+      }
+    ).EyeDropper;
+    if (ctor) {
+      try {
+        const result = await new ctor().open();
+        changeColor(result.sRGBHex);
+        return;
+      } catch (cause) {
+        const name = cause instanceof DOMException ? cause.name : String(cause);
+        if (name === 'AbortError') return;
+        onToast('系统吸管不可用，已切换为降级取色');
+      }
+    }
+    if (!isTauriWindow()) {
+      onToast('当前环境不支持屏幕取色');
+      return;
+    }
+    const opened = await openColorPickOverlay();
+    if (!opened) {
+      onToast('无法打开屏幕取色叠层');
     }
   };
 
@@ -1160,11 +1268,25 @@ function TemplateMatchCard({
                     >
                       <ColorPicker.Area />
                       <Flex mt="8px" align="center" gap="8px">
-                        <ColorPicker.EyeDropper
+                        <chakra.button
+                          type="button"
                           aria-label="屏幕取色"
-                          size="xs"
-                          variant="outline"
-                        />
+                          display="flex"
+                          alignItems="center"
+                          justifyContent="center"
+                          boxSize="26px"
+                          borderWidth="1px"
+                          borderColor="goldDim"
+                          bg="transparent"
+                          cursor="pointer"
+                          _hover={{ bg: 'ink' }}
+                          onClick={() => void pickScreenColor()}
+                        >
+                          <Pipette
+                            size={13}
+                            color="var(--chakra-colors-gold)"
+                          />
+                        </chakra.button>
                         <ColorPicker.ValueText fontSize="9px" />
                       </Flex>
                       <ColorPicker.Sliders />

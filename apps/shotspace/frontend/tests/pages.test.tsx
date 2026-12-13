@@ -10,7 +10,10 @@ import {
 } from '@testing-library/react';
 import App from '../src/App';
 import type { MapTemplate } from '../src/app/planTypes';
-import { ROI_RESULT_EVENT } from '../src/app/roiOverlay';
+import {
+  COLOR_PICK_RESULT_EVENT,
+  ROI_RESULT_EVENT,
+} from '../src/app/roiOverlay';
 import {
   createMockInvoke,
   defaultPlans,
@@ -631,6 +634,52 @@ describe('map templates', () => {
       delete (globalThis as { EyeDropper?: unknown }).EyeDropper;
       restore();
     }
+  });
+
+  test('falls back when the native EyeDropper rejects', async () => {
+    class FailingEyeDropper {
+      async open() {
+        throw new DOMException('unsupported', 'NotSupportedError');
+      }
+    }
+    Object.defineProperty(globalThis, 'EyeDropper', {
+      configurable: true,
+      value: FailingEyeDropper,
+    });
+    try {
+      await renderApp();
+      await activate();
+      await selectScenario('planTemplates');
+
+      fireEvent.click(screen.getByRole('button', { name: /自动挂机/ }));
+      fireEvent.click(screen.getByRole('button', { name: '选择颜色' }));
+      await settle();
+      fireEvent.click(screen.getByRole('button', { name: '屏幕取色' }));
+
+      await waitFor(() =>
+        expect(
+          screen.getByText('系统吸管不可用，已切换为降级取色'),
+        ).toBeInTheDocument(),
+      );
+    } finally {
+      delete (globalThis as { EyeDropper?: unknown }).EyeDropper;
+    }
+  });
+
+  test('applies the overlay result when EyeDropper is unavailable', async () => {
+    delete (globalThis as { EyeDropper?: unknown }).EyeDropper;
+    await renderApp();
+    await activate();
+    await selectScenario('planTemplates');
+
+    fireEvent.click(screen.getByRole('button', { name: /自动挂机/ }));
+    fireEvent.click(screen.getByRole('button', { name: '选择颜色' }));
+    await settle();
+    dispatchPageEvent(COLOR_PICK_RESULT_EVENT, { color: '#445566' });
+
+    await waitFor(() =>
+      expect(screen.getByText('#445566')).toBeInTheDocument(),
+    );
   });
 
   test('tests template matching and shows the similarity', async () => {

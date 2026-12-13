@@ -8,6 +8,7 @@ import { RouterProvider } from '@tanstack/react-router';
 import { useMemo, useState } from 'react';
 import { AppStateProvider } from './app/appState';
 import {
+  isColorPickOverlayWindow,
   isCoordinateOverlayWindow,
   isRoiOverlayWindow,
   readCoordinateOverlayRequest,
@@ -18,6 +19,7 @@ import { scenarioOptions, scenarioPath } from './app/scenarios';
 import { isTrayMenuWindow } from './app/tray';
 import type { Scenario } from './app/types';
 import { ToastProvider } from './components/ui/Toast';
+import { ColorPickWindow } from './features/templates/ColorPickWindow';
 import { CoordinateRecordingWindow } from './features/templates/CoordinateRecordingWindow';
 import { RoiSelectionWindow } from './features/templates/RoiSelectionWindow';
 import { TrayMenuWindow } from './features/tray/TrayMenuWindow';
@@ -92,6 +94,13 @@ const App = () => {
     return (
       <ChakraProvider value={system}>
         <CoordinateRecordingWindow request={readCoordinateOverlayRequest()} />
+      </ChakraProvider>
+    );
+  }
+  if (isColorPickOverlayWindow()) {
+    return (
+      <ChakraProvider value={system}>
+        <ColorPickWindow />
       </ChakraProvider>
     );
   }

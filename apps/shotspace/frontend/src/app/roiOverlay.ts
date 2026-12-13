@@ -4,6 +4,13 @@ export const ROI_OVERLAY_LABEL = 'roi-overlay';
 export const ROI_RESULT_EVENT = 'roi-selection-result';
 export const COORDINATE_OVERLAY_LABEL = 'coordinate-overlay';
 export const COORDINATE_RESULT_EVENT = 'coordinate-selection-result';
+export const COLOR_PICK_OVERLAY_LABEL = 'color-pick-overlay';
+export const COLOR_PICK_RESULT_EVENT = 'color-pick-result';
+
+export interface ColorPickResult {
+  color?: string | null;
+  error?: string;
+}
 
 export interface RoiRect {
   x: number;
@@ -48,6 +55,11 @@ export function isRoiOverlayWindow() {
 export function isCoordinateOverlayWindow() {
   if (typeof window === 'undefined') return false;
   return new URLSearchParams(window.location.search).get('coordinate') === '1';
+}
+
+export function isColorPickOverlayWindow() {
+  if (typeof window === 'undefined') return false;
+  return new URLSearchParams(window.location.search).get('colorPick') === '1';
 }
 
 export function readRoiOverlayRequest(): RoiOverlayRequest {
@@ -298,6 +310,35 @@ export function openCoordinateOverlay(
     COORDINATE_OVERLAY_LABEL,
     '录制坐标',
     buildCoordinateOverlayUrl(request),
+    bounds,
+  );
+}
+
+/** 打开覆盖所有显示器的透明取色叠层（EyeDropper 不可用时的降级方案）。 */
+export async function openColorPickOverlay(): Promise<boolean> {
+  if (!isTauriWindow()) return false;
+  let bounds: OverlayBounds | undefined;
+  try {
+    const windowApi = await import('@tauri-apps/api/window');
+    const monitors = await windowApi.availableMonitors();
+    if (monitors.length > 0) {
+      const left = Math.min(...monitors.map((monitor) => monitor.position.x));
+      const top = Math.min(...monitors.map((monitor) => monitor.position.y));
+      const right = Math.max(
+        ...monitors.map((monitor) => monitor.position.x + monitor.size.width),
+      );
+      const bottom = Math.max(
+        ...monitors.map((monitor) => monitor.position.y + monitor.size.height),
+      );
+      bounds = { x: left, y: top, width: right - left, height: bottom - top };
+    }
+  } catch {
+    // 取不到显示器信息时退回当前/主显示器。
+  }
+  return openGameOverlay(
+    COLOR_PICK_OVERLAY_LABEL,
+    '屏幕取色',
+    'index.html?colorPick=1',
     bounds,
   );
 }

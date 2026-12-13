@@ -13,6 +13,7 @@ import type { RecognitionConfig } from '../src/app/planTypes';
 import {
   buildCoordinateOverlayUrl,
   buildRoiOverlayUrl,
+  COLOR_PICK_RESULT_EVENT,
   COORDINATE_RESULT_EVENT,
   type CoordinateOverlayRequest,
   mapPointFromRatio,
@@ -26,6 +27,7 @@ import {
 import { templateWithConfig } from '../src/app/templateDraft';
 import { ToastProvider } from '../src/components/ui/Toast';
 import { StageDialog } from '../src/features/plans/PlanDialogs';
+import { ColorPickWindow } from '../src/features/templates/ColorPickWindow';
 import { CoordinateRecordingWindow } from '../src/features/templates/CoordinateRecordingWindow';
 import { RoiSelectionWindow } from '../src/features/templates/RoiSelectionWindow';
 import { system } from '../src/theme/theme';
@@ -558,6 +560,59 @@ describe('coordinate recording window', () => {
       event: COORDINATE_RESULT_EVENT,
       payload: { point: null, ratio: null },
     });
+  });
+
+  test('picks a screen color and emits it to the main window', async () => {
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      value: {},
+      configurable: true,
+    });
+    const restore = installMockInvoke(async (command) => {
+      if (command === 'pick_screen_color') return '#112233';
+      return null;
+    });
+    try {
+      render(
+        <ChakraProvider value={system}>
+          <ColorPickWindow />
+        </ChakraProvider>,
+      );
+
+      fireEvent.pointerUp(screen.getByTestId('color-pick-overlay'));
+      await waitFor(() =>
+        expect(emits()).toContainEqual({
+          target: 'main',
+          event: COLOR_PICK_RESULT_EVENT,
+          payload: { color: '#112233' },
+        }),
+      );
+      expect(calls()).toContainEqual({ kind: 'hide-main' });
+      expect(calls()).toContainEqual({ kind: 'destroy' });
+    } finally {
+      restore();
+    }
+  });
+
+  test('cancels screen color picking from the overlay', async () => {
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      value: {},
+      configurable: true,
+    });
+    render(
+      <ChakraProvider value={system}>
+        <ColorPickWindow />
+      </ChakraProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '取消取色' }));
+    await waitFor(() =>
+      expect(emits()).toContainEqual({
+        target: 'main',
+        event: COLOR_PICK_RESULT_EVENT,
+        payload: { color: null },
+      }),
+    );
+    expect(calls()).toContainEqual({ kind: 'destroy' });
   });
 });
 

@@ -2,7 +2,13 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Capabilities for the main window, tray menu and game overlay windows",
-  "windows": ["main", "roi-overlay", "coordinate-overlay", "tray"],
+  "windows": [
+    "main",
+    "roi-overlay",
+    "coordinate-overlay",
+    "color-pick-overlay",
+    "tray"
+  ],
   "permissions": [
     "core:default",
     "opener:default",
@@ -28,6 +34,7 @@
     "core:window:allow-destroy",
     "core:window:allow-current-monitor",
     "core:window:allow-primary-monitor",
+    "core:window:allow-available-monitors",
     "core:event:allow-listen",
     "core:event:allow-emit-to"
   ]
