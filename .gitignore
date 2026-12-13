@@ -355,3 +355,5 @@ screendump*.png
 /ci-models/
 /ci-env/
 /ci-out/
+
+/target-claude-check
