@@ -117,13 +117,13 @@ describe('recognition drafts', () => {
       '1/99',
       async (config, text) => {
         calls.push({ config, text });
-        return { rawText: text, value: '99', matched: null };
+        return { rawText: text, parsedText: '99', value: '99', matched: null };
       },
     );
 
     expect(outcome).toEqual({
       ok: true,
-      result: { rawText: '1/99', value: '99', matched: null },
+      result: { rawText: '1/99', parsedText: '99', value: '99', matched: null },
     });
     expect(calls).toEqual([
       {
@@ -148,7 +148,7 @@ describe('recognition drafts', () => {
       '任意文字',
       async () => {
         called = true;
-        return { rawText: '', value: '', matched: null };
+        return { rawText: '', parsedText: '', value: '', matched: null };
       },
     );
 
@@ -169,7 +169,12 @@ describe('recognition drafts', () => {
         },
       },
       '比奇省',
-      async (_config, text) => ({ rawText: text, value: '', matched: null }),
+      async (_config, text) => ({
+        rawText: text,
+        parsedText: '',
+        value: '',
+        matched: null,
+      }),
     );
 
     expect(outcome).toEqual({

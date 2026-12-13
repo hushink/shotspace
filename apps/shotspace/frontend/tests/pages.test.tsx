@@ -618,7 +618,7 @@ describe('map templates', () => {
       fireEvent.click(screen.getByRole('button', { name: '测试识别' }));
       await waitFor(() =>
         expect(
-          screen.getByText('原始文本：21139406/21139406'),
+          screen.getByText(/原始文本：21139406\/21139406/),
         ).toBeInTheDocument(),
       );
 
@@ -658,7 +658,7 @@ describe('map templates', () => {
       target: { value: '111/9876' },
     });
     await waitFor(() =>
-      expect(screen.getByText('原始文本：111/9876')).toBeInTheDocument(),
+      expect(screen.getByText(/原始文本：111\/9876/)).toBeInTheDocument(),
     );
     expect(screen.getByText('9876')).toBeInTheDocument();
   });
@@ -678,7 +678,7 @@ describe('map templates', () => {
       target: { value: '111/222' },
     });
     await waitFor(() =>
-      expect(screen.getByText('原始文本：111/222')).toBeInTheDocument(),
+      expect(screen.getByText(/原始文本：111\/222/)).toBeInTheDocument(),
     );
     expect(screen.getByText('222')).toBeInTheDocument();
 
@@ -686,7 +686,7 @@ describe('map templates', () => {
       target: { value: '1' },
     });
     await waitFor(() =>
-      expect(screen.getByText('原始文本：111/222')).toBeInTheDocument(),
+      expect(screen.getByText(/原始文本：111\/222/)).toBeInTheDocument(),
     );
     expect(screen.getByText('111')).toBeInTheDocument();
   });
@@ -706,7 +706,9 @@ describe('map templates', () => {
     await waitFor(() =>
       expect(screen.getByLabelText('测试值')).toHaveValue('21139406/21139406'),
     );
-    expect(screen.getByText('原始文本：21139406/21139406')).toBeInTheDocument();
+    expect(
+      screen.getByText(/原始文本：21139406\/21139406/),
+    ).toBeInTheDocument();
     expect(screen.getByText('X 18 · Y 812 · W 100 · H 28')).toBeInTheDocument();
     expect(screen.getByText('识别成功：21139406')).toBeInTheDocument();
   });

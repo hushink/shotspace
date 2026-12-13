@@ -409,22 +409,34 @@ export function createMockInvoke(initialPlans: Plan[] = defaultPlans()) {
         const text = String(args.text ?? '');
         if (config.dataType === 'boolean') {
           const matched = text.trim().length > 0;
-          return { rawText: text, value: matched ? '真' : '假', matched };
+          return {
+            rawText: text,
+            parsedText: matched ? text : '',
+            value: matched ? '真' : '假',
+            matched,
+          };
         }
         if (config.dataType === 'number') {
           if (config.parse.method === 'segment') {
             const value =
               text.split(config.parse.delimiter)[config.parse.segment - 1] ??
               '';
-            return { rawText: text, value: value.trim(), matched: null };
+            return {
+              rawText: text,
+              parsedText: value.trim(),
+              value: value.trim(),
+              matched: null,
+            };
           }
-          return {
-            rawText: text,
-            value: text.replace(/[^\d.]/g, ''),
-            matched: null,
-          };
+          const value = text.replace(/[^\d.]/g, '');
+          return { rawText: text, parsedText: value, value, matched: null };
         }
-        return { rawText: text, value: text, matched: null };
+        return {
+          rawText: text,
+          parsedText: text,
+          value: text,
+          matched: null,
+        };
       }
       case 'save_window_binding':
         if (!plan) throw new Error('方案不存在');

@@ -1,19 +1,13 @@
-//! 识别处理器：按识别项 + 识别方式组合截图、OCR 与解析。
+//! 识别处理器：只处理已经取得的 OCR 原始文本。
 //!
-//! OCR 池只提供文字识别能力；本模块决定截取哪个 ROI、如何解析。
+//! 截图由 `capture` 模块负责，OCR 由 `ocr::OcrPool` 负责；本模块不做截图或 OCR。
 
-use legend_coords::{BaseRect, CaptureGeometry, MapPoint, player_coord_ocr_region};
+use legend_coords::MapPoint;
 use serde::Serialize;
 
-use crate::ocr::OcrPool;
-use crate::plan::{BooleanRecognitionMethod, RecognitionConfig, Rect};
+use crate::plan::{BooleanRecognitionMethod, RecognitionConfig};
 
-use super::capture;
-
-/// 默认 OCR 池容量；识别测试与坐标录制共用。
-pub const DEFAULT_OCR_POOL_SIZE: usize = 2;
-
-/// OCR 读出的玩家坐标锚点。
+/// OCR 读出的人物坐标锚点。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlayerAnchor {
     /// 人物所在的真实地图格。
@@ -28,57 +22,33 @@ pub struct PlayerAnchor {
 pub struct RecognitionOutcome {
     /// OCR 原始文本。
     pub raw_text: String,
-    /// 按当前解析方式得到的显示值。
+    /// 按解析规则得到的中间字符串。
+    pub parsed_text: String,
+    /// 转换为目标数据类型后的显示值。
     pub value: String,
     /// 布尔项的判定结果；数值 / 文本为 `None`。
     pub matched: Option<bool>,
 }
 
-/// 配置页测试识别：按配置 ROI 截图、OCR，再按解析规则求值。
-#[derive(Clone)]
-pub struct ConfiguredItemProcessor {
-    ocr: OcrPool,
-}
+/// 配置项解析处理器：原始文本 → 解析字符串 → 目标类型。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ConfiguredItemProcessor;
 
 impl ConfiguredItemProcessor {
-    /// 使用共享 OCR 池创建处理器。
-    pub const fn new(ocr: OcrPool) -> Self {
-        Self { ocr }
-    }
-
-    /// 只对指定 ROI 做 OCR，返回原始文本；不解析识别项。
-    pub fn read_text(&self, handle: &str, roi: Rect) -> Result<String, String> {
-        if roi.width == 0 || roi.height == 0 {
-            return Err("ROI 不能为空".to_string());
-        }
-        let image = capture::capture_window(handle)?;
-        let geometry = CaptureGeometry::detect(image.width(), image.height());
-        let region = geometry.roi_to_region(BaseRect::new(
-            roi.x as f32,
-            roi.y as f32,
-            roi.width as f32,
-            roi.height as f32,
-        ));
-        let png = capture::encode_region(&image, region)?;
-        self.ocr.recognize_png(png)
-    }
-
-    /// 识别并解析指定窗口的配置 ROI。
-    pub fn recognize(
+    /// 用识别配置解析 OCR 文本。
+    pub fn evaluate(
         &self,
-        handle: &str,
         config: &RecognitionConfig,
+        raw_text: &str,
     ) -> Result<RecognitionOutcome, String> {
-        config.validate().map_err(|error| error.to_string())?;
-        let raw_text = self.read_text(handle, config.roi())?;
-        evaluate_config(config, &raw_text)
+        evaluate_config(config, raw_text)
     }
 }
 
-/// 用识别配置解析一段 OCR 文本；不涉及截图或 OCR。
+/// 用识别配置解析一段 OCR 原始文本；不涉及截图或 OCR。
 pub fn evaluate_config(
     config: &RecognitionConfig,
-    text: &str,
+    raw_text: &str,
 ) -> Result<RecognitionOutcome, String> {
     config.validate().map_err(|error| error.to_string())?;
     if matches!(
@@ -91,78 +61,35 @@ pub fn evaluate_config(
     ) {
         return Err("模板匹配测试尚未接入".to_string());
     }
-    let value = crate::plan::evaluate(config, text).map_err(|error| error.to_string())?;
+    let parsed_text =
+        crate::plan::parse_value(config, raw_text).map_err(|error| error.to_string())?;
+    let value = crate::plan::convert_value(config.data_type(), &parsed_text)
+        .map_err(|error| error.to_string())?;
     Ok(RecognitionOutcome {
-        raw_text: text.to_string(),
+        raw_text: raw_text.to_string(),
+        parsed_text,
         value: value.display(),
         matched: value.boolean(),
     })
 }
 
-/// 步骤坐标录制：识别人物坐标条。
-#[derive(Clone)]
-pub struct PlayerCoordinateProcessor {
-    ocr: OcrPool,
-}
+/// 人物坐标处理器：只解析 OCR 原始文本。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PlayerCoordinateProcessor;
 
 impl PlayerCoordinateProcessor {
-    /// 使用共享 OCR 池创建处理器。
-    pub const fn new(ocr: OcrPool) -> Self {
-        Self { ocr }
-    }
-
-    /// 读取指定窗口的人物坐标锚点。
-    pub fn recognize(&self, handle: &str) -> Result<PlayerAnchor, String> {
-        let image = capture::capture_window(handle)?;
-        let geometry = CaptureGeometry::detect(image.width(), image.height());
-        let region = player_coord_ocr_region(geometry);
-        let png = capture::encode_region(&image, region)?;
-        let raw_text = self.ocr.recognize_png(png)?;
-        let point = parse_player_coordinate(&raw_text).ok_or_else(|| {
+    /// 解析人物坐标条文本。
+    pub fn parse(&self, raw_text: &str) -> Result<PlayerAnchor, String> {
+        let point = parse_player_coordinate(raw_text).ok_or_else(|| {
             format!(
                 "未识别人物坐标，请确认坐标条可见。OCR 文本：{}",
                 raw_text.trim()
             )
         })?;
-        Ok(PlayerAnchor { point, raw_text })
-    }
-}
-
-/// 配置页使用的识别处理器集合；共享同一个 OCR 池。
-#[derive(Clone)]
-pub struct RecognitionService {
-    player_coordinate: PlayerCoordinateProcessor,
-    configured_item: ConfiguredItemProcessor,
-}
-
-impl RecognitionService {
-    /// 用随包模型路径创建默认容量的处理器集合。
-    pub fn new(det: std::path::PathBuf, rec: std::path::PathBuf, dict: std::path::PathBuf) -> Self {
-        Self::with_capacity(det, rec, dict, DEFAULT_OCR_POOL_SIZE)
-    }
-
-    /// 用指定 OCR 池容量创建处理器集合。
-    pub fn with_capacity(
-        det: std::path::PathBuf,
-        rec: std::path::PathBuf,
-        dict: std::path::PathBuf,
-        capacity: usize,
-    ) -> Self {
-        let pool = OcrPool::new(det, rec, dict, capacity);
-        Self {
-            player_coordinate: PlayerCoordinateProcessor::new(pool.clone()),
-            configured_item: ConfiguredItemProcessor::new(pool),
-        }
-    }
-
-    /// 人物坐标处理器。
-    pub const fn player_coordinate(&self) -> &PlayerCoordinateProcessor {
-        &self.player_coordinate
-    }
-
-    /// 配置识别测试处理器。
-    pub const fn configured_item(&self) -> &ConfiguredItemProcessor {
-        &self.configured_item
+        Ok(PlayerAnchor {
+            point,
+            raw_text: raw_text.to_string(),
+        })
     }
 }
 
@@ -191,7 +118,7 @@ fn parse_player_coordinate(text: &str) -> Option<MapPoint> {
 
 #[cfg(test)]
 mod tests {
-    use crate::plan::{TextParseRule, TextRecognition};
+    use crate::plan::{BooleanRecognition, Rect, TemplateMatch, TextParseRule, TextRecognition};
 
     use super::*;
 
@@ -215,6 +142,7 @@ mod tests {
             evaluate_config(&config, "★元素王座★"),
             Ok(RecognitionOutcome {
                 raw_text: "★元素王座★".into(),
+                parsed_text: "元素王座".into(),
                 value: "元素王座".into(),
                 matched: None,
             })
@@ -237,12 +165,9 @@ mod tests {
         )
         .expect("前端 camelCase 配置应能反序列化");
 
-        assert_eq!(
-            evaluate_config(&config, "盟重省 133:172")
-                .expect("中文正则应可解析")
-                .value,
-            "盟重省"
-        );
+        let outcome = evaluate_config(&config, "盟重省 133:172").expect("中文正则应可解析");
+        assert_eq!(outcome.parsed_text, "盟重省");
+        assert_eq!(outcome.value, "盟重省");
     }
 
     #[test]
@@ -268,40 +193,45 @@ mod tests {
     }
 
     #[test]
-    fn rejects_an_empty_roi_before_capturing() {
-        let processor = ConfiguredItemProcessor::new(OcrPool::new(
-            "det.rten".into(),
-            "rec.rten".into(),
-            "dict.txt".into(),
-            1,
-        ));
+    fn template_match_is_rejected_before_parsing() {
+        let config = RecognitionConfig::Boolean(BooleanRecognition {
+            roi: Rect {
+                x: 0,
+                y: 0,
+                width: 10,
+                height: 10,
+            },
+            method: BooleanRecognitionMethod::TemplateMatch(TemplateMatch {
+                template_image: "auto_on.png".into(),
+                similarity_threshold: 0.85,
+                color_fallback: None,
+            }),
+        });
         assert_eq!(
-            processor.read_text(
-                "0x1",
-                Rect {
-                    x: 0,
-                    y: 0,
-                    width: 0,
-                    height: 10,
-                }
-            ),
-            Err("ROI 不能为空".to_string())
+            evaluate_config(&config, "anything"),
+            Err("模板匹配测试尚未接入".to_string())
         );
     }
 
     #[test]
     fn parses_colon_separated_player_coordinates() {
         assert_eq!(
-            parse_player_coordinate("坐标 333:333"),
-            Some(MapPoint::new(333, 333))
+            PlayerCoordinateProcessor.parse("坐标 333:333"),
+            Ok(PlayerAnchor {
+                point: MapPoint::new(333, 333),
+                raw_text: "坐标 333:333".into(),
+            })
         );
     }
 
     #[test]
     fn parses_concatenated_player_coordinates() {
         assert_eq!(
-            parse_player_coordinate("334337"),
-            Some(MapPoint::new(334, 337))
+            PlayerCoordinateProcessor.parse("334337"),
+            Ok(PlayerAnchor {
+                point: MapPoint::new(334, 337),
+                raw_text: "334337".into(),
+            })
         );
     }
 }

@@ -53,11 +53,11 @@
 | shotspace host  | ✅ `plan/` 域模型、`runtime/` 运行态、`db.rs` 方案持久化、`tray.rs` 托盘；命令层含方案 CRUD；未依赖 `license-core`                                                                                 |
 | keygen host     | ✅ SeaORM 2 + sqlx-sqlite + 8 个业务命令 + 签发/导入导出/验签                                                                                                                                      |
 | license-core    | ✅ HMAC-SHA256 + 机器码 + 套餐（待换 Ed25519）                                                                                                                                                     |
-| 测试            | 179 个默认运行的 Rust（shotspace 127：plan 52 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 3 / recognition 6；legend-coords 32；license-core 10；keygen 10）；前端 21 keygen + 92 shotspace |
+| 测试            | 180 个默认运行的 Rust（shotspace 128：plan 53 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 3 / recognition 6；legend-coords 32；license-core 10；keygen 10）；前端 21 keygen + 92 shotspace |
 
 ### 3.2 已声明但未落地
 
-`xcap`、`image`、`rusto-rs` 已用于**方案页配置期链路**：坐标录制识别人物坐标锚点；地图模板页圈选后 OCR 填入测试值，再按解析规则求值。OCR 引擎由 `ocr::OcrPool` 池化管理，截图 / ROI / 解析由 `recognition` 处理器完成。该链路不参与运行时识别调度。仅声明未引用的能力：`rustautogui` / `enigo` / `playact`（输入与行为树）、`winit`（叠加层）。Tauri 插件中 `clipboard-manager` / `dialog` / `fs` / `store` / `log` 已初始化并写入 capability；`updater` / `autostart` 待接入。
+`xcap`、`image`、`rusto-rs` 已用于**方案页配置期链路**：坐标录制识别人物坐标锚点；地图模板页圈选后 OCR 填入测试值，再按解析规则求值。`capture` 负责截图与 ROI 裁剪，`ocr::OcrPool` 负责 OCR，`recognition` 只处理原始文本的解析与类型转换。该链路不参与运行时识别调度。仅声明未引用的能力：`rustautogui` / `enigo` / `playact`（输入与行为树）、`winit`（叠加层）。Tauri 插件中 `clipboard-manager` / `dialog` / `fs` / `store` / `log` 已初始化并写入 capability；`updater` / `autostart` 待接入。
 
 OCR 模型资源已就位并已接入配置期识别：`apps/shotspace/host/resources/ocr/ppocrv6_*.rten`。
 
@@ -152,9 +152,10 @@ OCR 模型资源已就位并已接入配置期识别：`apps/shotspace/host/reso
   - **Screen（桌面像素）**：`ViewContext.origin` 为客户区左上角屏幕坐标，可为负（多屏）。
   - **换算对**：Map ↔ Internal（人物坐标 + 瓦片）、Internal ↔ Client（客户区宽高）、Client ↔ Screen（origin）、Map ↔ Client、Map ↔ Screen、Screen ↔ Map；Internal ↔ Screen 也要显式提供（组合 client）。
   - **录制**：模板 ROI 以叠层视口比例 → 1024×768 `Internal` 矩形保存；步骤点击以叠层视口比例 → `Internal` → OCR 人物坐标锚点 → `internal_to_map`，落库为 `MapPoint`。**执行**：`map_to_screen`，目标不在可视区 → 小地图 / 分段。
-  - **临时 OCR**：坐标录制与配置页测试使用 `xcap` 抓窗口 + `rusto-rs`；该链路不进入 `runtime/`。
+  - **配置期识别管线** 🧭：`capture`（窗口 → ROI PNG）→ `ocr::OcrPool`（PNG → 原始文本字符串）→ `parse`（原始文本 + 解析规则 → 解析字符串）→ `convert`（解析字符串 + 数据类型 → 数值 / 文本 / 布尔）。截图、OCR、解析、类型转换互不耦合；该链路不进入 `runtime/`。
+  - **截图层**：`capture::capture_window` / `capture_base_roi` / `capture_ui_roi` 使用 `xcap` 抓窗口并裁剪 ROI；不包含 OCR 或解析。
   - **OCR 资源层**：`ocr::OcrPool` 只负责模型初始化、引擎分配与回收（默认容量 2，超出容量时等待归还）；不感知窗口、ROI、识别项或解析规则。
-  - **识别处理器**：`recognition::PlayerCoordinateProcessor` 处理人物坐标锚点；`recognition::ConfiguredItemProcessor::read_text` 只做 ROI OCR，`recognition::evaluate_config` 只解析测试值。窗口截图与 ROI 裁剪在 `recognition::capture`，不在 OCR 池内。
+  - **识别处理器**：`recognition::PlayerCoordinateProcessor` 只把原始文本解析为人物坐标；`recognition::ConfiguredItemProcessor` 只把原始文本按配置解析并转换为目标类型。两者都不做截图或 OCR。
   - **ROI**：`CaptureGeometry::roi_to_region` 把 1024×768 基准矩形映射到截图像素；`CaptureGeometry::detect` 每实例自动检测 internal + DPI + canvas_top（Q37 B，不做模板配置）。
   - **转换矩阵**：
 
@@ -329,13 +330,13 @@ struct RuntimeStatus {            // 给 UI 的可序列化快照
 | ----------------------------- | ---------------------------------------------------------------------------------------------- | ------------------------------------------------- |
 | `shotspace/frontend`          | ✅ 23 个设计界面 + 弹窗/反馈/托盘/品牌（Chakra UI）；方案库与地图模板走真实命令                | 工作台 / 授权接真实命令                           |
 | `shotspace/host` 命令层       | ✅ 方案 CRUD（`commands/plan/` 多文件）+ 临时窗口扫描 / 圈选聚焦 / 步骤坐标换算 + 托盘命令     | 运行控制、授权、更新                              |
-| `plan/`                       | ✅ 域模型 + 49 测试（含模板三态 / 识别失败兜底 / 解析规则 / ID 唯一性 / 组内逻辑；多文件模块） | 补坐标语义                                        |
+| `plan/`                       | ✅ 域模型 + 53 测试（含模板三态 / 识别失败兜底 / 解析规则 / 类型转换 / ID 唯一性 / 组内逻辑） | 补坐标语义                                        |
 | 运行态模型 `runtime/`         | ✅ 已建（状态机 / 检查点 / 实例 / 快照 / 租约 / 事件流 / 每实例识别历史；37 tests）            | 扫描与识别 / 执行接入                             |
 | 方案存储 `db.rs`              | ✅ 按领域拆表（7 张实体表）+ 空壳创建 + 逐层局部保存（无 DDL / 原始 SQL）+ 20 测试             | 设置 / 运行数据 / 日志                            |
 | 坐标层 `crates/legend-coords` | ✅ 已建（参考 `host_src/game-layout` 重写；32 tests）                                          | 四套坐标双向转换 + `CaptureGeometry` + `UiRoi`    |
 | 窗口扫描 / 匹配               | ✅ 方案页临时扫描（Win32 枚举 + 规则引擎 + 指纹；不改动 `runtime/`）                           | 运行时扫描 / 自动接管                             |
-| 截图                          | 🟡 `xcap` 已用于坐标录制抓取命中窗口                                                           | 每窗口 WGC 抓帧                                   |
-| 识别                          | 🟡 OCR 引擎池 + 人物坐标 / 配置测试处理器（`xcap` + `rusto-rs` + 解析规则）                    | 运行时 16 项识别 + 模板匹配 + 颜色兜底 + 并行 ROI |
+| 截图                          | 🟡 `capture` 模块用于配置期抓窗与 ROI 裁剪                                                    | 每窗口 WGC 抓帧                                   |
+| 识别                          | 🟡 OCR 引擎池 + 纯文本处理器（原始文本 → 解析字符串 → 目标类型）                              | 运行时 16 项识别 + 模板匹配 + 颜色兜底 + 并行 ROI |
 | 调度                          | 🚧                                                                                             | 前台租约 + 队列 + 看门狗                          |
 | 执行                          | 🚧 `playact` 依赖已声明                                                                        | 行为树编译 / 执行 + 键鼠注入                      |
 | 叠加层                        | 🚧 `winit` 依赖已声明                                                                          | 透明置顶圈选 / 十字标                             |

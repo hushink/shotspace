@@ -93,6 +93,7 @@ export interface StepCoordinateResult {
 
 export interface RecognitionTestResult {
   rawText: string;
+  parsedText: string;
   value: string;
   matched: boolean | null;
 }

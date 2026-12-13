@@ -1634,10 +1634,10 @@ function ParseCard({
                     value: result.value || '空',
                     note:
                       result.matched == null
-                        ? `原始文本：${result.rawText}`
+                        ? `解析文本：${result.parsedText || '空'} · 原始文本：${result.rawText}`
                         : result.matched
-                          ? `判为真 · 原始文本：${result.rawText}`
-                          : `判为假 · 原始文本：${result.rawText}`,
+                          ? `判为真 · 解析文本：${result.parsedText || '空'} · 原始文本：${result.rawText}`
+                          : `判为假 · 解析文本：${result.parsedText || '空'} · 原始文本：${result.rawText}`,
                     tone: result.matched === false ? 'amber' : 'jade',
                   }
                 : {

@@ -1,10 +1,13 @@
 //! 窗口扫描与坐标录制命令。
 
+use legend_coords::UiRoi;
 use serde::Serialize;
 use tauri::State;
 
+use crate::capture;
 use crate::db::Database;
-use crate::recognition::RecognitionService;
+use crate::ocr::OcrPool;
+use crate::recognition::PlayerCoordinateProcessor;
 use crate::window_scan::{self, WindowScanResult, WindowTarget};
 
 #[derive(Debug, Clone, Serialize)]
@@ -52,7 +55,7 @@ pub async fn focus_matched_window(
 #[tauri::command]
 pub async fn resolve_step_coordinate(
     db: State<'_, Database>,
-    recognition: State<'_, RecognitionService>,
+    ocr: State<'_, OcrPool>,
     id: String,
     x_ratio: f64,
     y_ratio: f64,
@@ -67,9 +70,11 @@ pub async fn resolve_step_coordinate(
         .ok_or_else(|| "方案不存在".to_string())?;
     let window = window_scan::first_matched_window(&plan.window_binding)
         .ok_or_else(|| "未找到匹配窗口，请先启动游戏并检查匹配规则".to_string())?;
-    let service = (*recognition).clone();
+    let pool = (*ocr).clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<StepCoordinateResult, String> {
-        let anchor = service.player_coordinate().recognize(&window.handle)?;
+        let png = capture::capture_ui_roi(&window.handle, UiRoi::Coordinate)?;
+        let raw_text = pool.recognize_png(png)?;
+        let anchor = PlayerCoordinateProcessor.parse(&raw_text)?;
         let map = window_scan::map_point_from_ratio(anchor.point, x_ratio, y_ratio);
         Ok(StepCoordinateResult {
             x: map.x,

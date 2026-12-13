@@ -1,8 +1,7 @@
-//! 配置期识别：窗口截图、ROI 裁剪与按识别项 / 方式处理的处理器。
+//! 配置期识别处理器：只处理 OCR 原始文本，不做截图或 OCR。
 //!
-//! OCR 引擎池在 [`crate::ocr`]；本模块不负责引擎资源管理。
+//! 截图在 [`crate::capture`]，OCR 引擎池在 [`crate::ocr`]。
 
-mod capture;
 mod processors;
 
 pub use processors::*;

@@ -1,14 +1,16 @@
-//! 识别结果解析：把 OCR 原始文本按识别项配置转成数值 / 文本 / 布尔。
+//! 识别结果处理：OCR 原始文本 → 解析字符串 → 目标数据类型。
 //!
+//! 解析只负责按规则从原始文本中取出字符串；数值 / 布尔转换是独立步骤。
 //! 仅用于模板配置页的「测试识别」，不进入运行时调度。
 
 use regex::{Captures, Regex};
 
 use crate::plan::{
-    BooleanParseRule, BooleanRecognitionMethod, NumberParseRule, RecognitionConfig, TextParseRule,
+    BooleanParseRule, BooleanRecognitionMethod, DataType, NumberParseRule, RecognitionConfig,
+    TextParseRule,
 };
 
-/// 解析后的识别值。
+/// 转换后的识别值。
 #[derive(Debug, Clone, PartialEq)]
 pub enum EvaluatedValue {
     /// 数值项。
@@ -42,13 +44,13 @@ impl EvaluatedValue {
     }
 }
 
-/// 解析失败原因。
+/// 解析或转换失败原因。
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RecognitionEvalError {
     /// 模板匹配测试尚未接入。
     #[error("模板匹配测试尚未接入")]
     TemplateMatchUnsupported,
-    /// 文本中没有可解析的数字。
+    /// 文本中没有可转换的数字。
     #[error("未解析到数字")]
     MissingNumber,
     /// 正则无效。
@@ -68,22 +70,22 @@ pub enum RecognitionEvalError {
     EmptyDelimiter,
 }
 
-/// 按识别配置解析 OCR 文本。
+/// 完整流程：解析字符串后再转换为目标类型。
 pub fn evaluate(
     config: &RecognitionConfig,
     text: &str,
 ) -> Result<EvaluatedValue, RecognitionEvalError> {
+    let parsed = parse_value(config, text)?;
+    convert_value(config.data_type(), &parsed)
+}
+
+/// 按识别规则从原始文本中解析出字符串。
+pub fn parse_value(config: &RecognitionConfig, text: &str) -> Result<String, RecognitionEvalError> {
     match config {
-        RecognitionConfig::Number(recognition) => {
-            parse_number(&recognition.parse, text).map(EvaluatedValue::Number)
-        }
-        RecognitionConfig::Text(recognition) => {
-            parse_text(&recognition.parse, text).map(EvaluatedValue::Text)
-        }
+        RecognitionConfig::Number(recognition) => parse_number_text(&recognition.parse, text),
+        RecognitionConfig::Text(recognition) => parse_text_value(&recognition.parse, text),
         RecognitionConfig::Boolean(recognition) => match &recognition.method {
-            BooleanRecognitionMethod::Ocr { parse } => {
-                parse_boolean(parse, text).map(EvaluatedValue::Boolean)
-            }
+            BooleanRecognitionMethod::Ocr { parse } => parse_boolean_text(parse, text),
             BooleanRecognitionMethod::TemplateMatch(_) => {
                 Err(RecognitionEvalError::TemplateMatchUnsupported)
             }
@@ -91,7 +93,19 @@ pub fn evaluate(
     }
 }
 
-fn parse_number(rule: &NumberParseRule, text: &str) -> Result<f64, RecognitionEvalError> {
+/// 把解析得到的字符串转换为识别项的数据类型。
+pub fn convert_value(
+    data_type: DataType,
+    parsed: &str,
+) -> Result<EvaluatedValue, RecognitionEvalError> {
+    match data_type {
+        DataType::Number => parse_numeric(parsed).map(EvaluatedValue::Number),
+        DataType::Text => Ok(EvaluatedValue::Text(parsed.to_string())),
+        DataType::Boolean => Ok(EvaluatedValue::Boolean(!parsed.trim().is_empty())),
+    }
+}
+
+fn parse_number_text(rule: &NumberParseRule, text: &str) -> Result<String, RecognitionEvalError> {
     match rule {
         NumberParseRule::Segment {
             delimiter,
@@ -108,7 +122,7 @@ fn parse_number(rule: &NumberParseRule, text: &str) -> Result<f64, RecognitionEv
             let part = strip_prefix
                 .as_deref()
                 .map_or(part, |prefix| part.trim_start_matches(prefix));
-            parse_numeric(part)
+            Ok(part.trim().to_string())
         }
         NumberParseRule::Regex {
             pattern,
@@ -120,12 +134,11 @@ fn parse_number(rule: &NumberParseRule, text: &str) -> Result<f64, RecognitionEv
                 .captures(text)
                 .ok_or(RecognitionEvalError::MissingSegment)?;
             let value = selected_capture(&regex, &captures, *capture_group)?;
-            let value = if *strip_thousands {
+            Ok(if *strip_thousands {
                 value.replace(',', "")
             } else {
                 value.to_string()
-            };
-            parse_numeric(&value)
+            })
         }
         NumberParseRule::NthNumber {
             index,
@@ -146,7 +159,7 @@ fn parse_number(rule: &NumberParseRule, text: &str) -> Result<f64, RecognitionEv
             if *ignore_decimals {
                 value = value.split('.').next().unwrap_or_default().to_string();
             }
-            parse_numeric(&value)
+            Ok(value)
         }
         NumberParseRule::WholeText {
             digits_only,
@@ -154,7 +167,7 @@ fn parse_number(rule: &NumberParseRule, text: &str) -> Result<f64, RecognitionEv
             ..
         } => {
             if !*digits_only {
-                return parse_numeric(text);
+                return Ok(text.trim().to_string());
             }
             let mut value = String::new();
             for character in text.chars() {
@@ -164,17 +177,12 @@ fn parse_number(rule: &NumberParseRule, text: &str) -> Result<f64, RecognitionEv
                     value.push(character);
                 }
             }
-            if value.is_empty() {
-                return Err(RecognitionEvalError::MissingNumber);
-            }
-            value
-                .parse::<f64>()
-                .map_err(|_| RecognitionEvalError::MissingNumber)
+            Ok(value)
         }
     }
 }
 
-fn parse_text(rule: &TextParseRule, text: &str) -> Result<String, RecognitionEvalError> {
+fn parse_text_value(rule: &TextParseRule, text: &str) -> Result<String, RecognitionEvalError> {
     match rule {
         TextParseRule::Whole {
             trim,
@@ -254,12 +262,27 @@ fn parse_text(rule: &TextParseRule, text: &str) -> Result<String, RecognitionEva
     }
 }
 
-fn parse_boolean(rule: &BooleanParseRule, text: &str) -> Result<bool, RecognitionEvalError> {
+fn parse_boolean_text(rule: &BooleanParseRule, text: &str) -> Result<String, RecognitionEvalError> {
     Ok(match rule {
-        BooleanParseRule::Contains { value } => text.contains(value.as_str()),
-        BooleanParseRule::Equals { value } => text.trim() == value.trim(),
-        BooleanParseRule::Regex { pattern } => compile(pattern)?.is_match(text),
-        BooleanParseRule::NotEmpty => !text.trim().is_empty(),
+        BooleanParseRule::Contains { value } => {
+            if text.contains(value.as_str()) {
+                value.clone()
+            } else {
+                String::new()
+            }
+        }
+        BooleanParseRule::Equals { value } => {
+            if text.trim() == value.trim() {
+                text.trim().to_string()
+            } else {
+                String::new()
+            }
+        }
+        BooleanParseRule::Regex { pattern } => compile(pattern)?
+            .find(text)
+            .map(|found| found.as_str().to_string())
+            .unwrap_or_default(),
+        BooleanParseRule::NotEmpty => text.trim().to_string(),
     })
 }
 
@@ -308,57 +331,87 @@ mod tests {
     }
 
     #[test]
-    fn number_segment_takes_the_requested_part() {
+    fn number_segment_returns_a_string() {
         assert_eq!(
-            parse_number(&segment("/", 2, None), "21139406/21139999"),
-            Ok(21139999.0)
+            parse_number_text(&segment("/", 2, None), "21139406/21139999"),
+            Ok("21139999".to_string())
         );
         assert_eq!(
-            parse_number(&segment("/", 1, Some("HP: ")), "HP: 21139406/1"),
-            Ok(21139406.0)
+            parse_number_text(&segment("/", 1, Some("HP: ")), "HP: 21139406/1"),
+            Ok("21139406".to_string())
         );
     }
 
     #[test]
-    fn number_regex_can_strip_thousands() {
+    fn number_regex_returns_the_capture_group_string() {
         let rule = NumberParseRule::Regex {
             pattern: r"([\d,]+)".into(),
             capture_group: 1,
             strip_thousands: true,
         };
-        assert_eq!(parse_number(&rule, "HP: 21,139,406/1"), Ok(21139406.0));
+        assert_eq!(
+            parse_number_text(&rule, "HP: 21,139,406/1"),
+            Ok("21139406".to_string())
+        );
     }
 
     #[test]
-    fn number_nth_number_skips_decimals_and_thousands() {
+    fn number_nth_number_returns_the_selected_token() {
         let rule = NumberParseRule::NthNumber {
             index: 2,
             ignore_decimals: false,
             ignore_thousands: true,
         };
-        assert_eq!(parse_number(&rule, "1,234.5 / 678"), Ok(678.0));
+        assert_eq!(parse_number_text(&rule, "1,234.5 / 678"), Ok("678".into()));
         let first = NumberParseRule::NthNumber {
             index: 1,
             ignore_decimals: true,
             ignore_thousands: true,
         };
-        assert_eq!(parse_number(&first, "1,234.5 / 678"), Ok(1234.0));
+        assert_eq!(
+            parse_number_text(&first, "1,234.5 / 678"),
+            Ok("1234".into())
+        );
     }
 
     #[test]
-    fn number_whole_text_keeps_digits_and_optional_decimals() {
+    fn number_whole_text_returns_filtered_digits() {
         let digits = NumberParseRule::WholeText {
             digits_only: true,
             decimals: 0,
             keep_last_on_empty: false,
         };
-        assert_eq!(parse_number(&digits, "HP 12.5"), Ok(125.0));
+        assert_eq!(parse_number_text(&digits, "HP 12.5"), Ok("125".into()));
         let decimal = NumberParseRule::WholeText {
             digits_only: true,
             decimals: 1,
             keep_last_on_empty: false,
         };
-        assert_eq!(parse_number(&decimal, "HP 12.5"), Ok(12.5));
+        assert_eq!(parse_number_text(&decimal, "HP 12.5"), Ok("12.5".into()));
+    }
+
+    #[test]
+    fn conversion_turns_the_parsed_string_into_the_target_type() {
+        assert_eq!(
+            convert_value(DataType::Number, "21,139,406"),
+            Ok(EvaluatedValue::Number(21139406.0))
+        );
+        assert_eq!(
+            convert_value(DataType::Text, "元素王座"),
+            Ok(EvaluatedValue::Text("元素王座".into()))
+        );
+        assert_eq!(
+            convert_value(DataType::Boolean, "复活中"),
+            Ok(EvaluatedValue::Boolean(true))
+        );
+        assert_eq!(
+            convert_value(DataType::Boolean, ""),
+            Ok(EvaluatedValue::Boolean(false))
+        );
+        assert_eq!(
+            convert_value(DataType::Number, ""),
+            Err(RecognitionEvalError::MissingNumber)
+        );
     }
 
     #[test]
@@ -368,7 +421,10 @@ mod tests {
             strip_wrapper: Some("★".into()),
             max_chars: Some(2),
         };
-        assert_eq!(parse_text(&rule, "★元素王座★"), Ok("元素".to_string()));
+        assert_eq!(
+            parse_text_value(&rule, "★元素王座★"),
+            Ok("元素".to_string())
+        );
     }
 
     #[test]
@@ -379,7 +435,7 @@ mod tests {
             trim: true,
         };
         assert_eq!(
-            parse_text(&ungrouped, "盟重省 133:172"),
+            parse_text_value(&ungrouped, "盟重省 133:172"),
             Err(RecognitionEvalError::NoCaptureGroup(1))
         );
 
@@ -388,7 +444,10 @@ mod tests {
             capture_group: 1,
             trim: true,
         };
-        assert_eq!(parse_text(&grouped, "盟重省 133:172"), Ok("盟重省".into()));
+        assert_eq!(
+            parse_text_value(&grouped, "盟重省 133:172"),
+            Ok("盟重省".into())
+        );
 
         let optional = TextParseRule::Regex {
             pattern: r"([一-龥]+)?x".into(),
@@ -396,7 +455,7 @@ mod tests {
             trim: true,
         };
         assert_eq!(
-            parse_text(&optional, "x"),
+            parse_text_value(&optional, "x"),
             Err(RecognitionEvalError::UnmatchedCapture(1))
         );
     }
@@ -408,7 +467,10 @@ mod tests {
             capture_group: 1,
             trim: true,
         };
-        assert_eq!(parse_text(&regex, "★元素王座★"), Ok("元素王座".into()));
+        assert_eq!(
+            parse_text_value(&regex, "★元素王座★"),
+            Ok("元素王座".into())
+        );
 
         let segment = TextParseRule::Segment {
             delimiter: "★".into(),
@@ -416,7 +478,7 @@ mod tests {
             trim: true,
         };
         assert_eq!(
-            parse_text(&segment, "★元素王座★ / 盟重"),
+            parse_text_value(&segment, "★元素王座★ / 盟重"),
             Ok("元素王座".into())
         );
     }
@@ -429,48 +491,60 @@ mod tests {
             empty_on_miss: true,
         };
         assert_eq!(
-            parse_text(&rule, "元素王座 · BICHON"),
+            parse_text_value(&rule, "元素王座 · BICHON"),
             Ok("元素王座 · BICHON".into())
         );
-        assert_eq!(parse_text(&rule, "比奇省"), Ok(String::new()));
+        assert_eq!(parse_text_value(&rule, "比奇省"), Ok(String::new()));
     }
 
     #[test]
-    fn boolean_rules_cover_all_conditions() {
+    fn boolean_parse_rules_return_matched_text() {
         assert_eq!(
-            parse_boolean(
+            parse_boolean_text(
                 &BooleanParseRule::Contains {
                     value: "复活中".into()
                 },
                 "人物复活中 03s"
             ),
-            Ok(true)
+            Ok("复活中".into())
         );
         assert_eq!(
-            parse_boolean(
+            parse_boolean_text(
+                &BooleanParseRule::Contains {
+                    value: "复活中".into()
+                },
+                "正常"
+            ),
+            Ok(String::new())
+        );
+        assert_eq!(
+            parse_boolean_text(
                 &BooleanParseRule::Equals {
                     value: "开启".into()
                 },
                 " 开启 "
             ),
-            Ok(true)
+            Ok("开启".into())
         );
         assert_eq!(
-            parse_boolean(
+            parse_boolean_text(
                 &BooleanParseRule::Regex {
                     pattern: r"复活中\s*\d+s".into()
                 },
                 "复活中 03s"
             ),
-            Ok(true)
+            Ok("复活中 03s".into())
         );
-        assert_eq!(parse_boolean(&BooleanParseRule::NotEmpty, " "), Ok(false));
+        assert_eq!(
+            parse_boolean_text(&BooleanParseRule::NotEmpty, " "),
+            Ok(String::new())
+        );
     }
 
     #[test]
     fn invalid_regex_is_reported() {
         assert!(matches!(
-            parse_boolean(
+            parse_boolean_text(
                 &BooleanParseRule::Regex {
                     pattern: "(".into()
                 },

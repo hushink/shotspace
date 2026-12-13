@@ -1,9 +1,11 @@
-//! 窗口截图与 ROI 裁剪；不涉及 OCR 或识别项解析。
+//! 窗口截图与 ROI 裁剪；不涉及 OCR、解析或识别项。
+//!
+//! 输出统一为 PNG 字节，交给 `ocr::OcrPool` 或其它识别器。
 
 use std::io::Cursor;
 
 use image::{DynamicImage, ImageFormat, RgbaImage};
-use legend_coords::Region;
+use legend_coords::{BaseRect, CaptureGeometry, Region, UiRoi};
 
 /// 截取指定窗口的原始图像。
 pub fn capture_window(handle: &str) -> Result<RgbaImage, String> {
@@ -19,7 +21,21 @@ pub fn capture_window(handle: &str) -> Result<RgbaImage, String> {
         .map_err(|error| format!("截取游戏窗口失败：{error}"))
 }
 
-/// 裁剪截图像素区域，放大后编码为 PNG，供 OCR 使用。
+/// 截取窗口并裁剪 1024×768 基准 ROI。
+pub fn capture_base_roi(handle: &str, rect: BaseRect) -> Result<Vec<u8>, String> {
+    let image = capture_window(handle)?;
+    let geometry = CaptureGeometry::detect(image.width(), image.height());
+    encode_region(&image, geometry.roi_to_region(rect))
+}
+
+/// 截取窗口并裁剪内置 UI 固定区域。
+pub fn capture_ui_roi(handle: &str, roi: UiRoi) -> Result<Vec<u8>, String> {
+    let image = capture_window(handle)?;
+    let geometry = CaptureGeometry::detect(image.width(), image.height());
+    encode_region(&image, roi.region(geometry))
+}
+
+/// 裁剪截图像素区域，放大后编码为 PNG。
 pub fn encode_region(image: &RgbaImage, region: Region) -> Result<Vec<u8>, String> {
     let x = region.x.min(image.width().saturating_sub(1));
     let y = region.y.min(image.height().saturating_sub(1));

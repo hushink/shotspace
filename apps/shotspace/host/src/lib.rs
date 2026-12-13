@@ -1,3 +1,4 @@
+pub mod capture;
 pub mod commands;
 pub mod db;
 pub mod entity;
@@ -46,10 +47,11 @@ pub fn run() {
                 .map(|dir| dir.join("resources").join("ocr"))
                 .filter(|dir| dir.join("ppocrv6_tiny_det.rten").exists())
                 .unwrap_or(manifest_ocr);
-            app.manage(recognition::RecognitionService::new(
+            app.manage(ocr::OcrPool::new(
                 ocr_dir.join("ppocrv6_tiny_det.rten"),
                 ocr_dir.join("ppocrv6_tiny_rec.rten"),
                 ocr_dir.join("ppocrv6_dict.txt"),
+                ocr::DEFAULT_POOL_SIZE,
             ));
             tray::create(app.handle())?;
             Ok(())

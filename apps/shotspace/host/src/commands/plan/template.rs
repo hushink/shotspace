@@ -1,10 +1,13 @@
 //! 地图模板命令。
 
+use legend_coords::BaseRect;
 use tauri::State;
 
+use crate::capture;
 use crate::db::Database;
+use crate::ocr::OcrPool;
 use crate::plan::{MapTemplate, RecognitionConfig, Rect};
-use crate::recognition::{RecognitionOutcome, RecognitionService, evaluate_config};
+use crate::recognition::{ConfiguredItemProcessor, RecognitionOutcome};
 use crate::window_scan;
 
 #[tauri::command]
@@ -32,10 +35,13 @@ pub async fn delete_template(
 #[tauri::command]
 pub async fn ocr_region(
     db: State<'_, Database>,
-    recognition: State<'_, RecognitionService>,
+    ocr: State<'_, OcrPool>,
     id: String,
     roi: Rect,
 ) -> Result<String, String> {
+    if roi.width == 0 || roi.height == 0 {
+        return Err("ROI 不能为空".to_string());
+    }
     let plan = db
         .load_plan(&id)
         .await
@@ -43,9 +49,18 @@ pub async fn ocr_region(
         .ok_or_else(|| "方案不存在".to_string())?;
     let window = window_scan::first_matched_window(&plan.window_binding)
         .ok_or_else(|| "未找到匹配窗口，请先启动游戏并检查匹配规则".to_string())?;
-    let service = (*recognition).clone();
+    let pool = (*ocr).clone();
     tauri::async_runtime::spawn_blocking(move || {
-        service.configured_item().read_text(&window.handle, roi)
+        let png = capture::capture_base_roi(
+            &window.handle,
+            BaseRect::new(
+                roi.x as f32,
+                roi.y as f32,
+                roi.width as f32,
+                roi.height as f32,
+            ),
+        )?;
+        pool.recognize_png(png)
     })
     .await
     .map_err(|error| error.to_string())?
@@ -56,5 +71,5 @@ pub fn evaluate_recognition(
     config: RecognitionConfig,
     text: String,
 ) -> Result<RecognitionOutcome, String> {
-    evaluate_config(&config, &text)
+    ConfiguredItemProcessor.evaluate(&config, &text)
 }
