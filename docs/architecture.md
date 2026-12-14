@@ -77,6 +77,8 @@ release 构建实测（窗口 1539×1193，16 个识别项，同帧热态）：�
 
 6 核 / 12 线程下 12 路并行最接近饱和点；16 路吞吐没有提升，却多占约 35 MB 稳态与 56 MB 峰值。曾 A/B 测试 RTen（开启 `rusto-rs/rten`）：16 项 116.4–127.0 ms、缓存首次 85.5–97.4 ms，但 14 引擎稳态内存增加约 90 MB（298–304 MB），因此已回退纯 Rust；人物坐标文本在两种后端下一致。
 
+补充：上述 16 项按全部 OCR 压测；实际方案中 `autoGrind` / `autoLoot` 为模板匹配，不占 OCR 池，剔除后 14 个 OCR 项实测 **106.6–116.2 ms**、缓存首次 **87.9–95.9 ms**。ROI 数量缩放（池 12，各 2 次）：4 项约 29–35 ms、8 项约 74–80 ms、12 项约 101–105 ms、16 项约 114–118 ms。当前 ROI 中 `currentMap`/`characterPosition`、`hp`/`maxHp`、`mp`/`maxMp`、`reviveAvailable`/`isDead` 四对几乎重叠；若按共享 ROI 去重，14 次 OCR 可降为 10 次，预计再省约 10–25 ms。`lifesteal` / `monsterDamage` / `dropRate` / `spiritMultiplier` 四行垂直相邻，可合并为一个列 ROI，但需要保留行边界的 OCR 结果。
+
 持久 WGC 捕获把截图中位数从上版约 59.4 ms 降到 **1.4 ms**（约 42 倍），单 ROI 端到端 `capture_and_recognize` 从约 71.7 ms 降到约 **15 ms**；16 项端到端约 **119 ms**。捕获会话首次启动是一次性开销（约 235–289 ms，含 WGC / D3D 初始化与首帧）；窗口扫描 / 聚焦时会在后台预热捕获会话，隐藏这次冷启动。
 
 ROI 拼图策略也做了实测：把全部 ROI 灰度图纵向拼成一张图只调用一次 OCR，16 项中位数 **159.5 ms**（纯 Rust；RTen 下 209.5 ms），均比逐 ROI 的 117.4 ms 更慢，且拼接后的合并文本与逐 ROI 结果不一致（无法可靠还原每个 ROI 的文本）；单 ROI 时二者相当。因此批量识别仍采用逐 ROI 并行 OCR。
