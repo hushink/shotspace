@@ -39,6 +39,26 @@ const PLAN_RELOAD_INTERVAL_SECS: u64 = 2;
 /// 恢复运行后忽略真实用户输入的宽限时间（毫秒），避免“点击继续”本身再次触发暂停。
 const USER_INPUT_GRACE_MS: i64 = 1_000;
 
+/// 只有运行时处于运行态且到达刷新周期时才重新读取方案库，避免服务关闭时持续查询数据库。
+fn should_reload_plans(state: RuntimeState, elapsed: Duration) -> bool {
+    state == RuntimeState::Running && elapsed >= Duration::from_secs(PLAN_RELOAD_INTERVAL_SECS)
+}
+
+/// 状态发生变化（或有人为干预强制要求）时立即推送；运行中按固定间隔心跳，
+/// 非运行态且状态未变化时不重复推送，避免前端无效渲染与轮询。
+fn should_emit_status(
+    previous: Option<&super::instance::RuntimeStatus>,
+    current: &super::instance::RuntimeStatus,
+    elapsed: Duration,
+    force: bool,
+) -> bool {
+    if force || previous != Some(current) {
+        return true;
+    }
+    current.state == RuntimeState::Running
+        && elapsed >= Duration::from_millis(STATUS_EMIT_INTERVAL_MS)
+}
+
 struct InterventionGate {
     previous_state: Option<RuntimeState>,
     ignore_user_until_ms: i64,
@@ -146,6 +166,7 @@ fn runtime_loop(
 ) {
     let mut last_status_emit = Instant::now() - Duration::from_secs(1);
     let mut last_plan_reload = Instant::now() - Duration::from_secs(PLAN_RELOAD_INTERVAL_SECS);
+    let mut last_emitted_status: Option<super::instance::RuntimeStatus> = None;
     let mut gate = InterventionGate::new();
 
     loop {
@@ -153,9 +174,15 @@ fn runtime_loop(
         let now_ms = system_now_ms();
         let time_of_day = local_time_of_day(now_ms);
 
-        if last_plan_reload.elapsed() >= Duration::from_secs(PLAN_RELOAD_INTERVAL_SECS) {
-            if let Ok(library) = tauri::async_runtime::block_on(database.load_library())
+        let current_state = runtime
+            .lock()
+            .map(|manager| manager.status().state)
+            .unwrap_or(RuntimeState::Stopped);
+        if should_reload_plans(current_state, last_plan_reload.elapsed()) {
+            let loaded = tauri::async_runtime::block_on(database.load_library()).ok();
+            if let Some(library) = loaded
                 && let Ok(mut manager) = runtime.lock()
+                && manager.status().state == RuntimeState::Running
             {
                 manager.update_plans(library.plans);
             }
@@ -203,10 +230,15 @@ fn runtime_loop(
             }
         }
 
-        if emit_now || last_status_emit.elapsed() >= Duration::from_millis(STATUS_EMIT_INTERVAL_MS)
-        {
+        if should_emit_status(
+            last_emitted_status.as_ref(),
+            &status,
+            last_status_emit.elapsed(),
+            emit_now,
+        ) {
             let _ = app.emit(RUNTIME_STATUS_EVENT, &status);
             last_status_emit = Instant::now();
+            last_emitted_status = Some(status);
         }
     }
 }
@@ -214,6 +246,72 @@ fn runtime_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::RuntimeStatus;
+
+    #[test]
+    fn plan_reload_only_runs_while_runtime_is_running() {
+        assert!(should_reload_plans(
+            RuntimeState::Running,
+            Duration::from_secs(PLAN_RELOAD_INTERVAL_SECS)
+        ));
+        assert!(!should_reload_plans(
+            RuntimeState::Running,
+            Duration::from_millis(1_999)
+        ));
+        assert!(!should_reload_plans(
+            RuntimeState::Stopped,
+            Duration::from_secs(60)
+        ));
+        assert!(!should_reload_plans(
+            RuntimeState::Paused,
+            Duration::from_secs(60)
+        ));
+    }
+
+    #[test]
+    fn status_emits_on_change_or_running_interval_only() {
+        let stopped = RuntimeStatus {
+            master_switch: false,
+            state: RuntimeState::Stopped,
+            instances: Vec::new(),
+        };
+        let running = RuntimeStatus {
+            master_switch: true,
+            state: RuntimeState::Running,
+            instances: Vec::new(),
+        };
+        assert!(should_emit_status(None, &stopped, Duration::ZERO, false));
+        assert!(!should_emit_status(
+            Some(&stopped),
+            &stopped,
+            Duration::from_secs(10),
+            false
+        ));
+        assert!(should_emit_status(
+            Some(&stopped),
+            &stopped,
+            Duration::ZERO,
+            true
+        ));
+        assert!(should_emit_status(
+            Some(&stopped),
+            &running,
+            Duration::ZERO,
+            false
+        ));
+        assert!(!should_emit_status(
+            Some(&running),
+            &running,
+            Duration::from_millis(100),
+            false
+        ));
+        assert!(should_emit_status(
+            Some(&running),
+            &running,
+            Duration::from_millis(STATUS_EMIT_INTERVAL_MS),
+            false
+        ));
+    }
 
     #[test]
     fn intervention_gate_suppresses_user_input_right_after_resume() {

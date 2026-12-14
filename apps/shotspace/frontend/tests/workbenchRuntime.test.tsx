@@ -96,9 +96,9 @@ const events: RuntimeEvent[] = [
   },
 ];
 
-function setupRuntimeMock() {
+function setupRuntimeMock(initial: RuntimeStatus = initialStatus()) {
   const base = createMockInvoke([plan]);
-  let status = initialStatus();
+  let status = initial;
   const calls: { command: string; args?: Record<string, unknown> }[] = [];
   const uninstall = installMockInvoke(async (command, args = {}) => {
     calls.push({ command, args });
@@ -227,6 +227,40 @@ describe('runtime workbench integration', () => {
       expect(
         screen.getByRole('button', { name: '继续全部' }),
       ).toBeInTheDocument();
+    } finally {
+      mock.uninstall();
+    }
+  });
+
+  test('does not poll events or plan library while service is off', async () => {
+    const stopped: RuntimeStatus = {
+      masterSwitch: false,
+      state: 'stopped',
+      instances: [],
+    };
+    const mock = setupRuntimeMock(stopped);
+    try {
+      await renderWorkbench();
+      await waitFor(() =>
+        expect(screen.getByText(/1 个方案已加载/)).toBeInTheDocument(),
+      );
+      const eventCalls = () =>
+        mock.calls.filter((call) => call.command === 'runtime_events').length;
+      const libraryCalls = () =>
+        mock.calls.filter((call) => call.command === 'load_plan_library')
+          .length;
+      const beforeEvents = eventCalls();
+      const beforeLibrary = libraryCalls();
+      expect(beforeLibrary).toBe(1);
+
+      await act(async () => {
+        dispatchRuntimeStatus(stopped);
+        dispatchRuntimeStatus({ ...stopped });
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      });
+
+      expect(eventCalls()).toBe(beforeEvents);
+      expect(libraryCalls()).toBe(beforeLibrary);
     } finally {
       mock.uninstall();
     }

@@ -24,6 +24,11 @@ import type {
 } from './types';
 import { isTauriWindow } from './windowControls';
 
+/** 仅在服务运行且已有实例时轮询事件与识别快照；关闭服务后停止轮询避免刷库。 */
+export function shouldPollRuntime(status: RuntimeStatus): boolean {
+  return status.state === 'running' && status.instances.length > 0;
+}
+
 /** 工作台从运行时命令拿到的原始数据。 */
 export interface RuntimeWorkbenchData {
   status: RuntimeStatus;
@@ -512,27 +517,35 @@ export function useRuntimeWorkbench(): RuntimeWorkbenchData | null {
     }
   }, []);
 
-  const refreshDetails = useCallback(async () => {
-    if (!isTauriWindow()) return;
-    const id = selectedRef.current;
-    const now = Date.now();
-    const needLibrary =
-      libraryRef.current.at === 0 || now - libraryRef.current.at > 2_000;
-    const [eventList, snap, library] = await Promise.all([
-      runtimeEvents(),
-      id ? runtimeSnapshot(id) : Promise.resolve(null),
-      needLibrary
-        ? planApi.loadLibrary().catch(() => null)
-        : Promise.resolve(null),
-    ]);
-    if (disposedRef.current) return;
-    if (eventList) setEvents(eventList);
-    setSnapshot(snap ?? null);
-    if (library) {
-      libraryRef.current = { at: Date.now(), plans: library };
-      setPlans(library);
-    }
-  }, []);
+  const refreshDetails = useCallback(
+    async (options?: { includeLibrary?: boolean; forceLibrary?: boolean }) => {
+      if (!isTauriWindow()) return;
+      const id = selectedRef.current;
+      const now = Date.now();
+      const includeLibrary = options?.includeLibrary ?? false;
+      const forceLibrary = options?.forceLibrary ?? false;
+      const needLibrary =
+        includeLibrary &&
+        (forceLibrary ||
+          libraryRef.current.at === 0 ||
+          now - libraryRef.current.at > 5_000);
+      const [eventList, snap, library] = await Promise.all([
+        runtimeEvents(),
+        id ? runtimeSnapshot(id) : Promise.resolve(null),
+        needLibrary
+          ? planApi.loadLibrary().catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      if (disposedRef.current) return;
+      if (eventList) setEvents(eventList);
+      setSnapshot(snap ?? null);
+      if (library) {
+        libraryRef.current = { at: Date.now(), plans: library };
+        setPlans(library);
+      }
+    },
+    [],
+  );
 
   const refresh = useCallback(() => {
     void (async () => {
@@ -541,7 +554,7 @@ export function useRuntimeWorkbench(): RuntimeWorkbenchData | null {
       if (disposedRef.current || !next) return;
       applyStatus(next);
       libraryRef.current = { at: 0, plans: libraryRef.current.plans };
-      await refreshDetails();
+      await refreshDetails({ includeLibrary: true, forceLibrary: true });
     })();
   }, [applyStatus, refreshDetails]);
 
@@ -564,11 +577,18 @@ export function useRuntimeWorkbench(): RuntimeWorkbenchData | null {
       const firstId = initial.instances[0]?.id;
       selectedRef.current = firstId;
       setSelectedId(firstId);
-      await refreshDetails();
+      await refreshDetails({ includeLibrary: true, forceLibrary: true });
+      let lastState = initial.state;
       const off = await subscribeRuntimeStatus((next) => {
         if (disposedRef.current) return;
+        const previousState = lastState;
+        lastState = next.state;
         applyStatus(next);
-        scheduleRefresh();
+        if (shouldPollRuntime(next)) {
+          scheduleRefresh();
+        } else if (previousState !== next.state) {
+          void refreshDetails({ includeLibrary: false });
+        }
       });
       if (disposedRef.current) off();
       else unlisten = off;

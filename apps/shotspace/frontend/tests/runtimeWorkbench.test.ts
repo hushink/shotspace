@@ -6,6 +6,7 @@ import {
   buildRuntimeWorkbenchView,
   formatRuntimeEvent,
   type RuntimeWorkbenchData,
+  shouldPollRuntime,
 } from '../src/app/runtimeWorkbench';
 
 const plan = {
@@ -232,6 +233,31 @@ describe('runtimeWorkbench mapping', () => {
     expect(hud.map).toBe('元素王座 · 136:166');
     expect(hud.hpPercent).toBe(50);
     expect(hud.mpPercent).toBe(50);
+  });
+
+  test('polls runtime details only while running with assigned instances', () => {
+    expect(shouldPollRuntime(status)).toBe(true);
+    expect(
+      shouldPollRuntime({
+        ...status,
+        state: 'paused',
+        masterSwitch: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldPollRuntime({
+        ...status,
+        state: 'stopped',
+        masterSwitch: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldPollRuntime({
+        ...status,
+        state: 'running',
+        instances: [],
+      }),
+    ).toBe(false);
   });
 
   test('formats runtime events into event stream rows', () => {
