@@ -110,7 +110,7 @@ impl InstanceExecutor {
         } = config;
         let tree = compile_plan(&plan)?;
         let world = ExecutionWorld::new(instance_id, window_handle, window_fingerprint, view, plan);
-        let driver = ExecutionDriver::new(services);
+        let driver = ExecutionDriver::new_with_seed(services, seed);
         let rng = if seed == 0 {
             0x9E37_79B9_7F4A_7C15
         } else {
@@ -713,8 +713,8 @@ mod tests {
         TextParseRule, TextRecognition, TimeOfDay, TimeWindow,
     };
     use crate::runtime::{
-        InputDriver, InstanceId, RecognitionHistory, RecognitionResult, RuntimeEventKind, Snapshot,
-        SnapshotRecognizer,
+        BooleanOutcome, InputDriver, InstanceId, RecognitionHistory, RecognitionResult,
+        RuntimeEventKind, Snapshot, SnapshotRecognizer,
     };
 
     use super::*;
@@ -1872,7 +1872,13 @@ mod tests {
     #[test]
     fn step_fails_when_player_anchor_is_unknown() {
         let input = RecordingInput::new();
-        let snapshot = TestSnapshot::empty();
+        let mut snapshot = TestSnapshot::empty();
+        snapshot.values.insert(
+            RecognitionItemId::AutoGrind,
+            RecognitionResult::Boolean {
+                value: BooleanOutcome::True,
+            },
+        );
         let services = services(&input, &snapshot);
         let mut plan = plan_with(vec![route(
             "r1",

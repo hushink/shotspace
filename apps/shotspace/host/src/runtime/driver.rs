@@ -6,7 +6,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use legend_coords::{CoordinateMapper, MapPoint, ScreenPoint, ViewContext};
+use legend_coords::{CoordinateMapper, InternalPoint, MapPoint, ScreenPoint, ViewContext};
 
 use crate::plan::{InputEvent, RecognitionItemId, TemplateId};
 
@@ -23,12 +23,16 @@ pub const DEFAULT_LEASE_DURATION_MS: i64 = 5_000;
 pub const TRANSFER_APPROACH_DISTANCE: f64 = 4.0;
 /// 当前游戏每次右键点击只移动 2 个地图格。
 pub const TRANSFER_STEP_TILES: f64 = 2.0;
-/// 右键移动后的最小等待时间（毫秒），之后开始轮询人物是否停稳。
-pub const TRANSFER_MOVE_INTERVAL_MS: i64 = 1_000;
+/// 右键移动后的初始等待时间（毫秒），之后开始轮询人物是否停稳。
+pub const TRANSFER_MOVE_INTERVAL_MS: i64 = 240;
 /// 轮询人物是否停稳的间隔（毫秒）。
-pub const TRANSFER_SETTLE_POLL_MS: i64 = 200;
+pub const TRANSFER_SETTLE_POLL_MS: i64 = 60;
 /// 人物停稳等待上限（毫秒）；超时后按推算位置继续，避免识别失败时卡死。
-pub const TRANSFER_SETTLE_TIMEOUT_MS: i64 = 1_500;
+pub const TRANSFER_SETTLE_TIMEOUT_MS: i64 = 1_100;
+/// 连续多次识别仍停在移动前位置时，视为被阻挡（而非仍在移动）。
+pub const TRANSFER_SETTLE_STUCK_POLLS: u32 = 8;
+/// 人物坐标识别失败时最多随机移动几次以刷新识别。
+pub const MAX_RANDOM_RECOVERY_MOVES: u32 = 3;
 /// 单个传送步骤内最多右键寻路次数，覆盖跨地图长距离（每次仅移动 2 格）。
 pub const MAX_TRANSFER_MOVE_CLICKS: usize = 512;
 /// 人物连续多次未移动（原地不动）后判定寻路被卡住。
@@ -142,6 +146,8 @@ struct PendingInput {
     last_move_at_ms: Option<i64>,
     settle_last_position: Option<MapPoint>,
     settle_next_poll_ms: Option<i64>,
+    settle_origin_polls: u32,
+    position_recovery: Option<PositionRecovery>,
     last_click_from: Option<MapPoint>,
     last_click_kind: Option<MoveKind>,
     detour_side: i8,
@@ -149,6 +155,18 @@ struct PendingInput {
     stuck_moves: u32,
     best_target_distance: Option<f64>,
     moves_without_progress: u32,
+}
+
+/// 人物坐标识别失败时的随机移动恢复状态。
+#[derive(Debug, Default)]
+struct PositionRecovery {
+    moves: u32,
+    last_move_at_ms: Option<i64>,
+    last_position: Option<MapPoint>,
+    next_poll_ms: Option<i64>,
+    origin: Option<MapPoint>,
+    predicted: Option<MapPoint>,
+    origin_polls: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,6 +190,9 @@ enum PendingAction {
         waypoint: MapPoint,
         kind: MoveKind,
     },
+    RandomMove {
+        screen: ScreenPoint,
+    },
     Standard {
         click: Option<ScreenPoint>,
         target_marker: Option<ScreenPoint>,
@@ -188,14 +209,26 @@ enum LeaseOutcome {
 pub struct ExecutionDriver {
     services: Arc<ExecutionServices>,
     pending_input: Option<PendingInput>,
+    random_state: u64,
 }
 
 impl ExecutionDriver {
     /// 绑定共享执行资源。
     pub fn new(services: Arc<ExecutionServices>) -> Self {
+        Self::new_with_seed(services, 0x9E37_79B9_7F4A_7C15)
+    }
+
+    /// 绑定共享执行资源并使用指定随机种子（随机移动方向）。
+    pub fn new_with_seed(services: Arc<ExecutionServices>, seed: u64) -> Self {
+        let random_state = if seed == 0 {
+            0x9E37_79B9_7F4A_7C15
+        } else {
+            seed
+        };
         Self {
             services,
             pending_input: None,
+            random_state,
         }
     }
 
@@ -240,6 +273,8 @@ impl ExecutionDriver {
                         last_move_at_ms: None,
                         settle_last_position: None,
                         settle_next_poll_ms: None,
+                        settle_origin_polls: 0,
+                        position_recovery: None,
                         last_click_from: None,
                         last_click_kind: None,
                         detour_side: 0,
@@ -350,6 +385,9 @@ impl ExecutionDriver {
                     }
                     self.services.input.transfer_move_click(*screen)
                 }
+                PendingAction::RandomMove { screen } => {
+                    self.services.input.transfer_move_click(*screen)
+                }
                 PendingAction::Standard {
                     click,
                     target_marker,
@@ -384,6 +422,7 @@ impl ExecutionDriver {
                 pending.last_move_at_ms = Some(now_ms);
                 pending.settle_last_position = None;
                 pending.settle_next_poll_ms = None;
+                pending.settle_origin_polls = 0;
                 pending.last_click_from = Some(origin);
                 pending.last_click_kind = Some(kind);
                 pending.move_clicks += 1;
@@ -425,6 +464,23 @@ impl ExecutionDriver {
                 self.pending_input = Some(pending);
                 true
             }
+            PendingAction::RandomMove { .. } => {
+                if let Err(reason) = result {
+                    world.set_feedback(ExecutionFeedback::InputDone(Err(reason)));
+                    return true;
+                }
+                if let Some(recovery) = pending.position_recovery.as_mut() {
+                    recovery.last_move_at_ms = Some(now_ms);
+                    recovery.last_position = None;
+                    recovery.next_poll_ms = None;
+                    recovery.origin_polls = 0;
+                    if let Some(predicted) = recovery.predicted {
+                        world.update_estimated_position(predicted);
+                    }
+                }
+                self.pending_input = Some(pending);
+                true
+            }
             PendingAction::Standard { .. } => {
                 world.set_feedback(ExecutionFeedback::InputDone(result));
                 true
@@ -433,7 +489,23 @@ impl ExecutionDriver {
     }
 
     fn plan_action(
-        &self,
+        &mut self,
+        pending: &mut PendingInput,
+        world: &mut ExecutionWorld,
+        now_ms: i64,
+    ) -> Result<ActionPlan, String> {
+        if pending.click.is_some()
+            && !world.is_auto_grinding()
+            && (pending.position_recovery.is_some() || !world.position_recognized)
+            && let Some(action) = self.plan_random_position_recovery(pending, world, now_ms)?
+        {
+            return Ok(action);
+        }
+        self.plan_standard_action(pending, world, now_ms)
+    }
+
+    fn plan_standard_action(
+        &mut self,
         pending: &mut PendingInput,
         world: &mut ExecutionWorld,
         now_ms: i64,
@@ -458,11 +530,20 @@ impl ExecutionDriver {
                     // 目标地图坐标固定；人物移动导致镜头变化时，按最新位置重新投影目标标记。
                     self.mark_transfer_target(world, target);
                 }
+                let origin = pending.last_click_from;
                 let stable = match observed {
                     Some(actual) => {
-                        let stable = pending.settle_last_position == Some(actual);
+                        let same = pending.settle_last_position == Some(actual);
+                        let same_origin = origin == Some(actual);
+                        if same_origin {
+                            pending.settle_origin_polls =
+                                pending.settle_origin_polls.saturating_add(1);
+                        } else {
+                            pending.settle_origin_polls = 0;
+                        }
                         pending.settle_last_position = Some(actual);
-                        stable
+                        same && (!same_origin
+                            || pending.settle_origin_polls >= TRANSFER_SETTLE_STUCK_POLLS)
                     }
                     None => false,
                 };
@@ -473,11 +554,19 @@ impl ExecutionDriver {
                     pending.last_move_at_ms = None;
                     pending.settle_last_position = None;
                     pending.settle_next_poll_ms = None;
+                    pending.settle_origin_polls = 0;
                 } else if elapsed >= TRANSFER_SETTLE_TIMEOUT_MS {
-                    // 识别持续失败时超时放行，按已有估算/推算位置继续。
                     pending.last_move_at_ms = None;
                     pending.settle_last_position = None;
                     pending.settle_next_poll_ms = None;
+                    pending.settle_origin_polls = 0;
+                    if !world.is_auto_grinding()
+                        && !world.position_recognized
+                        && let Some(action) =
+                            self.plan_random_position_recovery(pending, world, now_ms)?
+                    {
+                        return Ok(action);
+                    }
                 } else {
                     pending.settle_next_poll_ms =
                         Some(now_ms.saturating_add(TRANSFER_SETTLE_POLL_MS));
@@ -522,6 +611,153 @@ impl ExecutionDriver {
         }))
     }
 
+    /// 人物坐标识别失败且非挂机状态：随机右键移动并等待重新识别成功。
+    ///
+    /// 返回 `Some(action)` 表示本帧继续等待 / 执行随机移动；返回 `None` 表示
+    /// 已重新识别并停稳，可继续正常步骤动作。
+    fn plan_random_position_recovery(
+        &mut self,
+        pending: &mut PendingInput,
+        world: &mut ExecutionWorld,
+        now_ms: i64,
+    ) -> Result<Option<ActionPlan>, String> {
+        if pending.click.is_none() || world.is_auto_grinding() {
+            pending.position_recovery = None;
+            return Ok(None);
+        }
+        if pending.position_recovery.is_none() {
+            pending.position_recovery = Some(PositionRecovery::default());
+        }
+        let recovery = pending.position_recovery.as_mut().expect("恢复状态已初始化");
+        if let Some(last_move_at) = recovery.last_move_at_ms {
+            let elapsed = now_ms.saturating_sub(last_move_at);
+            if elapsed < TRANSFER_MOVE_INTERVAL_MS {
+                return Ok(Some(ActionPlan::Wait));
+            }
+            if let Some(next_poll) = recovery.next_poll_ms
+                && now_ms < next_poll
+            {
+                return Ok(Some(ActionPlan::Wait));
+            }
+            let observed = self.observe_position(world, now_ms);
+            if let Some(actual) = observed {
+                let same = recovery.last_position == Some(actual);
+                let same_origin = recovery.origin == Some(actual);
+                if same_origin {
+                    recovery.origin_polls = recovery.origin_polls.saturating_add(1);
+                } else {
+                    recovery.origin_polls = 0;
+                }
+                recovery.last_position = Some(actual);
+                let stable = same
+                    && (!same_origin || recovery.origin_polls >= TRANSFER_SETTLE_STUCK_POLLS);
+                if stable {
+                    pending.position_recovery = None;
+                    return Ok(None);
+                }
+                recovery.next_poll_ms = Some(now_ms.saturating_add(TRANSFER_SETTLE_POLL_MS));
+                return Ok(Some(ActionPlan::Wait));
+            }
+            if elapsed < TRANSFER_SETTLE_TIMEOUT_MS {
+                recovery.next_poll_ms = Some(now_ms.saturating_add(TRANSFER_SETTLE_POLL_MS));
+                return Ok(Some(ActionPlan::Wait));
+            }
+            if recovery.moves >= MAX_RANDOM_RECOVERY_MOVES {
+                return Err(format!(
+                    "人物坐标识别失败：随机移动 {} 次后仍无法识别",
+                    recovery.moves
+                ));
+            }
+            recovery.last_move_at_ms = None;
+            recovery.last_position = None;
+            recovery.next_poll_ms = None;
+            recovery.origin = None;
+            recovery.predicted = None;
+            recovery.origin_polls = 0;
+        }
+        let recovery = pending.position_recovery.as_mut().expect("恢复状态已初始化");
+        if recovery.moves >= MAX_RANDOM_RECOVERY_MOVES {
+            return Err(format!(
+                "人物坐标识别失败：随机移动 {} 次后仍无法识别",
+                recovery.moves
+            ));
+        }
+        let origin = world.estimated_position;
+        let (screen, predicted) = self.random_move_screen_point(world);
+        recovery.moves += 1;
+        recovery.origin = origin;
+        recovery.predicted = predicted;
+        recovery.last_position = None;
+        recovery.next_poll_ms = None;
+        recovery.origin_polls = 0;
+        let step_label = transfer_step_label(world);
+        world.emit(
+            now_ms,
+            super::event::RuntimeEventKind::Log {
+                level: super::event::EventLevel::Warn,
+                message: format!(
+                    "{step_label}人物坐标识别失败，非挂机状态：随机移动以刷新识别（第 {} 次）",
+                    recovery.moves
+                ),
+            },
+        );
+        Ok(Some(ActionPlan::Execute(PendingAction::RandomMove { screen })))
+    }
+
+    /// 以人物屏幕锚点为中心随机选一个方向，偏移 3 个地图格生成右键移动点。
+    /// 若已有估算位置，同时按 8 方向推算本次移动 2 格后的落点。
+    fn random_move_screen_point(
+        &mut self,
+        world: &ExecutionWorld,
+    ) -> (ScreenPoint, Option<MapPoint>) {
+        const DIRECTIONS: [(i8, i8); 8] = [
+            (-1, -1),
+            (0, -1),
+            (1, -1),
+            (-1, 0),
+            (1, 0),
+            (-1, 1),
+            (0, 1),
+            (1, 1),
+        ];
+        let mut state = self.random_state;
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        self.random_state = state;
+        let (dx, dy) = DIRECTIONS[(state as usize) % DIRECTIONS.len()];
+        let mapper = CoordinateMapper::default();
+        let layout = mapper.layout();
+        let origin_x = i64::from(layout.anchor_x + layout.tile_width);
+        let origin_y = i64::from(layout.anchor_y + layout.tile_height);
+        let step_tiles = 3i64;
+        let internal = InternalPoint::new(
+            origin_x + i64::from(dx) * step_tiles * i64::from(layout.tile_width),
+            origin_y + i64::from(dy) * step_tiles * i64::from(layout.tile_height),
+        );
+        let context = ViewContext::new(
+            MapPoint::new(0, 0),
+            world.view.width,
+            world.view.height,
+            world.view.origin_x,
+            world.view.origin_y,
+        );
+        let predicted = world.estimated_position.map(|current| {
+            let x = if dx >= 0 {
+                current.x.saturating_add(2)
+            } else {
+                current.x.saturating_sub(2)
+            };
+            let y = if dy >= 0 {
+                current.y.saturating_add(2)
+            } else {
+                current.y.saturating_sub(2)
+            };
+            MapPoint::new(x, y)
+        });
+        (mapper.internal_to_screen(internal, context), predicted)
+    }
+
     /// 按当前镜头（人物坐标）重新投影固定地图目标并刷新调试叠加圆圈。
     fn mark_transfer_target(&self, world: &ExecutionWorld, target: MapPoint) {
         if let Ok(anchor) = world.player_anchor()
@@ -559,7 +795,10 @@ impl ExecutionDriver {
 
     /// 传送寻路期间刷新人物坐标；识别失败返回 `None`，由调用方沿用估算位置。
     fn observe_position(&self, world: &mut ExecutionWorld, now_ms: i64) -> Option<MapPoint> {
-        let template_id = world.active_template_id.clone()?;
+        let Some(template_id) = world.active_template_id.clone() else {
+            world.position_recognized = false;
+            return None;
+        };
         // 使用独立的识别历史，避免模板配置「沿用上次有效值」时把旧坐标误当成当前真实位置。
         let mut history = super::recognition::RecognitionHistory::default();
         let snapshot = {
@@ -579,14 +818,19 @@ impl ExecutionDriver {
                 now_ms,
             )
         };
-        let position = snapshot_position(&snapshot)?;
+        let Some(position) = snapshot_position(&snapshot) else {
+            world.position_recognized = false;
+            return None;
+        };
         if let Ok(baseline) = world.player_anchor()
             && map_distance(baseline, position) > TRANSFER_MAX_OBSERVATION_JUMP_TILES
         {
             // 单次移动最多 2 格；跳变过大通常是 OCR 误读，忽略并保留推算位置。
+            world.position_recognized = false;
             return None;
         }
         world.update_estimated_position(position);
+        world.position_recognized = true;
         Some(position)
     }
 }

@@ -13,7 +13,7 @@ use crate::plan::{Plan, RecognitionItemId, Route, RouteId, StageId, TemplateId};
 use super::command::{ExecutionFeedback, RuntimeCommand};
 use super::event::{RuntimeEvent, RuntimeEventKind};
 use super::instance::{InstanceId, RuntimeCheckpoint};
-use super::recognition::{RecognitionHistory, RecognitionResult, Snapshot};
+use super::recognition::{BooleanOutcome, RecognitionHistory, RecognitionResult, Snapshot};
 
 /// 窗口视图：客户区尺寸与屏幕原点。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +57,8 @@ pub struct ExecutionWorld {
     pub active_template_id: Option<TemplateId>,
     /// 当前人物位置估算：识别成功时同步，传送寻路每次右键移动后按 2 格推算。
     pub estimated_position: Option<MapPoint>,
+    /// 最近一次人物坐标识别是否成功；识别失败时非挂机状态需随机移动刷新。
+    pub position_recognized: bool,
     /// 每实例独立的识别历史。
     pub recognition: RecognitionHistory,
     /// 当前进度检查点。
@@ -100,6 +102,7 @@ impl ExecutionWorld {
             snapshot: None,
             active_template_id: None,
             estimated_position: None,
+            position_recognized: false,
             recognition: RecognitionHistory::default(),
             progress: None,
             steps_completed: 0,
@@ -125,10 +128,25 @@ impl ExecutionWorld {
         }
     }
 
-    /// 写入识别快照；若包含有效人物坐标，同步当前估算位置。
+    /// 当前是否处于游戏自动挂机状态（自动挂机识别为真）。
+    pub fn is_auto_grinding(&self) -> bool {
+        matches!(
+            self.snapshot
+                .as_ref()
+                .and_then(|snapshot| snapshot.get(RecognitionItemId::AutoGrind)),
+            Some(RecognitionResult::Boolean {
+                value: BooleanOutcome::True
+            })
+        )
+    }
+
+    /// 写入识别快照；若包含有效人物坐标，同步当前估算位置与识别状态。
     pub fn ingest_snapshot(&mut self, snapshot: Snapshot) {
         if let Some(point) = snapshot_position(&snapshot) {
             self.estimated_position = Some(point);
+            self.position_recognized = true;
+        } else {
+            self.position_recognized = false;
         }
         self.snapshot = Some(snapshot);
     }

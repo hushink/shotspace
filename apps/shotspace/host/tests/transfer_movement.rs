@@ -7,9 +7,10 @@ use shotspace_lib::plan::{
     TimeOfDay,
 };
 use shotspace_lib::runtime::{
-    ExecutionServices, ExecutionWorld, ForegroundGuard, InputDriver, InstanceConfig,
-    InstanceExecutor, InstanceId, RecognitionHistory, RecognitionResult, RuntimeEventKind,
-    Snapshot, SnapshotRecognizer, TRANSFER_MOVE_INTERVAL_MS, TRANSFER_SETTLE_POLL_MS, WindowView,
+    BooleanOutcome, ExecutionServices, ExecutionWorld, ForegroundGuard, InputDriver,
+    InstanceConfig, InstanceExecutor, InstanceId, RecognitionHistory, RecognitionResult,
+    RuntimeEventKind, Snapshot, SnapshotRecognizer, TRANSFER_MOVE_INTERVAL_MS,
+    TRANSFER_SETTLE_POLL_MS, TRANSFER_SETTLE_STUCK_POLLS, WindowView,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,12 +79,21 @@ impl InputDriver for RecordingInput {
 #[derive(Clone)]
 struct ScriptedSnapshot {
     players: Arc<Mutex<VecDeque<Option<(u32, u32)>>>>,
+    auto_grind: bool,
 }
 
 impl ScriptedSnapshot {
     fn new(players: Vec<Option<(u32, u32)>>) -> Self {
         Self {
             players: Arc::new(Mutex::new(players.into())),
+            auto_grind: false,
+        }
+    }
+
+    fn in_auto_grind(players: Vec<Option<(u32, u32)>>) -> Self {
+        Self {
+            players: Arc::new(Mutex::new(players.into())),
+            auto_grind: true,
         }
     }
 }
@@ -100,6 +110,19 @@ impl SnapshotRecognizer for ScriptedSnapshot {
         now_ms: i64,
     ) -> Snapshot {
         let mut snapshot = Snapshot::new(window_fingerprint, now_ms);
+        let auto_grind = RecognitionResult::Boolean {
+            value: if self.auto_grind {
+                BooleanOutcome::True
+            } else {
+                BooleanOutcome::False
+            },
+        };
+        snapshot.insert(RecognitionItemId::AutoGrind, auto_grind.clone());
+        let _ = history.resolve(
+            RecognitionItemId::AutoGrind,
+            Some(auto_grind),
+            Default::default(),
+        );
         let next = self.players.lock().expect("锁可用").pop_front().flatten();
         if let Some((x, y)) = next {
             let value = RecognitionResult::Text {
@@ -361,7 +384,7 @@ fn transfer_stage_stops_immediately_when_target_is_within_four_tiles() {
 #[test]
 fn transfer_stage_uses_dead_reckoning_when_recognition_stops_returning_coordinates() {
     let input = RecordingInput::new();
-    let snapshot = ScriptedSnapshot::new(vec![Some((100, 100)), None]);
+    let snapshot = ScriptedSnapshot::in_auto_grind(vec![Some((100, 100)), None]);
     let plan = plan_with(vec![route(
         "r1",
         vec![stage(
@@ -625,15 +648,12 @@ fn ui_operation_step_with_recorded_keyboard_moves_and_replays_at_target() {
 #[test]
 fn transfer_stage_detours_sideways_when_blocked_by_obstacle() {
     let input = RecordingInput::new();
-    // 第一次识别在 (100,100)；移动后连续两次仍识别到 (100,100)，说明前方被阻挡；
+    // 第一次识别在 (100,100)；移动后多次仍识别到 (100,100)，确认前方被阻挡；
     // 侧移后连续两次识别到 (100,102)，恢复朝目标前进。
-    let snapshot = ScriptedSnapshot::new(vec![
-        Some((100, 100)),
-        Some((100, 100)),
-        Some((100, 100)),
-        Some((100, 102)),
-        Some((100, 102)),
-    ]);
+    let mut players = vec![Some((100, 100))];
+    players.extend(vec![Some((100, 100)); TRANSFER_SETTLE_STUCK_POLLS as usize]);
+    players.extend(vec![Some((100, 102)), Some((100, 102))]);
+    let snapshot = ScriptedSnapshot::new(players);
     let plan = plan_with(vec![route(
         "r1",
         vec![stage(
@@ -656,15 +676,23 @@ fn transfer_stage_detours_sideways_when_blocked_by_obstacle() {
         )))
     );
 
-    assert_eq!(
-        executor.tick(TRANSFER_MOVE_INTERVAL_MS, noexcept()),
-        shotspace_lib::runtime::ExecutorTick::Running
-    );
-    let t_blocked = TRANSFER_MOVE_INTERVAL_MS + TRANSFER_SETTLE_POLL_MS;
-    assert_eq!(
-        executor.tick(t_blocked, noexcept()),
-        shotspace_lib::runtime::ExecutorTick::Running
-    );
+    for poll in 0..TRANSFER_SETTLE_STUCK_POLLS {
+        let now = TRANSFER_MOVE_INTERVAL_MS
+            + i64::from(poll) * TRANSFER_SETTLE_POLL_MS;
+        assert_eq!(
+            executor.tick(now, noexcept()),
+            shotspace_lib::runtime::ExecutorTick::Running
+        );
+        if poll + 1 < TRANSFER_SETTLE_STUCK_POLLS {
+            assert_eq!(
+                input.calls().len(),
+                1,
+                "原地读数未达到阻挡确认次数前不应提前绕行"
+            );
+        }
+    }
+    let t_blocked = TRANSFER_MOVE_INTERVAL_MS
+        + i64::from(TRANSFER_SETTLE_STUCK_POLLS - 1) * TRANSFER_SETTLE_POLL_MS;
     assert_eq!(
         input.calls().last(),
         Some(&InputCall::Right(screen_for(
@@ -699,7 +727,7 @@ fn transfer_dead_reckoning_predicts_two_map_steps_in_click_direction() {
     let input = RecordingInput::new();
     let mut players = vec![Some((100, 100))];
     players.extend(vec![None; 40]);
-    let snapshot = ScriptedSnapshot::new(players);
+    let snapshot = ScriptedSnapshot::in_auto_grind(players);
     let plan = plan_with(vec![route(
         "r1",
         vec![stage(
@@ -1489,7 +1517,7 @@ fn transfer_ignores_implausible_ocr_jump_while_dead_reckoning() {
     let input = RecordingInput::new();
     let mut players = vec![Some((100, 100))];
     players.extend(vec![Some((110, 100)); 60]);
-    let snapshot = ScriptedSnapshot::new(players);
+    let snapshot = ScriptedSnapshot::in_auto_grind(players);
     let plan = plan_with(vec![route(
         "r1",
         vec![stage(
@@ -1547,7 +1575,7 @@ fn transfer_ignores_implausible_ocr_jump_while_dead_reckoning() {
 #[test]
 fn transfer_dialog_step_clicks_directly_without_pathfinding_or_movement() {
     let input = RecordingInput::new();
-    let snapshot = ScriptedSnapshot::new(vec![Some((100, 100))]);
+    let snapshot = ScriptedSnapshot::new(vec![Some((100, 100)), Some((100, 100))]);
     let dialog_step = Step {
         id: "step-2".into(),
         name: "点击弹窗-第二大陆".into(),
@@ -1587,6 +1615,220 @@ fn transfer_dialog_step_clicks_directly_without_pathfinding_or_movement() {
             .iter()
             .any(|call| matches!(call, InputCall::Right(_) | InputCall::Move(_))),
         "弹窗步骤不应出现右键寻路移动"
+    );
+}
+
+#[test]
+fn pathfinding_next_move_follows_settle_promptly_without_long_pause() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![
+        Some((100, 100)),
+        Some((102, 100)),
+        Some((102, 100)),
+    ]);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 114, 100)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    let mut next_click_at = None;
+    for now in (20..=1_000).step_by(20) {
+        let _ = executor.tick(now, noexcept());
+        if input.calls().len() >= 2 {
+            next_click_at = Some(now);
+            break;
+        }
+    }
+    assert!(
+        matches!(next_click_at, Some(now) if now <= 500),
+        "人物停稳后应尽快发起下一次移动，避免明显停顿感：{next_click_at:?}"
+    );
+}
+
+#[test]
+fn non_grind_recognition_failure_moves_randomly_then_resumes_pathfinding() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![
+        None,
+        Some((102, 100)),
+        Some((102, 100)),
+    ]);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 114, 100)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    let calls = input.calls();
+    assert_eq!(calls.len(), 1, "识别失败时应先随机移动一次");
+    assert!(
+        matches!(calls[0], InputCall::Right(_)),
+        "随机移动应使用右键移动：{calls:?}"
+    );
+    assert_ne!(
+        calls[0],
+        InputCall::Right(screen_for(
+            MapPoint::new(100, 100),
+            MapPoint::new(102, 100)
+        )),
+        "识别失败时不应按旧位置继续寻路，而应先随机移动"
+    );
+    let events = executor.take_events();
+    assert!(
+        events.iter().any(|event| matches!(
+            &event.kind,
+            RuntimeEventKind::Log { message, .. } if message.contains("随机移动")
+        )),
+        "随机移动应写入日志：{events:?}"
+    );
+
+    assert_eq!(
+        executor.tick(TRANSFER_MOVE_INTERVAL_MS, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        executor.tick(
+            TRANSFER_MOVE_INTERVAL_MS + TRANSFER_SETTLE_POLL_MS,
+            noexcept()
+        ),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        input.calls().last(),
+        Some(&InputCall::Right(screen_for(
+            MapPoint::new(102, 100),
+            MapPoint::new(104, 100)
+        ))),
+        "识别恢复后应从新位置继续寻路"
+    );
+}
+
+#[test]
+fn non_grind_recognition_failure_eventually_fails_after_random_moves() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![None; 200]);
+    let mut plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 114, 100)],
+        )],
+    )]);
+    plan.route_plan.rotation.retries = 0;
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    let mut failure = None;
+    for now in (0..=30_000).step_by(50) {
+        let outcome = executor.tick(now, noexcept());
+        for event in executor.take_events() {
+            if let RuntimeEventKind::StepFailed { reason, .. } = event.kind {
+                failure = Some(reason);
+            }
+        }
+        if matches!(
+            outcome,
+            shotspace_lib::runtime::ExecutorTick::RoundFailed { .. }
+        ) {
+            break;
+        }
+    }
+
+    assert!(
+        failure
+            .as_deref()
+            .is_some_and(|reason| reason.contains("人物坐标识别失败")),
+        "随机移动后仍无法识别时应报告失败：{failure:?}"
+    );
+    let calls = input.calls();
+    assert!(
+        calls
+            .iter()
+            .filter(|call| matches!(call, InputCall::Right(_)))
+            .count()
+            >= 1,
+        "失败前应尝试随机移动：{calls:?}"
+    );
+    assert!(!calls.iter().any(|call| matches!(call, InputCall::Left(_))));
+}
+
+#[test]
+fn non_grind_pathfinding_recognition_failure_moves_randomly() {
+    let input = RecordingInput::new();
+    let mut players = vec![Some((100, 100))];
+    players.extend(vec![None; 200]);
+    let snapshot = ScriptedSnapshot::new(players);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 114, 100)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        input.calls(),
+        vec![InputCall::Right(screen_for(
+            MapPoint::new(100, 100),
+            MapPoint::new(102, 100)
+        ))]
+    );
+
+    let mut second_right = None;
+    let mut logs = Vec::new();
+    for now in (50..=5_000).step_by(50) {
+        let _ = executor.tick(now, noexcept());
+        for event in executor.take_events() {
+            if let RuntimeEventKind::Log { message, .. } = event.kind {
+                logs.push(message);
+            }
+        }
+        let rights: Vec<ScreenPoint> = input
+            .calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                InputCall::Right(point) => Some(point),
+                _ => None,
+            })
+            .collect();
+        if rights.len() >= 2 {
+            second_right = Some(rights[1]);
+            break;
+        }
+    }
+
+    let second_right = second_right.expect("非挂机状态寻路识别失败后应随机移动");
+    assert_ne!(
+        second_right,
+        screen_for(MapPoint::new(102, 100), MapPoint::new(104, 100)),
+        "寻路中识别失败后不应直接按盲推位置继续移动，而应先随机移动"
+    );
+    assert!(
+        logs.iter().any(|message| message.contains("随机移动")),
+        "随机移动应写入日志：{logs:?}"
     );
 }
 
