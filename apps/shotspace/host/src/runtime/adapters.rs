@@ -103,28 +103,36 @@ impl ForegroundGuard for WindowsForegroundGuard {
                 return Err("窗口句柄无效".to_string());
             }
             let target = HWND(address as *mut c_void);
-
-            // 软件自身界面处于前台时不抢焦点，保证用户始终能操作系统界面。
-            let foreground = unsafe { GetForegroundWindow() };
-            let mut foreground_pid = 0u32;
-            unsafe { GetWindowThreadProcessId(foreground, Some(&mut foreground_pid)) };
-            if foreground_pid == std::process::id() {
-                return Err("软件界面处于前台，暂不抢占焦点".to_string());
-            }
+            let target_thread = unsafe { GetWindowThreadProcessId(target, None) };
 
             for _ in 0..3 {
                 unsafe {
                     if IsIconic(target).as_bool() {
                         let _ = ShowWindow(target, SW_RESTORE);
                     }
+                    let current_thread = GetCurrentThreadId();
+                    let foreground = GetForegroundWindow();
+                    let foreground_thread = if foreground.0.is_null() {
+                        0
+                    } else {
+                        GetWindowThreadProcessId(foreground, None)
+                    };
+                    let attach_foreground =
+                        foreground_thread != 0 && foreground_thread != current_thread;
+                    let attach_target = target_thread != 0 && target_thread != current_thread;
+                    if attach_foreground {
+                        let _ = AttachThreadInput(current_thread, foreground_thread, true);
+                    }
+                    if attach_target {
+                        let _ = AttachThreadInput(current_thread, target_thread, true);
+                    }
                     let _ = BringWindowToTop(target);
                     let _ = SetForegroundWindow(target);
-                    if !window_scan::is_foreground(window_handle) {
-                        let current_thread = GetCurrentThreadId();
-                        let target_thread = GetWindowThreadProcessId(target, None);
-                        let _ = AttachThreadInput(current_thread, target_thread, true);
-                        let _ = SetForegroundWindow(target);
+                    if attach_target {
                         let _ = AttachThreadInput(current_thread, target_thread, false);
+                    }
+                    if attach_foreground {
+                        let _ = AttachThreadInput(current_thread, foreground_thread, false);
                     }
                 }
                 if window_scan::is_foreground(window_handle) {
