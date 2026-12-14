@@ -807,9 +807,7 @@ function StepUiToggle({
       type="button"
       role="checkbox"
       aria-checked={checked && !requiresCoordinate}
-      aria-label={
-        requiresCoordinate ? 'UI 操作 · 需坐标' : 'UI 操作'
-      }
+      aria-label={requiresCoordinate ? 'UI 操作 · 需坐标' : 'UI 操作'}
       disabled={disabled || requiresCoordinate}
       title={
         requiresCoordinate
@@ -1892,7 +1890,8 @@ export function StageDialog({
             与鼠标右键会作为普通输入记录，点「取消录制」放弃本次录制。一个步骤可同时有坐标、键鼠与
             延迟，三者至少留一项；「设置延迟」给当前步骤加时间，「重录…」「改延迟」覆盖已有值，在标签上双击即移除该项。「UI
             操作」为确认项，不参与录制；勾选表示该步骤作用于游戏界面控件（按钮 /
-            对话框 / 选项），运行时直接换算屏幕坐标执行键鼠，不向目标附近移动；未勾选的步骤必须先向目标附近移动。无坐标的步骤不可勾选。
+            对话框 /
+            选项），运行时直接换算屏幕坐标执行键鼠，不向目标附近移动；未勾选的步骤必须先向目标附近移动。无坐标的步骤不可勾选。
           </Text>
         </Flex>
       </Modal>
