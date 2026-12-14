@@ -28,7 +28,7 @@ impl Rect {
     }
 }
 
-/// 固定的 16 个识别项。
+/// 固定的 11 个识别项。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RecognitionItemId {
@@ -50,24 +50,14 @@ pub enum RecognitionItemId {
     MaxMp,
     /// 等级（数值）。
     Level,
-    /// 人物吸血（数值）。
-    Lifesteal,
-    /// 怪物伤害（数值）。
-    MonsterDamage,
-    /// 人物爆率（数值）。
-    DropRate,
-    /// 精神倍力（数值）。
-    SpiritMultiplier,
     /// 复活可用状态（布尔）。
     ReviveAvailable,
     /// 是否死亡（布尔）。
     IsDead,
-    /// 当前网速（数值）。
-    NetworkSpeed,
 }
 
 /// 全部识别项；必录 4 项排在最前。
-pub const RECOGNITION_ITEMS: [RecognitionItemId; 16] = [
+pub const RECOGNITION_ITEMS: [RecognitionItemId; 11] = [
     RecognitionItemId::CurrentMap,
     RecognitionItemId::CharacterPosition,
     RecognitionItemId::AutoGrind,
@@ -77,13 +67,8 @@ pub const RECOGNITION_ITEMS: [RecognitionItemId; 16] = [
     RecognitionItemId::Mp,
     RecognitionItemId::MaxMp,
     RecognitionItemId::Level,
-    RecognitionItemId::Lifesteal,
-    RecognitionItemId::MonsterDamage,
-    RecognitionItemId::DropRate,
-    RecognitionItemId::SpiritMultiplier,
     RecognitionItemId::ReviveAvailable,
     RecognitionItemId::IsDead,
-    RecognitionItemId::NetworkSpeed,
 ];
 
 /// 识别项的数据类型；由数据项固定，不可修改。
@@ -111,13 +96,8 @@ impl RecognitionItemId {
             Self::Mp => "mp",
             Self::MaxMp => "maxMp",
             Self::Level => "level",
-            Self::Lifesteal => "lifesteal",
-            Self::MonsterDamage => "monsterDamage",
-            Self::DropRate => "dropRate",
-            Self::SpiritMultiplier => "spiritMultiplier",
             Self::ReviveAvailable => "reviveAvailable",
             Self::IsDead => "isDead",
-            Self::NetworkSpeed => "networkSpeed",
         }
     }
 
@@ -133,13 +113,8 @@ impl RecognitionItemId {
             Self::Mp => "MP",
             Self::MaxMp => "总MP",
             Self::Level => "等级",
-            Self::Lifesteal => "人物吸血",
-            Self::MonsterDamage => "怪物伤害",
-            Self::DropRate => "人物爆率",
-            Self::SpiritMultiplier => "精神倍力",
             Self::ReviveAvailable => "复活可用状态",
             Self::IsDead => "是否死亡",
-            Self::NetworkSpeed => "当前网速",
         }
     }
 
@@ -150,16 +125,7 @@ impl RecognitionItemId {
             Self::AutoGrind | Self::AutoLoot | Self::ReviveAvailable | Self::IsDead => {
                 DataType::Boolean
             }
-            Self::Hp
-            | Self::MaxHp
-            | Self::Mp
-            | Self::MaxMp
-            | Self::Level
-            | Self::Lifesteal
-            | Self::MonsterDamage
-            | Self::DropRate
-            | Self::SpiritMultiplier
-            | Self::NetworkSpeed => DataType::Number,
+            Self::Hp | Self::MaxHp | Self::Mp | Self::MaxMp | Self::Level => DataType::Number,
         }
     }
 

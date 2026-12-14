@@ -235,13 +235,8 @@ export type RecognitionItemId =
   | 'mp'
   | 'maxMp'
   | 'level'
-  | 'lifesteal'
-  | 'monsterDamage'
-  | 'dropRate'
-  | 'spiritMultiplier'
   | 'reviveAvailable'
-  | 'isDead'
-  | 'networkSpeed';
+  | 'isDead';
 
 export interface RecognitionItemConfig {
   item: RecognitionItemId;

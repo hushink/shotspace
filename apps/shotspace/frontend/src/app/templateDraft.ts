@@ -25,11 +25,6 @@ export const recognitionItemTypes: Record<RecognitionItemId, RecognitionType> =
     mp: 'number',
     maxMp: 'number',
     level: 'number',
-    lifesteal: 'number',
-    monsterDamage: 'number',
-    dropRate: 'number',
-    spiritMultiplier: 'number',
-    networkSpeed: 'number',
   };
 
 /** 表单中的识别配置草稿；未选择的方法与 ROI 都保持为空。 */

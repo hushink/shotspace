@@ -53,7 +53,7 @@
 | shotspace host  | ✅ `plan/` 域模型、`runtime/` 运行态、`db.rs` 方案持久化、`tray.rs` 托盘；命令层含方案 CRUD；未依赖 `license-core`                                                                                                                                                                                  |
 | keygen host     | ✅ SeaORM 2 + sqlx-sqlite + 8 个业务命令 + 签发/导入导出/验签                                                                                                                                                                                                                                       |
 | license-core    | ✅ HMAC-SHA256 + 机器码 + 套餐（待换 Ed25519）                                                                                                                                                                                                                                                      |
-| 测试            | 230 个默认运行的 Rust（shotspace 177：plan 55 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 5 / recognition 7 / commands 15 / roi_pipeline 16 / recognition_cache 3 / template_store 3 / persistent_capture 7；legend-coords 33；license-core 10；keygen 10）；前端 21 keygen + 118 shotspace |
+| 测试            | 230 个默认运行的 Rust（shotspace 177：plan 55 / runtime 37 / db 20 / tray 3 / window_scan 6 / ocr 5 / recognition 7 / commands 15 / roi_pipeline 16 / recognition_cache 3 / template_store 3 / persistent_capture 7；legend-coords 33；license-core 10；keygen 10）；前端 21 keygen + 119 shotspace |
 
 ### 3.2 已声明但未落地
 
@@ -67,25 +67,17 @@ OCR 模型资源已就位并已接入配置期识别：`apps/shotspace/host/reso
 
 PP-OCRv6 检测配置固定为 `limit_type = "max"`、`limit_side_len = 960`：小 ROI 不再被放大到短边 960 再检测（默认 `min` 会把 236×46 的小图放大到约 4930×960）。本机 debug 构建同帧对比（不含截图）：单 ROI 生产管线约 34.5 ms（旧整图灰度方案约 64.9 ms），14 个 ROI 约 433 ms（旧方案约 460 ms）。
 
-release 构建实测（窗口 1539×1193，16 个识别项，同帧热态）：池大小 2 时生产管线约 200 ms（OCR 160.7 ms），池大小 14 约 123–140 ms（OCR 约 98–123 ms）。当前默认使用纯 Rust `rusto-nn` 会话后端，OCR 池容量 **12**：16 项生产管线 **117.4 ms**、单 ROI 约 **15 ms**、缓存首次 **102.6 ms**、二次 **1.6 ms**、首次 OCR 引擎初始化约 **25–31 ms**。容量经 8 / 12 / 16 各 3 次实测（中位数）：
+release 构建实测（窗口 1539×1193，同帧热态）。移除 5 个识别项后当前方案共 **11 个识别项**：9 个 OCR（`currentMap`、`characterPosition`、`hp`、`maxHp`、`mp`、`maxMp`、`level`、`reviveAvailable`、`isDead`）+ `autoGrind` / `autoLoot` 两个模板匹配。默认使用纯 Rust `rusto-nn` 会话后端，OCR 池容量 **12**：9 个 OCR 项生产管线 **82.4–90.4 ms**、单 ROI **15–17 ms**、缓存首次 **70.7–74.7 ms**、二次 **1.1–1.2 ms**、首次 OCR 引擎初始化 **27–29 ms**。池容量 12 沿用移除前的调优结果；当前 9 个 OCR 任务可一次覆盖。旧 16 项全 OCR 压测（池 2 约 200 ms、池 14 约 123–140 ms）仅作历史参考。
 
-| 池容量 | 16 项生产管线 |     缓存首次 |   缓存二次 | 稳态工作集 |       峰值 |
-| -----: | ------------: | -----------: | ---------: | ---------: | ---------: |
-|      8 |      119.3 ms |     105.5 ms |     1.7 ms |     157 MB |     263 MB |
-| **12** |  **117.4 ms** | **102.6 ms** | **1.6 ms** | **191 MB** | **327 MB** |
-|     16 |      118.5 ms |     105.4 ms |     1.8 ms |     226 MB |     383 MB |
+若把 11 项全部按 OCR 压测（含两个模板匹配项）：生产管线 **90.9–103.2 ms**、缓存首次 **82.7–87.9 ms**、内存约 **183–185 MB / 306–309 MB**。曾 A/B RTen（旧 16 项）快 10–20% 但 14 引擎多占约 90 MB，已回退纯 Rust。当前 9 个 OCR 项中 `currentMap`/`characterPosition`、`hp`/`maxHp`、`mp`/`maxMp`、`reviveAvailable`/`isDead` 四对 ROI 几乎重叠；若按共享 ROI 去重，9 次 OCR 可降为 5 次（尚未实现）。
 
-6 核 / 12 线程下 12 路并行最接近饱和点；16 路吞吐没有提升，却多占约 35 MB 稳态与 56 MB 峰值。曾 A/B 测试 RTen（开启 `rusto-rs/rten`）：16 项 116.4–127.0 ms、缓存首次 85.5–97.4 ms，但 14 引擎稳态内存增加约 90 MB（298–304 MB），因此已回退纯 Rust；人物坐标文本在两种后端下一致。
+持久 WGC 捕获把截图中位数从上版约 59.4 ms 降到 **1.3–1.6 ms**（约 42 倍），单 ROI 端到端 `capture_and_recognize` 从约 71.7 ms 降到 **15–17 ms**；9 个 OCR 项端到端约 **84–92 ms**，11 项全 OCR 压测端到端约 **92–105 ms**。捕获会话首次启动是一次性开销（约 229–289 ms，含 WGC / D3D 初始化与首帧）；窗口扫描 / 聚焦时会在后台预热捕获会话，隐藏这次冷启动。
 
-补充：上述 16 项按全部 OCR 压测；实际方案中 `autoGrind` / `autoLoot` 为模板匹配，不占 OCR 池，剔除后 14 个 OCR 项实测 **106.6–116.2 ms**、缓存首次 **87.9–95.9 ms**。ROI 数量缩放（池 12，各 2 次）：4 项约 29–35 ms、8 项约 74–80 ms、12 项约 101–105 ms、16 项约 114–118 ms。当前 ROI 中 `currentMap`/`characterPosition`、`hp`/`maxHp`、`mp`/`maxMp`、`reviveAvailable`/`isDead` 四对几乎重叠；若按共享 ROI 去重，14 次 OCR 可降为 10 次，预计再省约 10–25 ms。`lifesteal` / `monsterDamage` / `dropRate` / `spiritMultiplier` 四行垂直相邻，可合并为一个列 ROI，但需要保留行边界的 OCR 结果。
+ROI 拼图策略也做了实测：把全部 ROI 灰度图纵向拼成一张图只调用一次 OCR，11 项全 OCR 压测中位数 **146.9 ms**（同次逐 ROI 为 103.2 ms），更慢且拼接后的文本与逐 ROI 结果不一致；单 ROI 时二者相当。逐 ROI Otsu 在该次压测为 94.7 ms，但有 9 个识别项的文本与生产不一致，不采用。因此批量识别仍采用逐 ROI 并行 OCR。
 
-持久 WGC 捕获把截图中位数从上版约 59.4 ms 降到 **1.4 ms**（约 42 倍），单 ROI 端到端 `capture_and_recognize` 从约 71.7 ms 降到约 **15 ms**；16 项端到端约 **119 ms**。捕获会话首次启动是一次性开销（约 235–289 ms，含 WGC / D3D 初始化与首帧）；窗口扫描 / 聚焦时会在后台预热捕获会话，隐藏这次冷启动。
+启用 `RecognitionCache` 后同一帧 9 个 OCR 项首次约 **70.7–74.7 ms**、二次约 **1.1–1.2 ms**；11 项全 OCR 压测首次 **82.7–87.9 ms**、二次 **1.1 ms**；稳定画面端到端约 **2.5–3 ms**（截图 + 缓存命中）。缓存按方案 / 模板 / 窗口 / 识别项 / ROI 组合键与像素指纹命中，画面未变时跳过灰度、编码与 OCR；配置期批量测试、`ocr_region` 与人物坐标录制链路都走该缓存。共享 ROI 去重尚未实现。
 
-ROI 拼图策略也做了实测：把全部 ROI 灰度图纵向拼成一张图只调用一次 OCR，16 项中位数 **159.5 ms**（纯 Rust；RTen 下 209.5 ms），均比逐 ROI 的 117.4 ms 更慢，且拼接后的合并文本与逐 ROI 结果不一致（无法可靠还原每个 ROI 的文本）；单 ROI 时二者相当。因此批量识别仍采用逐 ROI 并行 OCR。
-
-启用 `RecognitionCache` 后同一帧 16 项首次约 **102.6 ms**、二次约 **1.6 ms**，稳定画面 16 项端到端约 **3–4 ms**。缓存按方案 / 模板 / 窗口 / 识别项 / ROI 组合键与像素指纹命中，画面未变时跳过灰度、编码与 OCR；配置期批量测试、`ocr_region` 与人物坐标录制链路都走该缓存。
-
-内存实测（`GetProcessMemoryInfo`，release 多次运行）：基线工作集 **11.1 MB**；启动持久捕获会话后 **66.4 MB**（峰值 73.4 MB），主要是 WGC / D3D / DXGI 运行时映射与一帧 1539×1193 RGBA 缓冲；首个 OCR 引擎后 **75.4 MB**（峰值 92.2 MB）；连续截图 10 次后 **82.3 MB**（峰值 105.5 MB，分配器保留，不再线性增长）；12 个 OCR 引擎 + 识别缓存全部就绪后工作集中位数 **191.3 MB**、峰值 **326.7 MB**。8 引擎为 157 MB / 263 MB，16 引擎为 226 MB / 383 MB；12 引擎是速度与内存的平衡点。RTen 虽快 10–20%，14 引擎稳态即达 298–304 MB，故未保留。持久捕获最多同时保持 5 个窗口会话，超出时按最近使用时间淘汰。
+内存实测（`GetProcessMemoryInfo`，release 多次运行）：基线工作集 **11.1 MB**；启动持久捕获会话后 **66.4 MB**（峰值 73.4 MB），主要是 WGC / D3D / DXGI 运行时映射与一帧 1539×1193 RGBA 缓冲；首个 OCR 引擎后约 **75 MB**（峰值约 92 MB）；连续截图 10 次后约 **82 MB**（峰值约 105 MB，分配器保留，不再线性增长）；9 个 OCR 引擎 + 识别缓存就绪后工作集 **166–168 MB**、峰值 **270–272 MB**；11 项全 OCR 压测为 **183–185 MB / 306–309 MB**。池容量 12，但引擎按需创建，9 个 OCR 任务只会建 9 个引擎。持久捕获最多同时保持 5 个窗口会话，超出时按最近使用时间淘汰。
 
 批量时编码与 OCR 是主要耗时，逐 ROI 灰度只省掉整图灰度这一步。逐 ROI 灰度与旧方案文本一致；逐 ROI Otsu 会把坐标 `138` 误读为 `133` 并影响多个识别项。
 
@@ -197,7 +189,7 @@ ROI 拼图策略也做了实测：把全部 ROI 灰度图纵向拼成一张图�
     | Screen    | `screen_to_map(ctx, screen)`                | `screen_to_internal(screen, ctx)`（新增） | `screen_to_client(screen, origin)`          | —                                           |
 
     不可见：`map_to_client` / `map_to_screen` 返回错误；`map_to_screen_visible` 返回 `Option`。反向换算统一四舍五入到格。
-- **识别项** 🎯：16 项固定，必录 4 项；数据类型固定（数值 / 文本 / 布尔）；数值 / 文本仅 OCR，布尔可 OCR 或模板匹配 + 颜色兜底。
+- **识别项** 🎯：11 项固定，必录 4 项；数据类型固定（数值 / 文本 / 布尔）；数值 / 文本仅 OCR，布尔可 OCR 或模板匹配 + 颜色兜底。
 - **解析** 🎯：数值 4 种（分段 / 正则 / 第几个数字 / 整段）、文本 4 种（整段 / 正则 / 分段 / 关键词）、布尔 4 种（包含 / 等于 / 正则 / 非空）。
 - **三态** 🧭：布尔结果 真 / 假 / 无法判定；无法判定按失败重试，绝不当作假。
 - **识别失败兜底** 🧭：解析失败 / 布尔无法判定 → 重试 2 次（默认）→ 按项 `FailureFallback` 配置「沿用上次有效值 / 置 `Unknown`」；默认 `Unknown`，沿用上次需显式勾选；`Unknown` 触发步骤失败。不设数值有效范围：上限会随等级变化，无法预先感知。
@@ -291,7 +283,7 @@ ROI 拼图策略也做了实测：把全部 ROI 灰度图纵向拼成一张图�
 | 窗口绑定      | `WindowBinding` 770：match_rules / excluded_window_fingerprints / scan_interval_seconds / game_root                                                                                                                                                                                                      | ✅；扫描 / 分配运行时 🚧                                                                           |
 | 匹配规则      | `MatchRules` 795、`RuleGroup` 683、`MatchCondition` 695、`MatchField` 707、`MatchOperator` 727、`SecondaryCheck` 739                                                                                                                                                                                     | ✅；冲突优先级 🧭 方案顺序优先                                                                     |
 | 地图模板      | `MapTemplate`：id / name / is_default / recognition_items / disabled_items                                                                                                                                                                                                                               | ✅ 三态（继承 / 覆盖 / 禁用）已建                                                                  |
-| 识别项        | `RecognitionItemId` 230：16 项，必录 4（341）                                                                                                                                                                                                                                                            | ✅                                                                                                 |
+| 识别项        | `RecognitionItemId` 230：11 项，必录 4（341）                                                                                                                                                                                                                                                            | ✅                                                                                                 |
 | 识别配置      | `RecognitionConfig`：Number / Text / Boolean；`RecognitionItemConfig.fallback: FailureFallback`（2 次重试 + 耗尽策略）                                                                                                                                                                                   | ✅ 默认 `Unknown`，沿用上次需显式勾选                                                              |
 | ROI           | `Rect` 204：窗口像素 x / y / w / h                                                                                                                                                                                                                                                                       | 🚧 改为 1024×768 基准矩形（`BaseRect`，f32），运行时用 `CaptureGeometry::roi_to_region` 转截图像素 |
 | 解析规则      | `NumberParseRule` 458、`TextParseRule` 500、`BooleanParseRule` 542；JSON 用 camelCase，兼容旧 snake_case                                                                                                                                                                                                 | ✅；识别失败兜底见 `FailureFallback`（Q24 / Q39）                                                  |
@@ -364,7 +356,7 @@ struct RuntimeStatus {            // 给 UI 的可序列化快照
 | 坐标层 `crates/legend-coords` | ✅ 已建（参考 `host_src/game-layout` 重写；32 tests）                                         | 四套坐标双向转换 + `CaptureGeometry` + `UiRoi`    |
 | 窗口扫描 / 匹配               | ✅ 方案页临时扫描（Win32 枚举 + 规则引擎 + 指纹；不改动 `runtime/`）                          | 运行时扫描 / 自动接管                             |
 | 截图                          | 🟡 持久 WGC 会话 + 扫描/聚焦预热 + `xcap` 兜底；会话上限 5 个（LRU）                          | 运行时按实例管理捕获生命周期                      |
-| 识别                          | 🟡 OCR 引擎池 + 纯文本处理器（原始文本 → 解析字符串 → 目标类型）                              | 运行时 16 项识别 + 模板匹配 + 颜色兜底 + 并行 ROI |
+| 识别                          | 🟡 OCR 引擎池 + 纯文本处理器（原始文本 → 解析字符串 → 目标类型）                              | 运行时 11 项识别 + 模板匹配 + 颜色兜底 + 并行 ROI |
 | 调度                          | 🚧                                                                                            | 前台租约 + 队列 + 看门狗                          |
 | 执行                          | 🚧 `playact` 依赖已声明                                                                       | 行为树编译 / 执行 + 键鼠注入                      |
 | 叠加层                        | 🚧 `winit` 依赖已声明                                                                         | 透明置顶圈选 / 十字标                             |
@@ -392,7 +384,7 @@ struct RuntimeStatus {            // 给 UI 的可序列化快照
 - **前台切换可靠性**：`SetForegroundWindow` 限制、DirectInput / raw input、客户端反自动化；需要最小原型验证。
 - **地图格坐标投影**：classic 锚点 (485,270)、瓦片 48×32；`map_to_internal` 映射的是「锚点 + 瓦片」（≈格子右下角），点击目标语义需实测；跨屏 / 不可见时走小地图或分段。
 - **ROI 基准与自动检测**：ROI 存 1024×768 基准；每实例用 `CaptureGeometry::detect` 自动推断 internal / DPI / canvas_top（Q37 B，不做模板配置）。1366×768 会回退到 1280×720（scale≈1.067），需用真截图验证；客户区非等比拉伸时 ROI 与点击的缩放规则可能不一致。
-- **OCR 性能与内存**：单窗口实测已覆盖（纯 Rust 12 引擎稳态约 191 MB 工作集、峰值 327 MB；截图 1.4 ms、16 项约 119 ms、缓存命中约 3–4 ms）。8 引擎约 157 MB / 263 MB，16 引擎约 226 MB / 383 MB；12 是当前平衡点。RTen 快约 10–20% 但多占约 90 MB，已回退。12 路并发初始化仍有瞬时峰值，后续可考虑串行建池。5 实例 × 16 项同时识别时，OCR 池共享但有界，仍需验证租约轮转下的尾延迟；多窗口持久捕获会为每个会话增加一帧缓冲与 D3D 资源，当前已限制为 5 个会话并按 LRU 淘汰，运行时仍需按实例管理生命周期。
+- **OCR 性能与内存**：单窗口实测已覆盖（9 个 OCR 项：生产管线 82.4–90.4 ms、稳态约 166–168 MB、峰值 270–272 MB；11 项全 OCR 压测约 183–185 MB / 306–309 MB）。截图 1.3–1.6 ms，9 项端到端约 84–92 ms，缓存命中约 2.5–3 ms。RTen 快约 10–20% 但多占约 90 MB，已回退。9 路并发初始化仍有瞬时峰值，后续可考虑串行建池。5 实例 × 11 项同时识别时，OCR 池共享但有界（容量 12），仍需验证租约轮转下的尾延迟；多窗口持久捕获会为每个会话增加一帧缓冲与 D3D 资源，当前已限制为 5 个会话并按 LRU 淘汰，运行时仍需按实例管理生命周期。
 - **增量更新**：差分包生成、断点续传、回滚原子性、签名密钥管理。
 - **授权迁移**：HMAC → Ed25519 的序列号 / 许可证格式与存量兼容。
 - **playact 边界**：模型编译到行为树的映射稳定性、宏 / schema 版本。

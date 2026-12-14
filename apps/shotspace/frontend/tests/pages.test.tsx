@@ -451,6 +451,23 @@ describe('plan pages', () => {
 });
 
 describe('map templates', () => {
+  test('lists only the remaining recognition items', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('planTemplates');
+
+    expect(screen.getByText('11 项')).toBeInTheDocument();
+    for (const label of [
+      '人物吸血',
+      '怪物伤害',
+      '人物爆率',
+      '精神倍力',
+      '当前网速',
+    ]) {
+      expect(screen.queryByText(label)).toBeNull();
+    }
+  });
+
   test('requests ROI selection on the game window without an in-app overlay', async () => {
     await renderApp();
     await activate();

@@ -828,7 +828,7 @@ mod tests {
 
     #[test]
     fn recognition_catalog_matches_the_design() {
-        assert_eq!(RECOGNITION_ITEMS.len(), 16);
+        assert_eq!(RECOGNITION_ITEMS.len(), 11);
 
         let required: Vec<_> = RECOGNITION_ITEMS
             .iter()
@@ -867,7 +867,7 @@ mod tests {
         assert_eq!(inherited.config, &number_config(RecognitionItemId::Hp));
 
         assert_eq!(plan.override_count(&gom), 1);
-        assert_eq!(plan.inherited_count(&gom), 15);
+        assert_eq!(plan.inherited_count(&gom), 10);
     }
 
     #[test]
@@ -1308,7 +1308,7 @@ mod tests {
         };
 
         assert_eq!(plan.override_count(&gom), 1);
-        assert_eq!(plan.inherited_count(&gom), 14);
+        assert_eq!(plan.inherited_count(&gom), 9);
         assert_eq!(disabled_count, 1);
     }
 

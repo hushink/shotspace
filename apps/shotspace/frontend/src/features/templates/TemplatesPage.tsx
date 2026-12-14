@@ -105,13 +105,8 @@ const recognitionItemOrder: RecognitionItemId[] = [
   'mp',
   'maxMp',
   'level',
-  'lifesteal',
-  'monsterDamage',
-  'dropRate',
-  'spiritMultiplier',
   'reviveAvailable',
   'isDead',
-  'networkSpeed',
 ];
 
 const recognitionLabels: Record<RecognitionItemId, string> = {
@@ -124,13 +119,8 @@ const recognitionLabels: Record<RecognitionItemId, string> = {
   mp: 'MP',
   maxMp: '总MP',
   level: '等级',
-  lifesteal: '人物吸血',
-  monsterDamage: '怪物伤害',
-  dropRate: '人物爆率',
-  spiritMultiplier: '精神倍力',
   reviveAvailable: '复活可用状态',
   isDead: '是否死亡',
-  networkSpeed: '当前网速',
 };
 
 const requiredRecognitionItems = new Set<RecognitionItemId>([
@@ -2766,7 +2756,7 @@ export function TemplatesSection() {
             </Text>
             <Box flex="1" />
             <MonoText fontSize="9px" color="textFaint">
-              16 项
+              {recognitionItemOrder.length} 项
             </MonoText>
           </Flex>
           <Box flex="1" overflowY="auto">
