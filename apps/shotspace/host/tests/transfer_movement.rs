@@ -24,17 +24,23 @@ enum InputCall {
 #[derive(Clone)]
 struct RecordingInput {
     calls: Arc<Mutex<Vec<InputCall>>>,
+    targets: Arc<Mutex<Vec<ScreenPoint>>>,
 }
 
 impl RecordingInput {
     fn new() -> Self {
         Self {
             calls: Arc::new(Mutex::new(Vec::new())),
+            targets: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
     fn calls(&self) -> Vec<InputCall> {
         self.calls.lock().expect("锁可用").clone()
+    }
+
+    fn targets(&self) -> Vec<ScreenPoint> {
+        self.targets.lock().expect("锁可用").clone()
     }
 
     fn push(&self, call: InputCall) -> Result<(), String> {
@@ -54,6 +60,10 @@ impl InputDriver for RecordingInput {
 
     fn right_click(&self, point: ScreenPoint) -> Result<(), String> {
         self.push(InputCall::Right(point))
+    }
+
+    fn mark_target(&self, point: ScreenPoint) {
+        self.targets.lock().expect("锁可用").push(point);
     }
 
     fn key(&self, key: &str, pressed: bool) -> Result<(), String> {
@@ -1020,6 +1030,115 @@ fn recorded_delay_waits_before_next_step_operation() {
             MapPoint::new(103, 100)
         )))
     );
+}
+
+#[test]
+fn transfer_pathfinding_marks_visible_step_target_for_debug_overlay() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![Some((100, 100))]);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 108, 100)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    let calls = input.calls();
+    assert_eq!(
+        input.targets(),
+        vec![screen_for(MapPoint::new(100, 100), MapPoint::new(108, 100))],
+        "寻路时应标出可视范围内的步骤目标点"
+    );
+    assert_eq!(
+        calls,
+        vec![InputCall::Right(screen_for(
+            MapPoint::new(100, 100),
+            MapPoint::new(102, 100)
+        ))],
+        "随后右键点击朝目标方向的中间点"
+    );
+}
+
+#[derive(Clone)]
+struct TransferMoveInput {
+    moves: Arc<Mutex<Vec<ScreenPoint>>>,
+    clicks: Arc<Mutex<Vec<ScreenPoint>>>,
+}
+
+impl InputDriver for TransferMoveInput {
+    fn click(&self, point: ScreenPoint) -> Result<(), String> {
+        self.clicks.lock().expect("锁可用").push(point);
+        Ok(())
+    }
+
+    fn right_click(&self, _point: ScreenPoint) -> Result<(), String> {
+        Err("传送寻路不应直接使用右键".to_string())
+    }
+
+    fn transfer_move_click(&self, point: ScreenPoint) -> Result<(), String> {
+        self.moves.lock().expect("锁可用").push(point);
+        Ok(())
+    }
+
+    fn key(&self, _key: &str, _pressed: bool) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn mouse_button(&self, _button: MouseButton, _pressed: bool) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[test]
+fn transfer_pathfinding_uses_transfer_move_click() {
+    let input = TransferMoveInput {
+        moves: Arc::new(Mutex::new(Vec::new())),
+        clicks: Arc::new(Mutex::new(Vec::new())),
+    };
+    let snapshot = ScriptedSnapshot::new(vec![Some((100, 100))]);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 114, 100)],
+        )],
+    )]);
+    let services = Arc::new(ExecutionServices::new(input.clone(), snapshot, 5_000));
+    let mut executor = InstanceExecutor::new(
+        InstanceConfig {
+            instance_id: InstanceId::from("i-1"),
+            plan: Arc::new(plan),
+            window_handle: "0x1234".into(),
+            window_fingerprint: "fp-1".into(),
+            view: WindowView {
+                width: 1024,
+                height: 768,
+                origin_x: 0,
+                origin_y: 0,
+            },
+            seed: 42,
+        },
+        services,
+    )
+    .expect("编译方案");
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        input.moves.lock().expect("锁可用").as_slice(),
+        &[screen_for(MapPoint::new(100, 100), MapPoint::new(102, 100))]
+    );
+    assert!(input.clicks.lock().expect("锁可用").is_empty());
 }
 
 #[test]

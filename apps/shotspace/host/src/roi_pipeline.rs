@@ -149,7 +149,7 @@ impl<O: OcrText> RoiRecognizer for OcrRecognizer<O> {
             return Ok(RawRecognition::Text { text });
         }
 
-        let png = encode_image(&preprocess(crop))?;
+        let png = encode_image(crop)?;
         let text = self.ocr.recognize_png(png)?;
         if !text.trim().is_empty()
             && let (Some((cache, key)), Some(fingerprint)) = (&self.cache, fingerprint)
@@ -876,6 +876,35 @@ mod tests {
                 Ok(responses.remove(0))
             }
         }
+    }
+
+    #[derive(Clone)]
+    struct PixelInspectOcr;
+
+    impl OcrText for PixelInspectOcr {
+        fn recognize_png(&self, png: Vec<u8>) -> Result<String, String> {
+            let image = image::load_from_memory(&png)
+                .map_err(|error| error.to_string())?
+                .to_rgba8();
+            let pixel = image.get_pixel(image.width() / 2, image.height() / 2);
+            Ok(format!("{},{}", pixel[0], pixel[1]))
+        }
+    }
+
+    #[test]
+    fn ocr_recognizer_keeps_color_channels_for_recognition() {
+        let recognizer = OcrRecognizer::new(PixelInspectOcr);
+        let crop = solid_image([200, 100, 20, 255]);
+
+        let result = recognizer.recognize(&crop).expect("识别应成功");
+
+        assert_eq!(
+            result,
+            RawRecognition::Text {
+                text: "200,100".into()
+            },
+            "OCR 应接收彩色图像，灰度化会让彩色文字与背景混在一起"
+        );
     }
 
     #[test]

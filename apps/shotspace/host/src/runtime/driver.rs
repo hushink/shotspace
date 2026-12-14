@@ -54,6 +54,15 @@ pub trait InputDriver: Send + Sync {
         let _ = point;
         Err("右键点击未实现".to_string())
     }
+    /// 传送寻路移动点击；默认沿用右键（兼容测试与旧驱动），
+    /// 实际客户端可能以左键移动，由生产输入驱动覆盖。
+    fn transfer_move_click(&self, point: ScreenPoint) -> Result<(), String> {
+        self.right_click(point)
+    }
+    /// 标记当前步骤目标点的屏幕坐标（仅用于调试叠加显示）。
+    fn mark_target(&self, point: ScreenPoint) {
+        let _ = point;
+    }
     /// 注入键盘按键事件。
     fn key(&self, key: &str, pressed: bool) -> Result<(), String>;
     /// 注入鼠标按钮事件。
@@ -155,6 +164,7 @@ enum ActionPlan {
 enum PendingAction {
     RightClick {
         screen: ScreenPoint,
+        target_marker: Option<ScreenPoint>,
         origin: MapPoint,
         waypoint: MapPoint,
         kind: MoveKind,
@@ -326,8 +336,15 @@ impl ExecutionDriver {
         });
         let result = match foreground {
             Ok(()) => match &action {
-                PendingAction::RightClick { screen, .. } => {
-                    self.services.input.right_click(*screen)
+                PendingAction::RightClick {
+                    screen,
+                    target_marker,
+                    ..
+                } => {
+                    if let Some(target_point) = target_marker {
+                        self.services.input.mark_target(*target_point);
+                    }
+                    self.services.input.transfer_move_click(*screen)
                 }
                 PendingAction::Standard { click } => {
                     inject_input(self.services.input.as_ref(), *click, &pending.events)
@@ -463,8 +480,11 @@ impl ExecutionDriver {
                 }
                 let (waypoint, kind) = next_move_waypoint(pending, anchor, target);
                 let screen = resolve_screen_point_from(world, anchor, waypoint)?;
+                // 目标点若在可视范围内，顺便在调试叠加层上标出目标位置。
+                let target_marker = resolve_screen_point_from(world, anchor, target).ok();
                 return Ok(ActionPlan::Execute(PendingAction::RightClick {
                     screen,
+                    target_marker,
                     origin: anchor,
                     waypoint,
                     kind,

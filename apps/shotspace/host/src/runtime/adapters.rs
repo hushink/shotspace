@@ -223,6 +223,20 @@ impl EnigoInputDriver {
     }
 
     fn click_button(&self, point: ScreenPoint, button: Button) -> Result<(), String> {
+        let kind = match button {
+            Button::Left => InputMarkerKind::Left,
+            Button::Right => InputMarkerKind::Right,
+            _ => InputMarkerKind::Other,
+        };
+        self.click_button_with_marker(point, button, kind)
+    }
+
+    fn click_button_with_marker(
+        &self,
+        point: ScreenPoint,
+        button: Button,
+        marker_kind: InputMarkerKind,
+    ) -> Result<(), String> {
         let mut enigo = self
             .enigo
             .lock()
@@ -231,12 +245,7 @@ impl EnigoInputDriver {
             .move_mouse(point.x, point.y, Coordinate::Abs)
             .map_err(|error| error.to_string())?;
         if let Some(overlay) = &self.debug_overlay {
-            let kind = match button {
-                Button::Left => InputMarkerKind::Left,
-                Button::Right => InputMarkerKind::Right,
-                _ => InputMarkerKind::Other,
-            };
-            overlay.mark(point, kind);
+            overlay.mark(point, marker_kind);
         }
         enigo
             .button(button, Direction::Click)
@@ -265,6 +274,17 @@ impl InputDriver for EnigoInputDriver {
 
     fn right_click(&self, point: ScreenPoint) -> Result<(), String> {
         self.click_button(point, Button::Right)
+    }
+
+    fn transfer_move_click(&self, point: ScreenPoint) -> Result<(), String> {
+        // 实测该客户端空地移动由左键触发，右键不会让角色移动。
+        self.click_button_with_marker(point, Button::Left, InputMarkerKind::Right)
+    }
+
+    fn mark_target(&self, point: ScreenPoint) {
+        if let Some(overlay) = &self.debug_overlay {
+            overlay.mark_target(point);
+        }
     }
 
     fn key(&self, key: &str, pressed: bool) -> Result<(), String> {
