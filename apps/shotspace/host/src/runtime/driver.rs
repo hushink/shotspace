@@ -29,8 +29,8 @@ pub const TRANSFER_MOVE_INTERVAL_MS: i64 = 250;
 pub const TRANSFER_SETTLE_POLL_MS: i64 = 100;
 /// 人物停稳等待上限（毫秒）；超时后按推算位置继续，避免识别失败时卡死。
 pub const TRANSFER_SETTLE_TIMEOUT_MS: i64 = 1_500;
-/// 单个传送步骤内最多右键寻路次数，避免障碍绕行死循环。
-pub const MAX_TRANSFER_MOVE_CLICKS: usize = 64;
+/// 单个传送步骤内最多右键寻路次数，覆盖跨地图长距离（每次仅移动 2 格）。
+pub const MAX_TRANSFER_MOVE_CLICKS: usize = 512;
 
 /// 输入注入抽象：坐标点击与键鼠事件。
 ///

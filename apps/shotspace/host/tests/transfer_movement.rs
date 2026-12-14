@@ -561,6 +561,96 @@ fn transfer_stage_waits_until_character_stops_before_next_click() {
 }
 
 #[test]
+fn transfer_pathfinding_completes_for_distances_far_beyond_64_clicks() {
+    let input = RecordingInput::new();
+    let mut player_positions = vec![Some((100, 100))];
+    for step in 1..=67u32 {
+        let position = Some((100 + step * 2, 100));
+        player_positions.push(position);
+        player_positions.push(position);
+    }
+    let snapshot = ScriptedSnapshot::new(player_positions);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 240, 100)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+    let mut completed = false;
+    for now in (0..=30_000).step_by(50) {
+        if matches!(
+            executor.tick(now, noexcept()),
+            shotspace_lib::runtime::ExecutorTick::RoundCompleted { .. }
+        ) {
+            completed = true;
+            break;
+        }
+    }
+    assert!(completed, "较长距离的传送寻路不应被 64 步上限截断");
+    let rights = input
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, InputCall::Right(_)))
+        .count();
+    assert_eq!(rights, 67);
+    assert_eq!(
+        input.calls().last(),
+        Some(&InputCall::Left(screen_for(
+            MapPoint::new(234, 100),
+            MapPoint::new(240, 100)
+        )))
+    );
+}
+
+#[test]
+fn transfer_right_click_uses_global_screen_coordinates_with_window_origin() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![Some((100, 100))]);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 114, 100)],
+        )],
+    )]);
+    let services = Arc::new(ExecutionServices::new(input.clone(), snapshot, 5_000));
+    let mut executor = InstanceExecutor::new(
+        InstanceConfig {
+            instance_id: InstanceId::from("i-1"),
+            plan: Arc::new(plan),
+            window_handle: "0x1234".into(),
+            window_fingerprint: "fp-1".into(),
+            view: WindowView {
+                width: 1024,
+                height: 768,
+                origin_x: 120,
+                origin_y: 80,
+            },
+            seed: 42,
+        },
+        services,
+    )
+    .expect("编译方案");
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    let relative = screen_for(MapPoint::new(100, 100), MapPoint::new(102, 100));
+    assert_eq!(
+        input.calls(),
+        vec![InputCall::Right(ScreenPoint::new(
+            relative.x + 120,
+            relative.y + 80
+        ))]
+    );
+}
+
+#[test]
 fn world_prefers_live_recognized_position_and_keeps_estimate_when_snapshot_is_unknown() {
     let mut world = ExecutionWorld::new(
         InstanceId::from("i-1"),

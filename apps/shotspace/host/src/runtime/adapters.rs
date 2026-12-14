@@ -3,7 +3,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use enigo::{Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
+use enigo::{Button, Direction, Enigo, Key, Keyboard, Settings};
+#[cfg(not(target_os = "windows"))]
+use enigo::{Coordinate, Mouse};
 use image::RgbaImage;
 use legend_coords::ScreenPoint;
 
@@ -168,17 +170,101 @@ impl EnigoInputDriver {
     }
 
     fn click_button(&self, point: ScreenPoint, button: Button) -> Result<(), String> {
-        let mut enigo = self
-            .enigo
-            .lock()
-            .map_err(|_| "输入驱动锁不可用".to_string())?;
-        enigo
-            .move_mouse(point.x, point.y, Coordinate::Abs)
-            .map_err(|error| error.to_string())?;
-        enigo
-            .button(button, Direction::Click)
-            .map_err(|error| error.to_string())
+        #[cfg(target_os = "windows")]
+        {
+            let _ = &self.enigo;
+            send_mouse_click(point, button)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let mut enigo = self
+                .enigo
+                .lock()
+                .map_err(|_| "输入驱动锁不可用".to_string())?;
+            enigo
+                .move_mouse(point.x, point.y, Coordinate::Abs)
+                .map_err(|error| error.to_string())?;
+            enigo
+                .button(button, Direction::Click)
+                .map_err(|error| error.to_string())
+        }
     }
+}
+
+/// 在 Windows 上直接用 SetCursorPos 定位到全局屏幕坐标，再用 SendInput 点击，
+/// 避免 enigo 的绝对坐标换算只考虑主屏、忽略 DPI / 副屏 / 负坐标导致的偏移。
+#[cfg(target_os = "windows")]
+fn send_mouse_click(point: ScreenPoint, button: Button) -> Result<(), String> {
+    use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
+
+    let (down, up) = mouse_button_flags(button)?;
+    unsafe {
+        SetCursorPos(point.x, point.y).map_err(|error| format!("移动鼠标失败：{error}"))?;
+    }
+    send_mouse_flags(&[down, up])
+}
+
+#[cfg(target_os = "windows")]
+fn send_mouse_button(button: Button, pressed: bool) -> Result<(), String> {
+    let (down, up) = mouse_button_flags(button)?;
+    send_mouse_flags(&[if pressed { down } else { up }])
+}
+
+#[cfg(target_os = "windows")]
+fn mouse_button_flags(
+    button: Button,
+) -> Result<
+    (
+        windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS,
+        windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS,
+    ),
+    String,
+> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
+        MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
+    };
+    match button {
+        Button::Left => Ok((MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)),
+        Button::Middle => Ok((MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP)),
+        Button::Right => Ok((MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)),
+        _ => Err(format!("不支持的鼠标按键：{button:?}")),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn send_mouse_flags(
+    flags: &[windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS],
+) -> Result<(), String> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_MOUSE, MOUSEINPUT, SendInput,
+    };
+
+    let inputs: Vec<INPUT> = flags
+        .iter()
+        .map(|flags| INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx: 0,
+                    dy: 0,
+                    mouseData: 0,
+                    dwFlags: *flags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        })
+        .collect();
+    let size = i32::try_from(std::mem::size_of::<INPUT>()).map_err(|error| error.to_string())?;
+    let sent = unsafe { SendInput(&inputs, size) };
+    if sent as usize != inputs.len() {
+        return Err(format!(
+            "鼠标输入注入失败：{}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(())
 }
 
 impl InputDriver for EnigoInputDriver {
@@ -224,12 +310,15 @@ impl InputDriver for EnigoInputDriver {
             MouseButton::Middle => Button::Middle,
             MouseButton::Right => Button::Right,
         };
-        let direction = if pressed {
-            Direction::Press
-        } else {
-            Direction::Release
-        };
+        #[cfg(target_os = "windows")]
+        send_mouse_button(button, pressed)?;
+        #[cfg(not(target_os = "windows"))]
         {
+            let direction = if pressed {
+                Direction::Press
+            } else {
+                Direction::Release
+            };
             let mut enigo = self
                 .enigo
                 .lock()
@@ -260,11 +349,20 @@ impl InputDriver for EnigoInputDriver {
                     }
                 }
             }
+            #[cfg(not(target_os = "windows"))]
             if let Ok(mut buttons) = self.pressed_buttons.lock() {
                 for button in buttons.drain(..) {
                     if let Err(error) = enigo.button(button, Direction::Release) {
                         first_error.get_or_insert(error.to_string());
                     }
+                }
+            }
+        }
+        #[cfg(target_os = "windows")]
+        if let Ok(mut buttons) = self.pressed_buttons.lock() {
+            for button in buttons.drain(..) {
+                if let Err(error) = send_mouse_button(button, false) {
+                    first_error.get_or_insert(error);
                 }
             }
         }
