@@ -11,7 +11,9 @@ use legend_coords::{BaseRect, CaptureGeometry, Region, UiRoi};
 use shotspace_lib::capture;
 use shotspace_lib::db::Database;
 use shotspace_lib::ocr::{DEFAULT_POOL_SIZE, OcrPool};
-use shotspace_lib::plan::{Plan, RECOGNITION_ITEMS, RecognitionItemId, Rect};
+use shotspace_lib::plan::{
+    BooleanRecognitionMethod, Plan, RECOGNITION_ITEMS, RecognitionConfig, RecognitionItemId, Rect,
+};
 use shotspace_lib::recognition_cache::RecognitionCache;
 use shotspace_lib::roi_pipeline::{self, OcrRecognizer, RoiSpec, RoiTask};
 use shotspace_lib::window_scan;
@@ -206,14 +208,47 @@ fn main() -> Result<(), String> {
             .or_else(|| plan.map_templates.first())
             .map(|template| template.id.clone());
         if let Some(template_id) = template_id {
-            let specs = RECOGNITION_ITEMS
+            let mut kinds = BTreeMap::new();
+            let mut specs = RECOGNITION_ITEMS
                 .iter()
                 .filter_map(|item| {
                     let effective = plan.effective_config(&template_id, *item)?;
                     let roi = effective.config.roi();
+                    let kind = match &effective.config.config {
+                        RecognitionConfig::Text(_) => "text",
+                        RecognitionConfig::Number(_) => "number",
+                        RecognitionConfig::Boolean(recognition) => match &recognition.method {
+                            BooleanRecognitionMethod::Ocr { .. } => "bool-ocr",
+                            BooleanRecognitionMethod::TemplateMatch(_) => "bool-template",
+                        },
+                    };
+                    kinds.insert(item.key(), kind);
                     Some(RoiSpec::new(item.key(), to_base(roi)))
                 })
                 .collect::<Vec<_>>();
+            if std::env::var("OCR_PRINT_ROIS").is_ok() {
+                for spec in &specs {
+                    println!(
+                        "ROI {:<20} x {:>4.0} y {:>4.0} w {:>4.0} h {:>3.0} method {}",
+                        spec.id,
+                        spec.rect.x,
+                        spec.rect.y,
+                        spec.rect.width,
+                        spec.rect.height,
+                        kinds.get(spec.id.as_str()).copied().unwrap_or("?")
+                    );
+                }
+            }
+            if std::env::var("OCR_SKIP_TEMPLATE").is_ok() {
+                specs.retain(|spec| kinds.get(spec.id.as_str()).copied() != Some("bool-template"));
+            }
+            if let Some(limit) = std::env::var("OCR_ROI_LIMIT")
+                .ok()
+                .and_then(|value| value.parse::<usize>().ok())
+            {
+                specs.truncate(limit);
+            }
+            println!("\n参与批量识别的 ROI 数量：{}", specs.len());
             let comparison_image = capture::capture_window(&target.handle)?;
             println!(
                 "\n截图尺寸：{} × {}",
