@@ -37,6 +37,9 @@ pub const MAX_TRANSFER_STUCK_MOVES: u32 = 6;
 pub const MAX_TRANSFER_NO_PROGRESS_MOVES: u32 = 12;
 /// 传送寻路进度日志的输出间隔（按移动次数）。
 pub const TRANSFER_PROGRESS_LOG_EVERY: usize = 10;
+/// 传送寻路期间单次观测允许的最大坐标跳变（地图格）。
+/// 每次移动最多 2 格，超过该值的 OCR 读数视为误读，继续按推算位置移动。
+pub const TRANSFER_MAX_OBSERVATION_JUMP_TILES: f64 = 4.0;
 
 /// 输入注入抽象：坐标点击与键鼠事件。
 ///
@@ -54,8 +57,8 @@ pub trait InputDriver: Send + Sync {
         let _ = point;
         Err("右键点击未实现".to_string())
     }
-    /// 传送寻路移动点击；默认沿用右键（兼容测试与旧驱动），
-    /// 实际客户端可能以左键移动，由生产输入驱动覆盖。
+    /// 传送寻路移动点击（长按右键）；默认沿用右键（兼容测试与旧驱动），
+    /// 生产输入驱动可覆盖按住时长等时序细节。
     fn transfer_move_click(&self, point: ScreenPoint) -> Result<(), String> {
         self.right_click(point)
     }
@@ -171,6 +174,7 @@ enum PendingAction {
     },
     Standard {
         click: Option<ScreenPoint>,
+        target_marker: Option<ScreenPoint>,
     },
 }
 
@@ -346,7 +350,13 @@ impl ExecutionDriver {
                     }
                     self.services.input.transfer_move_click(*screen)
                 }
-                PendingAction::Standard { click } => {
+                PendingAction::Standard {
+                    click,
+                    target_marker,
+                } => {
+                    if let Some(target_point) = target_marker {
+                        self.services.input.mark_target(*target_point);
+                    }
                     inject_input(self.services.input.as_ref(), *click, &pending.events)
                 }
             },
@@ -443,6 +453,10 @@ impl ExecutionDriver {
                 // 人物停稳判定：至少连续两次识别到相同坐标，再执行下一步操作，
                 // 避免移动中识别模糊导致误判位置或误触发障碍绕行。
                 let observed = self.observe_position(world, now_ms);
+                if observed.is_some() {
+                    // 目标地图坐标固定；人物移动导致镜头变化时，按最新位置重新投影目标标记。
+                    self.mark_transfer_target(world, target);
+                }
                 let stable = match observed {
                     Some(actual) => {
                         let stable = pending.settle_last_position == Some(actual);
@@ -493,6 +507,7 @@ impl ExecutionDriver {
             let screen = resolve_screen_point_from(world, anchor, target)?;
             return Ok(ActionPlan::Execute(PendingAction::Standard {
                 click: Some(screen),
+                target_marker: Some(screen),
             }));
         }
 
@@ -500,7 +515,19 @@ impl ExecutionDriver {
             Some(target) => Some(resolve_screen_point(world, target)?),
             None => None,
         };
-        Ok(ActionPlan::Execute(PendingAction::Standard { click }))
+        Ok(ActionPlan::Execute(PendingAction::Standard {
+            click,
+            target_marker: None,
+        }))
+    }
+
+    /// 按当前镜头（人物坐标）重新投影固定地图目标并刷新调试叠加圆圈。
+    fn mark_transfer_target(&self, world: &ExecutionWorld, target: MapPoint) {
+        if let Ok(anchor) = world.player_anchor()
+            && let Ok(marker) = resolve_screen_point_from(world, anchor, target)
+        {
+            self.services.input.mark_target(marker);
+        }
     }
 
     fn acquire_lease(&self, world: &ExecutionWorld, now_ms: i64) -> LeaseOutcome {
@@ -551,11 +578,15 @@ impl ExecutionDriver {
                 now_ms,
             )
         };
-        let position = snapshot_position(&snapshot);
-        if let Some(point) = position {
-            world.update_estimated_position(point);
+        let position = snapshot_position(&snapshot)?;
+        if let Ok(baseline) = world.player_anchor()
+            && map_distance(baseline, position) > TRANSFER_MAX_OBSERVATION_JUMP_TILES
+        {
+            // 单次移动最多 2 格；跳变过大通常是 OCR 误读，忽略并保留推算位置。
+            return None;
         }
-        position
+        world.update_estimated_position(position);
+        Some(position)
     }
 }
 
@@ -627,7 +658,7 @@ fn resolve_obstacle(
         }
         MoveKind::Detour => {
             if !moved {
-                pending.detour_side = if pending.detour_side >= 0 { -1 } else { 1 };
+                pending.detour_side = next_detour_side(pending.detour_side);
             } else {
                 pending.detour_side = 0;
             }
@@ -636,7 +667,17 @@ fn resolve_obstacle(
     Ok(())
 }
 
-/// 计算下一步移动点：正常朝目标走 2 格；被阻挡时垂直于目标方向侧移 2 格绕行。
+/// 侧移候选顺序：垂直正向 → 垂直反向 → 沿目标主轴 → 沿目标次轴，循环尝试。
+fn next_detour_side(side: i8) -> i8 {
+    match side {
+        1 => -1,
+        -1 => 2,
+        2 => -2,
+        _ => 1,
+    }
+}
+
+/// 计算下一步移动点：正常朝目标走 2 格；被阻挡时依次尝试垂直侧移与轴向绕行。
 fn next_move_waypoint(
     pending: &mut PendingInput,
     anchor: MapPoint,
@@ -648,18 +689,16 @@ fn next_move_waypoint(
             MoveKind::Direct,
         );
     }
-    let side = pending.detour_side;
-    let waypoint = detour_waypoint(anchor, target, side, TRANSFER_STEP_TILES);
-    if waypoint == anchor {
-        let flipped = if side >= 0 { -1 } else { 1 };
-        pending.detour_side = flipped;
-        (
-            detour_waypoint(anchor, target, flipped, TRANSFER_STEP_TILES),
-            MoveKind::Detour,
-        )
-    } else {
-        (waypoint, MoveKind::Detour)
+    let mut side = pending.detour_side;
+    for _ in 0..4 {
+        let waypoint = detour_waypoint(anchor, target, side, TRANSFER_STEP_TILES);
+        if waypoint != anchor {
+            pending.detour_side = side;
+            return (waypoint, MoveKind::Detour);
+        }
+        side = next_detour_side(side);
     }
+    (anchor, MoveKind::Detour)
 }
 
 /// 地图格直线距离。
@@ -685,8 +724,22 @@ fn approach_waypoint(current: MapPoint, target: MapPoint, step: f64) -> MapPoint
     )
 }
 
-/// 垂直于目标方向的侧移中间点（用于绕过障碍）。
+/// 绕行中间点：side = ±1 为垂直于目标方向的侧移，±2 为沿目标主/次轴的移动。
 fn detour_waypoint(current: MapPoint, target: MapPoint, side: i8, step: f64) -> MapPoint {
+    match side {
+        2 => axis_detour_waypoint(current, target, true, step),
+        -2 => axis_detour_waypoint(current, target, false, step),
+        _ => perpendicular_detour_waypoint(current, target, side, step),
+    }
+}
+
+/// 垂直于目标方向的侧移中间点（用于绕过障碍）。
+fn perpendicular_detour_waypoint(
+    current: MapPoint,
+    target: MapPoint,
+    side: i8,
+    step: f64,
+) -> MapPoint {
     let dx = target.x as f64 - current.x as f64;
     let dy = target.y as f64 - current.y as f64;
     let len = (dx * dx + dy * dy).sqrt();
@@ -702,6 +755,37 @@ fn detour_waypoint(current: MapPoint, target: MapPoint, side: i8, step: f64) -> 
         current.y as f64 + py * step,
         step,
     )
+}
+
+/// 沿目标主轴（primary=true）或次轴移动指定格数的中间点。
+fn axis_detour_waypoint(
+    current: MapPoint,
+    target: MapPoint,
+    primary: bool,
+    step: f64,
+) -> MapPoint {
+    let dx = i64::from(target.x) - i64::from(current.x);
+    let dy = i64::from(target.y) - i64::from(current.y);
+    let x_is_primary = dx.abs() >= dy.abs();
+    let use_x = if primary {
+        x_is_primary
+    } else {
+        !x_is_primary
+    };
+    let max_step = step.abs().round() as i64;
+    if use_x {
+        if dx == 0 {
+            return current;
+        }
+        let next_x = i64::from(current.x) + dx.clamp(-max_step, max_step);
+        MapPoint::new(next_x.max(0) as u32, current.y)
+    } else {
+        if dy == 0 {
+            return current;
+        }
+        let next_y = i64::from(current.y) + dy.clamp(-max_step, max_step);
+        MapPoint::new(current.x, next_y.max(0) as u32)
+    }
 }
 
 /// 在不超过 `max_step` 的相邻格点中找最接近理想坐标的点，确保每次移动不超过 2 格。

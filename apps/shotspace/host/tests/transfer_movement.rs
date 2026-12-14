@@ -1142,8 +1142,53 @@ fn transfer_pathfinding_uses_transfer_move_click() {
 }
 
 #[test]
-fn world_prefers_live_recognized_position_and_keeps_estimate_when_snapshot_is_unknown() {
-    let mut world = ExecutionWorld::new(
+fn transfer_pathfinding_falls_back_to_axis_detours_when_side_detours_are_blocked() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![Some((100, 100)); 200]);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 108, 104)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+    let mut now = 0;
+    while input
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, InputCall::Right(_)))
+        .count()
+        < 5
+    {
+        let _ = executor.tick(now, noexcept());
+        now += 50;
+        assert!(now < 20_000, "应依次尝试多种绕行方向");
+    }
+    let rights: Vec<ScreenPoint> = input
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            InputCall::Right(point) => Some(point),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        rights,
+        vec![
+            screen_for(MapPoint::new(100, 100), MapPoint::new(101, 101)),
+            screen_for(MapPoint::new(100, 100), MapPoint::new(99, 101)),
+            screen_for(MapPoint::new(100, 100), MapPoint::new(101, 99)),
+            screen_for(MapPoint::new(100, 100), MapPoint::new(102, 100)),
+            screen_for(MapPoint::new(100, 100), MapPoint::new(100, 102)),
+        ],
+        "垂直侧移两个方向都被挡住后，应依次尝试沿目标主轴/次轴方向绕行"
+    );
+}
+
+#[test]
+fn world_prefers_live_recognized_position_and_keeps_estimate_when_snapshot_is_unknown() {    let mut world = ExecutionWorld::new(
         InstanceId::from("i-1"),
         "0x1".into(),
         "fp".into(),
@@ -1173,5 +1218,145 @@ fn world_prefers_live_recognized_position_and_keeps_estimate_when_snapshot_is_un
         world.player_anchor(),
         Ok(MapPoint::new(124, 80)),
         "识别失败时沿用已跟踪的估算位置"
+    );
+}
+
+#[test]
+fn transfer_target_marker_tracks_fixed_target_as_view_scrolls_with_player() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![
+        Some((100, 100)),
+        Some((102, 100)),
+        Some((102, 100)),
+        Some((102, 100)),
+    ]);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 108, 100)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        input.targets(),
+        vec![screen_for(MapPoint::new(100, 100), MapPoint::new(108, 100))],
+        "初始应标出固定地图目标在当前镜头下的屏幕位置"
+    );
+
+    assert_eq!(
+        executor.tick(TRANSFER_MOVE_INTERVAL_MS, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    let moved_marker = screen_for(MapPoint::new(102, 100), MapPoint::new(108, 100));
+    assert_ne!(
+        moved_marker,
+        screen_for(MapPoint::new(100, 100), MapPoint::new(108, 100))
+    );
+    assert!(
+        input.targets().contains(&moved_marker),
+        "人物移动导致镜头变化后，目标标记应按固定目标地图坐标重新投影：{:?}",
+        input.targets()
+    );
+}
+
+#[test]
+fn transfer_ignores_implausible_ocr_jump_while_dead_reckoning() {
+    let input = RecordingInput::new();
+    let mut players = vec![Some((100, 100))];
+    players.extend(vec![Some((110, 100)); 60]);
+    let snapshot = ScriptedSnapshot::new(players);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 110, 100)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    let first_waypoint = screen_for(MapPoint::new(100, 100), MapPoint::new(102, 100));
+    assert_eq!(input.calls(), vec![InputCall::Right(first_waypoint)]);
+
+    let mut now = 0;
+    while input
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, InputCall::Right(_)))
+        .count()
+        < 2
+    {
+        now += 50;
+        assert_eq!(
+            executor.tick(now, noexcept()),
+            shotspace_lib::runtime::ExecutorTick::Running
+        );
+        assert!(now < 5_000, "超时后应按推算位置继续寻路");
+    }
+    let calls = input.calls();
+    assert_eq!(
+        calls.last(),
+        Some(&InputCall::Right(screen_for(
+            MapPoint::new(102, 100),
+            MapPoint::new(104, 100)
+        ))),
+        "跳变过大的 OCR 误读应被忽略，按已推算位置继续移动"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, InputCall::Left(_))),
+        "不应把误读坐标当成到达目标而直接点击目标"
+    );
+    assert_eq!(
+        input.targets().last(),
+        Some(&screen_for(MapPoint::new(102, 100), MapPoint::new(110, 100))),
+        "目标地图坐标保持固定，镜头变化后只改变其屏幕投影"
+    );
+}
+
+#[test]
+fn transfer_stage_marks_fixed_target_when_within_six_tiles() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![Some((100, 100))]);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 106, 100)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::RoundCompleted {
+            route_id: "r1".into(),
+            round: 1,
+        }
+    );
+    assert_eq!(
+        input.calls(),
+        vec![InputCall::Left(screen_for(
+            MapPoint::new(100, 100),
+            MapPoint::new(106, 100)
+        ))]
+    );
+    assert_eq!(
+        input.targets(),
+        vec![screen_for(MapPoint::new(100, 100), MapPoint::new(106, 100))],
+        "距离进入 6 格后执行目标点击时也应标出目标位置"
     );
 }

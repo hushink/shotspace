@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use enigo::{Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
 use image::RgbaImage;
@@ -191,6 +192,31 @@ impl ForegroundGuard for WindowsForegroundGuard {
     }
 }
 
+/// 普通点击按住时长（毫秒），避免游戏漏掉同一批 SendInput 里的瞬时按下/抬起。
+pub const CLICK_HOLD_MS: u64 = 30;
+/// 传送寻路长按鼠标右键的时长（毫秒）：按下保持后再释放。
+pub const TRANSFER_MOVE_HOLD_MS: u64 = 50;
+
+/// 长按点击的步骤：移动/标记 → 按下 → 等待 → 松开。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HeldClickStep {
+    Move,
+    Press,
+    Release,
+}
+
+/// 执行一次长按点击序列，便于单元测试验证时序。
+pub(crate) fn run_held_click(
+    hold_ms: u64,
+    mut action: impl FnMut(HeldClickStep) -> Result<(), String>,
+    mut wait: impl FnMut(u64),
+) -> Result<(), String> {
+    action(HeldClickStep::Move)?;
+    action(HeldClickStep::Press)?;
+    wait(hold_ms);
+    action(HeldClickStep::Release)
+}
+
 /// 生产输入注入：基于 enigo（SendInput），并跟踪按下未抬起的按键以便急停释放。
 pub struct EnigoInputDriver {
     enigo: Mutex<Enigo>,
@@ -237,19 +263,59 @@ impl EnigoInputDriver {
         button: Button,
         marker_kind: InputMarkerKind,
     ) -> Result<(), String> {
+        self.click_button_with_hold(point, button, marker_kind, CLICK_HOLD_MS)
+    }
+
+    fn click_button_with_hold(
+        &self,
+        point: ScreenPoint,
+        button: Button,
+        marker_kind: InputMarkerKind,
+        hold_ms: u64,
+    ) -> Result<(), String> {
         let mut enigo = self
             .enigo
             .lock()
             .map_err(|_| "输入驱动锁不可用".to_string())?;
-        enigo
-            .move_mouse(point.x, point.y, Coordinate::Abs)
-            .map_err(|error| error.to_string())?;
-        if let Some(overlay) = &self.debug_overlay {
-            overlay.mark(point, marker_kind);
-        }
-        enigo
-            .button(button, Direction::Click)
-            .map_err(|error| error.to_string())
+        let debug_overlay = self.debug_overlay.as_ref();
+        let pressed_buttons = &self.pressed_buttons;
+        run_held_click(
+            hold_ms,
+            |step| match step {
+                HeldClickStep::Move => {
+                    enigo
+                        .move_mouse(point.x, point.y, Coordinate::Abs)
+                        .map_err(|error| error.to_string())?;
+                    if let Some(overlay) = debug_overlay {
+                        overlay.mark(point, marker_kind);
+                    }
+                    Ok(())
+                }
+                HeldClickStep::Press => {
+                    enigo
+                        .button(button, Direction::Press)
+                        .map_err(|error| error.to_string())?;
+                    if let Ok(mut held) = pressed_buttons.lock()
+                        && !held.contains(&button)
+                    {
+                        held.push(button);
+                    }
+                    Ok(())
+                }
+                HeldClickStep::Release => {
+                    let result = enigo
+                        .button(button, Direction::Release)
+                        .map_err(|error| error.to_string());
+                    if result.is_ok()
+                        && let Ok(mut held) = pressed_buttons.lock()
+                    {
+                        held.retain(|held_button| held_button != &button);
+                    }
+                    result
+                }
+            },
+            |milliseconds| std::thread::sleep(Duration::from_millis(milliseconds)),
+        )
     }
 }
 
@@ -277,8 +343,13 @@ impl InputDriver for EnigoInputDriver {
     }
 
     fn transfer_move_click(&self, point: ScreenPoint) -> Result<(), String> {
-        // 实测该客户端空地移动由左键触发，右键不会让角色移动。
-        self.click_button_with_marker(point, Button::Left, InputMarkerKind::Right)
+        // 远距离寻路移动：长按鼠标右键 50ms 后释放（可按实际手感调整常量）。
+        self.click_button_with_hold(
+            point,
+            Button::Right,
+            InputMarkerKind::Right,
+            TRANSFER_MOVE_HOLD_MS,
+        )
     }
 
     fn mark_target(&self, point: ScreenPoint) {
@@ -497,6 +568,32 @@ mod tests {
             WindowsForegroundGuard
                 .ensure_input_allowed("not-a-handle")
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn held_click_presses_for_configured_duration_then_releases() {
+        let events = std::cell::RefCell::new(Vec::<String>::new());
+        let result = run_held_click(
+            TRANSFER_MOVE_HOLD_MS,
+            |step| {
+                events.borrow_mut().push(
+                    match step {
+                        HeldClickStep::Move => "move",
+                        HeldClickStep::Press => "press",
+                        HeldClickStep::Release => "release",
+                    }
+                    .to_string(),
+                );
+                Ok(())
+            },
+            |hold_ms| events.borrow_mut().push(format!("hold:{hold_ms}")),
+        );
+        assert!(result.is_ok());
+        assert_eq!(TRANSFER_MOVE_HOLD_MS, 50);
+        assert_eq!(
+            *events.borrow(),
+            vec!["move", "press", "hold:50", "release"]
         );
     }
 }
