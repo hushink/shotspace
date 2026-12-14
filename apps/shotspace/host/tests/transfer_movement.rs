@@ -6,9 +6,9 @@ use shotspace_lib::plan::{
     MouseButton, Plan, Point, RecognitionItemId, Route, Stage, StageKind, Step, TimeOfDay,
 };
 use shotspace_lib::runtime::{
-    ExecutionServices, ExecutionWorld, InputDriver, InstanceConfig, InstanceExecutor, InstanceId,
-    RecognitionHistory, RecognitionResult, RuntimeEventKind, Snapshot, SnapshotRecognizer,
-    TRANSFER_MOVE_INTERVAL_MS, TRANSFER_SETTLE_POLL_MS, WindowView,
+    ExecutionServices, ExecutionWorld, ForegroundGuard, InputDriver, InstanceConfig,
+    InstanceExecutor, InstanceId, RecognitionHistory, RecognitionResult, RuntimeEventKind,
+    Snapshot, SnapshotRecognizer, TRANSFER_MOVE_INTERVAL_MS, TRANSFER_SETTLE_POLL_MS, WindowView,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -647,6 +647,193 @@ fn transfer_right_click_uses_global_screen_coordinates_with_window_origin() {
             relative.x + 120,
             relative.y + 80
         ))]
+    );
+}
+
+#[test]
+fn transfer_pathfinding_emits_start_and_progress_events() {
+    let input = RecordingInput::new();
+    let mut player_positions = vec![Some((100, 100))];
+    for step in 1..=12u32 {
+        let position = Some((100 + step * 2, 100));
+        player_positions.push(position);
+        player_positions.push(position);
+    }
+    let snapshot = ScriptedSnapshot::new(player_positions);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 130, 100)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    let mut logs = Vec::new();
+    for now in (0..=30_000).step_by(50) {
+        let outcome = executor.tick(now, noexcept());
+        for event in executor.take_events() {
+            if let RuntimeEventKind::Log { message, .. } = event.kind {
+                logs.push(message);
+            }
+        }
+        if matches!(
+            outcome,
+            shotspace_lib::runtime::ExecutorTick::RoundCompleted { .. }
+        ) {
+            break;
+        }
+    }
+
+    assert!(
+        logs.iter()
+            .any(|message| message.contains("传送寻路开始")
+                && message.contains("(100, 100)")
+                && message.contains("(130, 100)")
+                && message.contains("距离 30 格")),
+        "寻路开始时应写入包含起点/目标/距离的事件：{logs:?}"
+    );
+    assert!(
+        logs.iter().any(|message| message.contains("传送寻路：已移动 10 次")
+            && message.contains("(120, 100)")
+            && message.contains("距离 10 格")),
+        "寻路过程中应周期写入进度事件：{logs:?}"
+    );
+}
+
+#[test]
+fn transfer_stage_fails_when_character_cannot_move() {
+    let input = RecordingInput::new();
+    let player_positions = vec![Some((100, 100)); 300];
+    let snapshot = ScriptedSnapshot::new(player_positions);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 114, 100)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    let mut failure = None;
+    for now in (0..=30_000).step_by(50) {
+        let _ = executor.tick(now, noexcept());
+        for event in executor.take_events() {
+            if let RuntimeEventKind::StepFailed { reason, .. } = event.kind
+                && reason.contains("无进展")
+            {
+                failure = Some(reason);
+            }
+        }
+        if failure.is_some() {
+            break;
+        }
+    }
+
+    assert!(
+        failure.is_some(),
+        "人物连续多次未移动时应停止寻路并报告失败，而不是静默循环"
+    );
+}
+
+#[test]
+fn transfer_stage_fails_when_movement_never_approaches_target() {
+    let input = RecordingInput::new();
+    let mut player_positions = vec![Some((100, 100))];
+    for step in 1..=30u32 {
+        let position = Some((100u32.saturating_sub(step * 2), 100));
+        player_positions.push(position);
+        player_positions.push(position);
+    }
+    let snapshot = ScriptedSnapshot::new(player_positions);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 114, 100)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    let mut failure = None;
+    for now in (0..=60_000).step_by(50) {
+        let _ = executor.tick(now, noexcept());
+        for event in executor.take_events() {
+            if let RuntimeEventKind::StepFailed { reason, .. } = event.kind
+                && reason.contains("未接近目标")
+            {
+                failure = Some(reason);
+            }
+        }
+        if failure.is_some() {
+            break;
+        }
+    }
+
+    assert!(
+        failure.is_some(),
+        "人物持续远离目标时应停止寻路并报告失败，避免长时间空转"
+    );
+}
+
+struct PermissionDeniedGuard;
+
+impl ForegroundGuard for PermissionDeniedGuard {
+    fn is_foreground(&self, _window_handle: &str) -> bool {
+        true
+    }
+
+    fn ensure_input_allowed(&self, _window_handle: &str) -> Result<(), String> {
+        Err("目标游戏以管理员权限运行，请以管理员身份启动传奇助手".to_string())
+    }
+}
+
+#[test]
+fn permission_error_is_reported_before_any_input_is_injected() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![Some((100, 100))]);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Grind,
+            vec![coordinate_step("step-1", 102, 100)],
+        )],
+    )]);
+    let services = Arc::new(
+        ExecutionServices::new(input.clone(), snapshot, 5_000)
+            .with_foreground_guard(PermissionDeniedGuard),
+    );
+    let mut executor = InstanceExecutor::new(
+        InstanceConfig {
+            instance_id: InstanceId::from("i-1"),
+            plan: Arc::new(plan),
+            window_handle: "0x1234".into(),
+            window_fingerprint: "fp-1".into(),
+            view: WindowView {
+                width: 1024,
+                height: 768,
+                origin_x: 0,
+                origin_y: 0,
+            },
+            seed: 42,
+        },
+        services,
+    )
+    .expect("编译方案");
+
+    let _ = executor.tick(0, noexcept());
+    assert!(input.calls().is_empty(), "权限不足时不应注入任何键鼠事件");
+    let events = executor.take_events();
+    assert!(
+        events.iter().any(|event| matches!(
+            &event.kind,
+            RuntimeEventKind::StepFailed { reason, .. } if reason.contains("管理员权限")
+        )),
+        "应把权限错误写入步骤失败事件：{events:?}"
     );
 }
 

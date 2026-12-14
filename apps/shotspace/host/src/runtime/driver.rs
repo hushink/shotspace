@@ -31,6 +31,12 @@ pub const TRANSFER_SETTLE_POLL_MS: i64 = 100;
 pub const TRANSFER_SETTLE_TIMEOUT_MS: i64 = 1_500;
 /// 单个传送步骤内最多右键寻路次数，覆盖跨地图长距离（每次仅移动 2 格）。
 pub const MAX_TRANSFER_MOVE_CLICKS: usize = 512;
+/// 人物连续多次未移动（原地不动）后判定寻路被卡住。
+pub const MAX_TRANSFER_STUCK_MOVES: u32 = 6;
+/// 人物连续多次移动却始终未更接近目标后判定寻路异常。
+pub const MAX_TRANSFER_NO_PROGRESS_MOVES: u32 = 12;
+/// 传送寻路进度日志的输出间隔（按移动次数）。
+pub const TRANSFER_PROGRESS_LOG_EVERY: usize = 10;
 
 /// 输入注入抽象：坐标点击与键鼠事件。
 ///
@@ -66,6 +72,11 @@ pub trait ForegroundGuard: Send + Sync {
         } else {
             Err("目标窗口不在前台".to_string())
         }
+    }
+
+    /// 注入前检查当前进程是否有权限向目标窗口注入输入（例如管理员游戏需提权）。
+    fn ensure_input_allowed(&self, _window_handle: &str) -> Result<(), String> {
+        Ok(())
     }
 }
 
@@ -118,6 +129,9 @@ struct PendingInput {
     last_click_kind: Option<MoveKind>,
     detour_side: i8,
     move_clicks: usize,
+    stuck_moves: u32,
+    best_target_distance: Option<f64>,
+    moves_without_progress: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,6 +225,9 @@ impl ExecutionDriver {
                         last_click_kind: None,
                         detour_side: 0,
                         move_clicks: 0,
+                        stuck_moves: 0,
+                        best_target_distance: None,
+                        moves_without_progress: 0,
                     });
                     progressed |= self.run_pending_input(world, now_ms);
                 }
@@ -298,7 +315,9 @@ impl ExecutionDriver {
         }
 
         let foreground = self.services.foreground.as_ref().map_or(Ok(()), |guard| {
-            guard.ensure_foreground(&world.window_handle)
+            guard
+                .ensure_input_allowed(&world.window_handle)
+                .and_then(|()| guard.ensure_foreground(&world.window_handle))
         });
         let result = match foreground {
             Ok(()) => match &action {
@@ -335,6 +354,41 @@ impl ExecutionDriver {
                 pending.last_click_from = Some(origin);
                 pending.last_click_kind = Some(kind);
                 pending.move_clicks += 1;
+                if let Some(target) = pending.click {
+                    let remaining = map_distance(waypoint, target);
+                    if pending.move_clicks == 1 {
+                        let step_label = transfer_step_label(world);
+                        world.emit(
+                            now_ms,
+                            super::event::RuntimeEventKind::Log {
+                                level: super::event::EventLevel::Info,
+                                message: format!(
+                                    "{step_label}传送寻路开始：当前位置 ({}, {})，目标 ({}, {})，距离 {:.0} 格",
+                                    origin.x,
+                                    origin.y,
+                                    target.x,
+                                    target.y,
+                                    map_distance(origin, target)
+                                ),
+                            },
+                        );
+                    } else if pending
+                        .move_clicks
+                        .is_multiple_of(TRANSFER_PROGRESS_LOG_EVERY)
+                    {
+                        let step_label = transfer_step_label(world);
+                        world.emit(
+                            now_ms,
+                            super::event::RuntimeEventKind::Log {
+                                level: super::event::EventLevel::Info,
+                                message: format!(
+                                    "{step_label}传送寻路：已移动 {} 次，当前位置 ({}, {})，距离 {:.0} 格",
+                                    pending.move_clicks, waypoint.x, waypoint.y, remaining
+                                ),
+                            },
+                        );
+                    }
+                }
                 self.pending_input = Some(pending);
                 true
             }
@@ -377,7 +431,7 @@ impl ExecutionDriver {
                 };
                 if stable {
                     if let Some(actual) = observed {
-                        resolve_obstacle(pending, actual, target);
+                        resolve_obstacle(pending, actual, target)?;
                     }
                     pending.last_move_at_ms = None;
                     pending.settle_last_position = None;
@@ -397,7 +451,10 @@ impl ExecutionDriver {
             let distance = map_distance(anchor, target);
             if distance > TRANSFER_APPROACH_DISTANCE {
                 if pending.move_clicks >= MAX_TRANSFER_MOVE_CLICKS {
-                    return Err("传送寻路步数过多，已停止".to_string());
+                    return Err(format!(
+                        "传送寻路步数过多，已停止：当前位置 ({}, {})，目标 ({}, {})",
+                        anchor.x, anchor.y, target.x, target.y
+                    ));
                 }
                 let (waypoint, kind) = next_move_waypoint(pending, anchor, target);
                 let screen = resolve_screen_point_from(world, anchor, waypoint)?;
@@ -477,17 +534,66 @@ impl ExecutionDriver {
     }
 }
 
-/// 根据上一步点击后的实际人物位置判断是否被障碍阻挡并更新绕行方向。
-fn resolve_obstacle(pending: &mut PendingInput, actual: MapPoint, target: MapPoint) {
+/// 当前步骤日志前缀（例如 `step 01「点击传送阵」`）；缺少进度时为空。
+fn transfer_step_label(world: &ExecutionWorld) -> String {
+    let Some(progress) = world.progress.as_ref() else {
+        return String::new();
+    };
+    let Some(step) = world
+        .route
+        .stages
+        .iter()
+        .find(|stage| stage.id == progress.stage_id)
+        .and_then(|stage| stage.steps.get(progress.step_index as usize))
+    else {
+        return String::new();
+    };
+    format!("step {:02}「{}」", progress.step_index + 1, step.name)
+}
+
+/// 根据上一步点击后的实际人物位置判断是否被障碍阻挡并更新绕行方向；
+/// 连续原地不动或长期无法接近目标时返回错误，避免静默空转。
+fn resolve_obstacle(
+    pending: &mut PendingInput,
+    actual: MapPoint,
+    target: MapPoint,
+) -> Result<(), String> {
+    let after = map_distance(actual, target);
+    match pending.best_target_distance {
+        Some(best) if after >= best - 0.5 => {
+            pending.moves_without_progress = pending.moves_without_progress.saturating_add(1);
+        }
+        _ => {
+            pending.best_target_distance = Some(after);
+            pending.moves_without_progress = 0;
+        }
+    }
+    if pending.moves_without_progress >= MAX_TRANSFER_NO_PROGRESS_MOVES {
+        return Err(format!(
+            "传送寻路未接近目标，当前位置 ({}, {})，目标 ({}, {})",
+            actual.x, actual.y, target.x, target.y
+        ));
+    }
+
     let Some(from) = pending.last_click_from.take() else {
-        return;
+        return Ok(());
     };
     let kind = pending.last_click_kind.take().unwrap_or(MoveKind::Direct);
+    let moved = map_distance(from, actual) > 0.5;
+    if moved {
+        pending.stuck_moves = 0;
+    } else {
+        pending.stuck_moves = pending.stuck_moves.saturating_add(1);
+        if pending.stuck_moves >= MAX_TRANSFER_STUCK_MOVES {
+            return Err(format!(
+                "传送寻路无进展，人物停在 ({}, {})，目标 ({}, {})",
+                actual.x, actual.y, target.x, target.y
+            ));
+        }
+    }
     match kind {
         MoveKind::Direct => {
-            let moved = map_distance(from, actual) > 0.5;
             let before = map_distance(from, target);
-            let after = map_distance(actual, target);
             if moved && after <= before - 0.5 {
                 pending.detour_side = 0;
             } else if pending.detour_side == 0 {
@@ -495,13 +601,14 @@ fn resolve_obstacle(pending: &mut PendingInput, actual: MapPoint, target: MapPoi
             }
         }
         MoveKind::Detour => {
-            if map_distance(from, actual) <= 0.5 {
+            if !moved {
                 pending.detour_side = if pending.detour_side >= 0 { -1 } else { 1 };
             } else {
                 pending.detour_side = 0;
             }
         }
     }
+    Ok(())
 }
 
 /// 计算下一步移动点：正常朝目标走 2 格；被阻挡时垂直于目标方向侧移 2 格绕行。

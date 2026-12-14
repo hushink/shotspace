@@ -10,6 +10,7 @@ use legend_coords::ScreenPoint;
 use crate::plan::MouseButton;
 use crate::window_scan;
 
+use super::debug_overlay::{debug_overlay_enabled, DebugMarkerOverlay, InputMarkerKind};
 use super::driver::{ForegroundGuard, InputDriver};
 use super::recognizer::{FrameSource, TemplateSource};
 use super::scanner::{RuntimeWindow, WindowSource};
@@ -147,6 +148,47 @@ impl ForegroundGuard for WindowsForegroundGuard {
             Err("目标窗口不在前台".to_string())
         }
     }
+
+    fn ensure_input_allowed(&self, window_handle: &str) -> Result<(), String> {
+        #[cfg(target_os = "windows")]
+        {
+            use std::ffi::c_void;
+            use windows::Win32::Foundation::HWND;
+            use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+
+            let address = usize::from_str_radix(window_handle.trim_start_matches("0x"), 16)
+                .map_err(|_| "窗口句柄无效".to_string())?;
+            if address == 0 {
+                return Err("窗口句柄无效".to_string());
+            }
+            let target = HWND(address as *mut c_void);
+            let mut pid = 0u32;
+            unsafe {
+                GetWindowThreadProcessId(target, Some(&mut pid));
+            }
+            if pid == 0 {
+                return Err("无法获取目标窗口进程".to_string());
+            }
+            let Some(self_level) = super::elevation::current_process_integrity_level() else {
+                return Ok(());
+            };
+            let Some(target_level) = super::elevation::process_integrity_level(pid) else {
+                return Ok(());
+            };
+            if super::elevation::integrity_requires_elevation(self_level, target_level) {
+                return Err(
+                    "目标游戏以管理员权限运行，当前传奇助手权限不足，无法注入键鼠；请以管理员身份重新启动传奇助手（右击程序选择“以管理员身份运行”）"
+                        .to_string(),
+                );
+            }
+            Ok(())
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = window_handle;
+            Ok(())
+        }
+    }
 }
 
 /// 生产输入注入：基于 enigo（SendInput），并跟踪按下未抬起的按键以便急停释放。
@@ -154,16 +196,29 @@ pub struct EnigoInputDriver {
     enigo: Mutex<Enigo>,
     pressed_keys: Mutex<Vec<Key>>,
     pressed_buttons: Mutex<Vec<Button>>,
+    debug_overlay: Option<DebugMarkerOverlay>,
 }
 
 impl EnigoInputDriver {
     /// 构造输入驱动。
     pub fn new() -> Result<Self, String> {
         let enigo = Enigo::new(&Settings::default()).map_err(|error| error.to_string())?;
+        let debug_overlay = if debug_overlay_enabled() {
+            match DebugMarkerOverlay::start() {
+                Ok(overlay) => Some(overlay),
+                Err(error) => {
+                    eprintln!("调试叠加圆圈启动失败：{error}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         Ok(Self {
             enigo: Mutex::new(enigo),
             pressed_keys: Mutex::new(Vec::new()),
             pressed_buttons: Mutex::new(Vec::new()),
+            debug_overlay,
         })
     }
 
@@ -175,6 +230,14 @@ impl EnigoInputDriver {
         enigo
             .move_mouse(point.x, point.y, Coordinate::Abs)
             .map_err(|error| error.to_string())?;
+        if let Some(overlay) = &self.debug_overlay {
+            let kind = match button {
+                Button::Left => InputMarkerKind::Left,
+                Button::Right => InputMarkerKind::Right,
+                _ => InputMarkerKind::Other,
+            };
+            overlay.mark(point, kind);
+        }
         enigo
             .button(button, Direction::Click)
             .map_err(|error| error.to_string())
@@ -390,6 +453,15 @@ mod tests {
         assert!(
             WindowsForegroundGuard
                 .ensure_foreground("not-a-handle")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn foreground_guard_rejects_an_invalid_handle_for_input_checks() {
+        assert!(
+            WindowsForegroundGuard
+                .ensure_input_allowed("not-a-handle")
                 .is_err()
         );
     }
