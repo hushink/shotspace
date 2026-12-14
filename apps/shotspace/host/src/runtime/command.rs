@@ -6,7 +6,7 @@
 
 use legend_coords::MapPoint;
 
-use crate::plan::{InputEvent, RecognitionItemId, TemplateId};
+use crate::plan::{InputEvent, RecognitionItemId, StageKind, TemplateId};
 
 /// 决策层要求执行层完成的一次动作。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +25,8 @@ pub enum RuntimeCommand {
         click: Option<MapPoint>,
         /// 键鼠录制事件序列。
         events: Vec<InputEvent>,
+        /// 所属环节类型，用于区分传送寻路与挂机直点。
+        stage_kind: StageKind,
     },
 }
 

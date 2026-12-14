@@ -9,7 +9,7 @@
 use legend_coords::MapPoint;
 use playact::{Context, Kind, Node, Status};
 
-use crate::plan::{RECOGNITION_ITEMS, StageId, Step, TemplateId};
+use crate::plan::{RECOGNITION_ITEMS, StageId, StageKind, Step, TemplateId};
 
 use super::super::command::{ExecutionFeedback, RuntimeCommand};
 use super::super::event::RuntimeEventKind;
@@ -20,6 +20,7 @@ use super::super::world::ExecutionWorld;
 pub(crate) struct StepNode {
     name: String,
     stage_id: StageId,
+    stage_kind: StageKind,
     stage_template_id: Option<TemplateId>,
     step_index: u32,
     step: Step,
@@ -39,6 +40,7 @@ impl StepNode {
     /// 构造步骤节点。
     pub(crate) fn new(
         stage_id: StageId,
+        stage_kind: StageKind,
         stage_template_id: Option<TemplateId>,
         step_index: u32,
         step: Step,
@@ -47,6 +49,7 @@ impl StepNode {
         Self {
             name: format!("step:{}", step.id.0),
             stage_id,
+            stage_kind,
             stage_template_id,
             step_index,
             step,
@@ -140,9 +143,11 @@ impl StepNode {
             .coordinate
             .map(|point| MapPoint::new(point.x, point.y));
         let events = self.step.input.clone().unwrap_or_default();
-        ctx.world()
-            .commands
-            .push(RuntimeCommand::InjectInput { click, events });
+        ctx.world().commands.push(RuntimeCommand::InjectInput {
+            click,
+            events,
+            stage_kind: self.stage_kind,
+        });
         self.phase = StepPhase::WaitingInput;
         Status::Running
     }

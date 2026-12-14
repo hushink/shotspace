@@ -78,6 +78,7 @@ fn compile_route_branch(
             .map(|(index, step)| {
                 let node = StepNode::new(
                     stage.id.clone(),
+                    stage.kind,
                     stage.template_id.clone(),
                     u32::try_from(index).unwrap_or(u32::MAX),
                     step.clone(),

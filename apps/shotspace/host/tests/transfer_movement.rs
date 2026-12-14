@@ -1,0 +1,596 @@
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+
+use legend_coords::{CoordinateMapper, MapPoint, ScreenPoint, ViewContext};
+use shotspace_lib::plan::{
+    MouseButton, Plan, Point, RecognitionItemId, Route, Stage, StageKind, Step, TimeOfDay,
+};
+use shotspace_lib::runtime::{
+    ExecutionServices, ExecutionWorld, InputDriver, InstanceConfig, InstanceExecutor, InstanceId,
+    RecognitionHistory, RecognitionResult, RuntimeEventKind, Snapshot, SnapshotRecognizer,
+    TRANSFER_MOVE_INTERVAL_MS, TRANSFER_SETTLE_POLL_MS, WindowView,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum InputCall {
+    Left(ScreenPoint),
+    Right(ScreenPoint),
+    Key(String, bool),
+    Mouse(MouseButton, bool),
+}
+
+#[derive(Clone)]
+struct RecordingInput {
+    calls: Arc<Mutex<Vec<InputCall>>>,
+}
+
+impl RecordingInput {
+    fn new() -> Self {
+        Self {
+            calls: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn calls(&self) -> Vec<InputCall> {
+        self.calls.lock().expect("锁可用").clone()
+    }
+
+    fn push(&self, call: InputCall) -> Result<(), String> {
+        self.calls.lock().expect("锁可用").push(call);
+        Ok(())
+    }
+}
+
+impl InputDriver for RecordingInput {
+    fn click(&self, point: ScreenPoint) -> Result<(), String> {
+        self.push(InputCall::Left(point))
+    }
+
+    fn right_click(&self, point: ScreenPoint) -> Result<(), String> {
+        self.push(InputCall::Right(point))
+    }
+
+    fn key(&self, key: &str, pressed: bool) -> Result<(), String> {
+        self.push(InputCall::Key(key.to_string(), pressed))
+    }
+
+    fn mouse_button(&self, button: MouseButton, pressed: bool) -> Result<(), String> {
+        self.push(InputCall::Mouse(button, pressed))
+    }
+}
+
+#[derive(Clone)]
+struct ScriptedSnapshot {
+    players: Arc<Mutex<VecDeque<Option<(u32, u32)>>>>,
+}
+
+impl ScriptedSnapshot {
+    fn new(players: Vec<Option<(u32, u32)>>) -> Self {
+        Self {
+            players: Arc::new(Mutex::new(players.into())),
+        }
+    }
+}
+
+impl SnapshotRecognizer for ScriptedSnapshot {
+    fn snapshot(
+        &self,
+        _plan: &Plan,
+        _template_id: &shotspace_lib::plan::TemplateId,
+        _items: &[RecognitionItemId],
+        window_handle: &str,
+        window_fingerprint: &str,
+        history: &mut RecognitionHistory,
+        now_ms: i64,
+    ) -> Snapshot {
+        let mut snapshot = Snapshot::new(window_fingerprint, now_ms);
+        let next = self.players.lock().expect("锁可用").pop_front().flatten();
+        if let Some((x, y)) = next {
+            let value = RecognitionResult::Text {
+                value: format!("{x}:{y}"),
+            };
+            snapshot.insert(RecognitionItemId::CharacterPosition, value.clone());
+            let _ = history.resolve(
+                RecognitionItemId::CharacterPosition,
+                Some(value),
+                Default::default(),
+            );
+        }
+        let _ = window_handle;
+        snapshot
+    }
+}
+
+fn coordinate_step(id: &str, x: u32, y: u32) -> Step {
+    Step {
+        id: id.into(),
+        name: id.into(),
+        coordinate: Some(Point { x, y }),
+        delay_ms: None,
+        input: None,
+    }
+}
+
+fn stage(id: &str, kind: StageKind, steps: Vec<Step>) -> Stage {
+    Stage {
+        id: id.into(),
+        name: id.into(),
+        kind,
+        map_name: "测试地图".into(),
+        template_id: None,
+        steps,
+    }
+}
+
+fn route(id: &str, stages: Vec<Stage>) -> Route {
+    Route {
+        id: id.into(),
+        name: id.into(),
+        enabled: true,
+        time_window: None,
+        stages,
+    }
+}
+
+fn plan_with(routes: Vec<Route>) -> Plan {
+    let mut plan = Plan::new("p1", "测试方案");
+    plan.route_plan.routes = routes;
+    plan
+}
+
+fn noexcept() -> TimeOfDay {
+    TimeOfDay::new(12, 0).expect("正午")
+}
+
+fn executor_with(
+    plan: Plan,
+    input: &RecordingInput,
+    snapshot: ScriptedSnapshot,
+) -> InstanceExecutor {
+    let services = Arc::new(ExecutionServices::new(input.clone(), snapshot, 5_000));
+    InstanceExecutor::new(
+        InstanceConfig {
+            instance_id: InstanceId::from("i-1"),
+            plan: Arc::new(plan),
+            window_handle: "0x1234".into(),
+            window_fingerprint: "fp-1".into(),
+            view: WindowView {
+                width: 1024,
+                height: 768,
+                origin_x: 0,
+                origin_y: 0,
+            },
+            seed: 42,
+        },
+        services,
+    )
+    .expect("编译方案")
+}
+
+fn screen_for(anchor: MapPoint, target: MapPoint) -> ScreenPoint {
+    CoordinateMapper::default()
+        .map_to_screen(ViewContext::new(anchor, 1024, 768, 0, 0), target)
+        .expect("可见目标")
+}
+
+#[test]
+fn transfer_stage_right_clicks_until_within_six_tiles_then_clicks_target() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![
+        Some((100, 100)),
+        Some((102, 100)),
+        Some((102, 100)),
+        Some((104, 100)),
+        Some((104, 100)),
+        Some((106, 100)),
+        Some((106, 100)),
+        Some((108, 100)),
+        Some((108, 100)),
+    ]);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 114, 100)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        input.calls(),
+        vec![InputCall::Right(screen_for(
+            MapPoint::new(100, 100),
+            MapPoint::new(102, 100)
+        ))]
+    );
+
+    // 最小等待时间未到，不重复点击，也不轮询识别。
+    assert_eq!(
+        executor.tick(TRANSFER_MOVE_INTERVAL_MS - 50, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(input.calls().len(), 1);
+
+    let t1 = TRANSFER_MOVE_INTERVAL_MS;
+    let t2 = t1 + TRANSFER_SETTLE_POLL_MS;
+    let t3 = t2 + TRANSFER_MOVE_INTERVAL_MS;
+    let t4 = t3 + TRANSFER_SETTLE_POLL_MS;
+    let t5 = t4 + TRANSFER_MOVE_INTERVAL_MS;
+    let t6 = t5 + TRANSFER_SETTLE_POLL_MS;
+    let t7 = t6 + TRANSFER_MOVE_INTERVAL_MS;
+    let t8 = t7 + TRANSFER_SETTLE_POLL_MS;
+
+    let right_count = |input: &RecordingInput| {
+        input
+            .calls()
+            .into_iter()
+            .filter(|call| matches!(call, InputCall::Right(_)))
+            .count()
+    };
+
+    // 第一次观测到移动后的位置，等待第二次确认停稳。
+    assert_eq!(
+        executor.tick(t1, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(right_count(&input), 1);
+    // 第二次位置一致 → 停稳 → 给出第二次右键。
+    assert_eq!(
+        executor.tick(t2, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(right_count(&input), 2);
+    assert_eq!(
+        executor.tick(t3, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        executor.tick(t4, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(right_count(&input), 3);
+    assert_eq!(
+        executor.tick(t5, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        executor.tick(t6, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(right_count(&input), 4);
+    assert!(
+        !input
+            .calls()
+            .iter()
+            .any(|call| matches!(call, InputCall::Left(_))),
+        "仍在寻路时不应点击目标"
+    );
+    assert_eq!(
+        executor.tick(t7, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        executor.tick(t8, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::RoundCompleted {
+            route_id: "r1".into(),
+            round: 1,
+        }
+    );
+    let calls = input.calls();
+    assert_eq!(
+        calls.last(),
+        Some(&InputCall::Left(screen_for(
+            MapPoint::new(108, 100),
+            MapPoint::new(114, 100)
+        )))
+    );
+}
+
+#[test]
+fn transfer_stage_stops_immediately_when_target_is_within_six_tiles() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![Some((100, 100))]);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 106, 100)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::RoundCompleted {
+            route_id: "r1".into(),
+            round: 1,
+        }
+    );
+    assert_eq!(
+        input.calls(),
+        vec![InputCall::Left(screen_for(
+            MapPoint::new(100, 100),
+            MapPoint::new(106, 100)
+        ))]
+    );
+}
+
+#[test]
+fn transfer_stage_uses_dead_reckoning_when_recognition_stops_returning_coordinates() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![Some((100, 100)), None]);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![
+                coordinate_step("step-1", 104, 100),
+                coordinate_step("step-2", 114, 100),
+            ],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    // 第一步在 6 格内直接左键，并记住人物位置 (100,100)；
+    // 第二步识别不到坐标，仍按已记住位置向右寻路。
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    let calls = input.calls();
+    assert_eq!(
+        calls,
+        vec![
+            InputCall::Left(screen_for(MapPoint::new(100, 100), MapPoint::new(104, 100))),
+            InputCall::Right(screen_for(MapPoint::new(100, 100), MapPoint::new(102, 100))),
+        ]
+    );
+
+    let mut now = TRANSFER_MOVE_INTERVAL_MS;
+    while !matches!(
+        executor.tick(now, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::RoundCompleted { .. }
+    ) {
+        now += TRANSFER_MOVE_INTERVAL_MS;
+        assert!(now < 10_000, "寻路应在有限步内完成");
+    }
+    let calls = input.calls();
+    assert_eq!(
+        calls.last(),
+        Some(&InputCall::Left(screen_for(
+            MapPoint::new(108, 100),
+            MapPoint::new(114, 100)
+        )))
+    );
+    let events = executor.take_events();
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event.kind, RuntimeEventKind::RoundSettled { round: 1, .. }))
+    );
+}
+
+#[test]
+fn grind_stage_ignores_distance_threshold_and_clicks_visible_target_directly() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![Some((100, 100))]);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Grind,
+            vec![coordinate_step("step-1", 108, 101)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::RoundCompleted {
+            route_id: "r1".into(),
+            round: 1,
+        }
+    );
+    assert_eq!(
+        input.calls(),
+        vec![InputCall::Left(screen_for(
+            MapPoint::new(100, 100),
+            MapPoint::new(108, 101)
+        ))]
+    );
+}
+
+#[test]
+fn loot_stage_ignores_distance_threshold_and_clicks_visible_target_directly() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![Some((100, 100))]);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Loot,
+            vec![coordinate_step("step-1", 108, 101)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::RoundCompleted {
+            route_id: "r1".into(),
+            round: 1,
+        }
+    );
+    assert_eq!(
+        input.calls(),
+        vec![InputCall::Left(screen_for(
+            MapPoint::new(100, 100),
+            MapPoint::new(108, 101)
+        ))]
+    );
+}
+
+#[test]
+fn transfer_stage_detours_sideways_when_blocked_by_obstacle() {
+    let input = RecordingInput::new();
+    // 第一次识别在 (100,100)；移动后连续两次仍识别到 (100,100)，说明前方被阻挡；
+    // 侧移后连续两次识别到 (100,102)，恢复朝目标前进。
+    let snapshot = ScriptedSnapshot::new(vec![
+        Some((100, 100)),
+        Some((100, 100)),
+        Some((100, 100)),
+        Some((100, 102)),
+        Some((100, 102)),
+    ]);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 108, 100)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        input.calls().last(),
+        Some(&InputCall::Right(screen_for(
+            MapPoint::new(100, 100),
+            MapPoint::new(102, 100)
+        )))
+    );
+
+    assert_eq!(
+        executor.tick(TRANSFER_MOVE_INTERVAL_MS, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    let t_blocked = TRANSFER_MOVE_INTERVAL_MS + TRANSFER_SETTLE_POLL_MS;
+    assert_eq!(
+        executor.tick(t_blocked, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        input.calls().last(),
+        Some(&InputCall::Right(screen_for(
+            MapPoint::new(100, 100),
+            MapPoint::new(100, 102)
+        ))),
+        "被障碍挡住时应右键侧移绕行"
+    );
+
+    let t_detour_poll = t_blocked + TRANSFER_MOVE_INTERVAL_MS;
+    let t_detour_stable = t_detour_poll + TRANSFER_SETTLE_POLL_MS;
+    assert_eq!(
+        executor.tick(t_detour_poll, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        executor.tick(t_detour_stable, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        input.calls().last(),
+        Some(&InputCall::Right(screen_for(
+            MapPoint::new(100, 102),
+            MapPoint::new(102, 102)
+        ))),
+        "绕过障碍后应恢复朝目标方向移动"
+    );
+}
+
+#[test]
+fn transfer_stage_waits_until_character_stops_before_next_click() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![
+        Some((100, 100)),
+        Some((102, 100)),
+        Some((103, 100)),
+        Some((104, 100)),
+        Some((104, 100)),
+    ]);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 114, 100)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    let mut now = TRANSFER_MOVE_INTERVAL_MS;
+    let mut checks = 0;
+    while checks < 3 {
+        assert_eq!(
+            executor.tick(now, noexcept()),
+            shotspace_lib::runtime::ExecutorTick::Running
+        );
+        assert_eq!(
+            input.calls().len(),
+            1,
+            "人物位置仍在变化时不应进行下一次操作"
+        );
+        now += TRANSFER_SETTLE_POLL_MS;
+        checks += 1;
+    }
+    assert_eq!(
+        executor.tick(now, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        input.calls().len(),
+        2,
+        "连续两次识别到同一位置（停稳）后才执行下一次右键"
+    );
+    assert!(matches!(input.calls().last(), Some(InputCall::Right(_))));
+}
+
+#[test]
+fn world_prefers_live_recognized_position_and_keeps_estimate_when_snapshot_is_unknown() {
+    let mut world = ExecutionWorld::new(
+        InstanceId::from("i-1"),
+        "0x1".into(),
+        "fp".into(),
+        WindowView {
+            width: 1024,
+            height: 768,
+            origin_x: 0,
+            origin_y: 0,
+        },
+        Arc::new(plan_with(vec![])),
+    );
+    let mut known = Snapshot::new("fp", 1);
+    known.insert(
+        RecognitionItemId::CharacterPosition,
+        RecognitionResult::Text {
+            value: "120:80".into(),
+        },
+    );
+    world.ingest_snapshot(known);
+    assert_eq!(world.player_anchor(), Ok(MapPoint::new(120, 80)));
+
+    world.update_estimated_position(MapPoint::new(124, 80));
+    assert_eq!(world.player_anchor(), Ok(MapPoint::new(124, 80)));
+
+    world.ingest_snapshot(Snapshot::new("fp", 2));
+    assert_eq!(
+        world.player_anchor(),
+        Ok(MapPoint::new(124, 80)),
+        "识别失败时沿用已跟踪的估算位置"
+    );
+}

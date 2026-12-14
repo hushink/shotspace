@@ -158,10 +158,8 @@ impl EnigoInputDriver {
             pressed_buttons: Mutex::new(Vec::new()),
         })
     }
-}
 
-impl InputDriver for EnigoInputDriver {
-    fn click(&self, point: ScreenPoint) -> Result<(), String> {
+    fn click_button(&self, point: ScreenPoint, button: Button) -> Result<(), String> {
         let mut enigo = self
             .enigo
             .lock()
@@ -170,8 +168,18 @@ impl InputDriver for EnigoInputDriver {
             .move_mouse(point.x, point.y, Coordinate::Abs)
             .map_err(|error| error.to_string())?;
         enigo
-            .button(Button::Left, Direction::Click)
+            .button(button, Direction::Click)
             .map_err(|error| error.to_string())
+    }
+}
+
+impl InputDriver for EnigoInputDriver {
+    fn click(&self, point: ScreenPoint) -> Result<(), String> {
+        self.click_button(point, Button::Left)
+    }
+
+    fn right_click(&self, point: ScreenPoint) -> Result<(), String> {
+        self.click_button(point, Button::Right)
     }
 
     fn key(&self, key: &str, pressed: bool) -> Result<(), String> {

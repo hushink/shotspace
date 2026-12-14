@@ -8,16 +8,29 @@ use std::sync::{Arc, Mutex};
 
 use legend_coords::{CoordinateMapper, MapPoint, ScreenPoint, ViewContext};
 
-use crate::plan::{InputEvent, RecognitionItemId, TemplateId};
+use crate::plan::{InputEvent, RecognitionItemId, StageKind, TemplateId};
 
 use super::command::{ExecutionFeedback, RuntimeCommand};
 use super::instance::InstanceId;
 use super::recognizer::SnapshotRecognizer;
 use super::scheduler::{ForegroundScheduler, LeaseDecision, LeaseRequest, LeaseStep};
-use super::world::ExecutionWorld;
+use super::world::{ExecutionWorld, snapshot_position};
 
 /// 默认步骤级租约上限（毫秒）。
 pub const DEFAULT_LEASE_DURATION_MS: i64 = 5_000;
+
+/// 传送环节：目标距离大于该值（地图格）时先自动寻路靠近。
+pub const TRANSFER_APPROACH_DISTANCE: f64 = 6.0;
+/// 当前游戏每次右键点击只移动 2 个地图格。
+pub const TRANSFER_STEP_TILES: f64 = 2.0;
+/// 右键移动后的最小等待时间（毫秒），之后开始轮询人物是否停稳。
+pub const TRANSFER_MOVE_INTERVAL_MS: i64 = 250;
+/// 轮询人物是否停稳的间隔（毫秒）。
+pub const TRANSFER_SETTLE_POLL_MS: i64 = 100;
+/// 人物停稳等待上限（毫秒）；超时后按推算位置继续，避免识别失败时卡死。
+pub const TRANSFER_SETTLE_TIMEOUT_MS: i64 = 1_500;
+/// 单个传送步骤内最多右键寻路次数，避免障碍绕行死循环。
+pub const MAX_TRANSFER_MOVE_CLICKS: usize = 64;
 
 /// 输入注入抽象：坐标点击与键鼠事件。
 ///
@@ -25,6 +38,11 @@ pub const DEFAULT_LEASE_DURATION_MS: i64 = 5_000;
 pub trait InputDriver: Send + Sync {
     /// 在桌面屏幕坐标处左键单击。
     fn click(&self, point: ScreenPoint) -> Result<(), String>;
+    /// 在桌面屏幕坐标处右键点击（传送环节自动寻路移动）。
+    fn right_click(&self, point: ScreenPoint) -> Result<(), String> {
+        let _ = point;
+        Err("右键点击未实现".to_string())
+    }
     /// 注入键盘按键事件。
     fn key(&self, key: &str, pressed: bool) -> Result<(), String>;
     /// 注入鼠标按钮事件。
@@ -92,6 +110,45 @@ impl ExecutionServices {
 struct PendingInput {
     click: Option<MapPoint>,
     events: Vec<InputEvent>,
+    stage_kind: StageKind,
+    last_move_at_ms: Option<i64>,
+    settle_last_position: Option<MapPoint>,
+    settle_next_poll_ms: Option<i64>,
+    last_click_from: Option<MapPoint>,
+    last_click_kind: Option<MoveKind>,
+    detour_side: i8,
+    move_clicks: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MoveKind {
+    /// 朝目标方向的前进移动。
+    Direct,
+    /// 遇到障碍时垂直于目标方向的侧移绕行。
+    Detour,
+}
+
+enum ActionPlan {
+    Wait,
+    Execute(PendingAction),
+}
+
+enum PendingAction {
+    RightClick {
+        screen: ScreenPoint,
+        origin: MapPoint,
+        waypoint: MapPoint,
+        kind: MoveKind,
+    },
+    Standard {
+        click: Option<ScreenPoint>,
+    },
+}
+
+enum LeaseOutcome {
+    Acquired,
+    Queued,
+    Failed(String),
 }
 
 /// 每实例一个的执行驱动：持有共享资源与待执行输入批次。
@@ -138,8 +195,23 @@ impl ExecutionDriver {
                     self.execute_recognize(world, &template_id, &items, now_ms);
                     progressed = true;
                 }
-                RuntimeCommand::InjectInput { click, events } => {
-                    self.pending_input = Some(PendingInput { click, events });
+                RuntimeCommand::InjectInput {
+                    click,
+                    events,
+                    stage_kind,
+                } => {
+                    self.pending_input = Some(PendingInput {
+                        click,
+                        events,
+                        stage_kind,
+                        last_move_at_ms: None,
+                        settle_last_position: None,
+                        settle_next_poll_ms: None,
+                        last_click_from: None,
+                        last_click_kind: None,
+                        detour_side: 0,
+                        move_clicks: 0,
+                    });
                     progressed |= self.run_pending_input(world, now_ms);
                 }
             }
@@ -188,59 +260,38 @@ impl ExecutionDriver {
                 now_ms,
             )
         };
-        world.snapshot = Some(snapshot);
+        world.active_template_id = Some(template_id.clone());
+        world.ingest_snapshot(snapshot);
         world.set_feedback(ExecutionFeedback::SnapshotReady);
     }
 
     /// 尝试执行挂起的输入批次：先解析坐标，再申请租约并注入。
     fn run_pending_input(&mut self, world: &mut ExecutionWorld, now_ms: i64) -> bool {
-        let Some(pending) = self.pending_input.take() else {
+        let Some(mut pending) = self.pending_input.take() else {
             return false;
         };
 
-        // 坐标解析在申请前台之前完成；无法判定 / 不可见直接失败，不占租约。
-        let click = match pending.click {
-            Some(target) => match resolve_screen_point(world, target) {
-                Ok(point) => Some(point),
-                Err(reason) => {
-                    world.set_feedback(ExecutionFeedback::InputDone(Err(reason)));
-                    return true;
-                }
-            },
-            None => None,
-        };
-
-        let lease = match self.services.scheduler.lock() {
-            Ok(mut scheduler) => {
-                let instance_id = &world.instance_id;
-                if scheduler
-                    .active()
-                    .is_some_and(|lease| &lease.instance_id == instance_id)
-                {
-                    Ok(true)
-                } else if scheduler.is_queued(instance_id) {
-                    Ok(false)
-                } else {
-                    match scheduler.request(
-                        LeaseRequest::normal(instance_id.clone(), self.services.lease_duration_ms),
-                        now_ms,
-                    ) {
-                        Ok(LeaseDecision::Granted(_)) => Ok(true),
-                        Ok(LeaseDecision::Queued) => Ok(false),
-                        Err(error) => Err(error.to_string()),
-                    }
-                }
-            }
-            Err(_) => Err("调度器不可用".to_string()),
-        };
-
-        match lease {
-            Ok(true) => {}
-            Ok(false) => {
+        // 坐标解析 / 传送寻路决策在申请前台之前完成；无法判定 / 不可见直接失败，不占租约。
+        let action = match self.plan_action(&mut pending, world, now_ms) {
+            Ok(ActionPlan::Wait) => {
                 self.pending_input = Some(pending);
                 return false;
             }
+            Ok(ActionPlan::Execute(action)) => action,
             Err(reason) => {
+                world.set_feedback(ExecutionFeedback::InputDone(Err(reason)));
+                return true;
+            }
+        };
+
+        let lease = self.acquire_lease(world, now_ms);
+        match lease {
+            LeaseOutcome::Acquired => {}
+            LeaseOutcome::Queued => {
+                self.pending_input = Some(pending);
+                return false;
+            }
+            LeaseOutcome::Failed(reason) => {
                 world.set_feedback(ExecutionFeedback::InputDone(Err(reason)));
                 return true;
             }
@@ -250,20 +301,317 @@ impl ExecutionDriver {
             guard.ensure_foreground(&world.window_handle)
         });
         let result = match foreground {
-            Ok(()) => inject_input(self.services.input.as_ref(), click, &pending.events),
+            Ok(()) => match &action {
+                PendingAction::RightClick { screen, .. } => {
+                    self.services.input.right_click(*screen)
+                }
+                PendingAction::Standard { click } => {
+                    inject_input(self.services.input.as_ref(), *click, &pending.events)
+                }
+            },
             Err(reason) => Err(reason),
         };
         if let Ok(mut scheduler) = self.services.scheduler.lock() {
             let _ = scheduler.release(&world.instance_id, now_ms);
         }
-        world.set_feedback(ExecutionFeedback::InputDone(result));
-        true
+
+        match action {
+            PendingAction::RightClick {
+                origin,
+                waypoint,
+                kind,
+                ..
+            } => {
+                if let Err(reason) = result {
+                    world.set_feedback(ExecutionFeedback::InputDone(Err(reason)));
+                    return true;
+                }
+                // 游戏每次右键只移动 2 格；先按点击的中间点更新估算位置，
+                // 下一次移动前再用识别到的真实坐标校正并检测障碍。
+                world.update_estimated_position(waypoint);
+                pending.last_move_at_ms = Some(now_ms);
+                pending.settle_last_position = None;
+                pending.settle_next_poll_ms = None;
+                pending.last_click_from = Some(origin);
+                pending.last_click_kind = Some(kind);
+                pending.move_clicks += 1;
+                self.pending_input = Some(pending);
+                true
+            }
+            PendingAction::Standard { .. } => {
+                world.set_feedback(ExecutionFeedback::InputDone(result));
+                true
+            }
+        }
+    }
+
+    fn plan_action(
+        &self,
+        pending: &mut PendingInput,
+        world: &mut ExecutionWorld,
+        now_ms: i64,
+    ) -> Result<ActionPlan, String> {
+        if pending.stage_kind == StageKind::Transfer
+            && let Some(target) = pending.click
+        {
+            if let Some(last_move_at) = pending.last_move_at_ms {
+                let elapsed = now_ms.saturating_sub(last_move_at);
+                if elapsed < TRANSFER_MOVE_INTERVAL_MS {
+                    return Ok(ActionPlan::Wait);
+                }
+                if let Some(next_poll) = pending.settle_next_poll_ms
+                    && now_ms < next_poll
+                {
+                    return Ok(ActionPlan::Wait);
+                }
+                // 人物停稳判定：至少连续两次识别到相同坐标，再执行下一步操作，
+                // 避免移动中识别模糊导致误判位置或误触发障碍绕行。
+                let observed = self.observe_position(world, now_ms);
+                let stable = match observed {
+                    Some(actual) => {
+                        let stable = pending.settle_last_position == Some(actual);
+                        pending.settle_last_position = Some(actual);
+                        stable
+                    }
+                    None => false,
+                };
+                if stable {
+                    if let Some(actual) = observed {
+                        resolve_obstacle(pending, actual, target);
+                    }
+                    pending.last_move_at_ms = None;
+                    pending.settle_last_position = None;
+                    pending.settle_next_poll_ms = None;
+                } else if elapsed >= TRANSFER_SETTLE_TIMEOUT_MS {
+                    // 识别持续失败时超时放行，按已有估算/推算位置继续。
+                    pending.last_move_at_ms = None;
+                    pending.settle_last_position = None;
+                    pending.settle_next_poll_ms = None;
+                } else {
+                    pending.settle_next_poll_ms =
+                        Some(now_ms.saturating_add(TRANSFER_SETTLE_POLL_MS));
+                    return Ok(ActionPlan::Wait);
+                }
+            }
+            let anchor = world.player_anchor()?;
+            let distance = map_distance(anchor, target);
+            if distance > TRANSFER_APPROACH_DISTANCE {
+                if pending.move_clicks >= MAX_TRANSFER_MOVE_CLICKS {
+                    return Err("传送寻路步数过多，已停止".to_string());
+                }
+                let (waypoint, kind) = next_move_waypoint(pending, anchor, target);
+                let screen = resolve_screen_point_from(world, anchor, waypoint)?;
+                return Ok(ActionPlan::Execute(PendingAction::RightClick {
+                    screen,
+                    origin: anchor,
+                    waypoint,
+                    kind,
+                }));
+            }
+            let screen = resolve_screen_point_from(world, anchor, target)?;
+            return Ok(ActionPlan::Execute(PendingAction::Standard {
+                click: Some(screen),
+            }));
+        }
+
+        let click = match pending.click {
+            Some(target) => Some(resolve_screen_point(world, target)?),
+            None => None,
+        };
+        Ok(ActionPlan::Execute(PendingAction::Standard { click }))
+    }
+
+    fn acquire_lease(&self, world: &ExecutionWorld, now_ms: i64) -> LeaseOutcome {
+        match self.services.scheduler.lock() {
+            Ok(mut scheduler) => {
+                let instance_id = &world.instance_id;
+                if scheduler
+                    .active()
+                    .is_some_and(|lease| &lease.instance_id == instance_id)
+                {
+                    return LeaseOutcome::Acquired;
+                }
+                if scheduler.is_queued(instance_id) {
+                    return LeaseOutcome::Queued;
+                }
+                match scheduler.request(
+                    LeaseRequest::normal(instance_id.clone(), self.services.lease_duration_ms),
+                    now_ms,
+                ) {
+                    Ok(LeaseDecision::Granted(_)) => LeaseOutcome::Acquired,
+                    Ok(LeaseDecision::Queued) => LeaseOutcome::Queued,
+                    Err(error) => LeaseOutcome::Failed(error.to_string()),
+                }
+            }
+            Err(_) => LeaseOutcome::Failed("调度器不可用".to_string()),
+        }
+    }
+
+    /// 传送寻路期间刷新人物坐标；识别失败返回 `None`，由调用方沿用估算位置。
+    fn observe_position(&self, world: &mut ExecutionWorld, now_ms: i64) -> Option<MapPoint> {
+        let template_id = world.active_template_id.clone()?;
+        // 使用独立的识别历史，避免模板配置「沿用上次有效值」时把旧坐标误当成当前真实位置。
+        let mut history = super::recognition::RecognitionHistory::default();
+        let snapshot = {
+            let ExecutionWorld {
+                plan,
+                window_handle,
+                window_fingerprint,
+                ..
+            } = world;
+            self.services.recognizer.snapshot(
+                plan.as_ref(),
+                &template_id,
+                &[RecognitionItemId::CharacterPosition],
+                window_handle,
+                window_fingerprint,
+                &mut history,
+                now_ms,
+            )
+        };
+        let position = snapshot_position(&snapshot);
+        if let Some(point) = position {
+            world.update_estimated_position(point);
+        }
+        position
     }
 }
 
-/// 把地图格点击目标投影为屏幕坐标（人物坐标来自最近一次快照）。
+/// 根据上一步点击后的实际人物位置判断是否被障碍阻挡并更新绕行方向。
+fn resolve_obstacle(pending: &mut PendingInput, actual: MapPoint, target: MapPoint) {
+    let Some(from) = pending.last_click_from.take() else {
+        return;
+    };
+    let kind = pending.last_click_kind.take().unwrap_or(MoveKind::Direct);
+    match kind {
+        MoveKind::Direct => {
+            let moved = map_distance(from, actual) > 0.5;
+            let before = map_distance(from, target);
+            let after = map_distance(actual, target);
+            if moved && after <= before - 0.5 {
+                pending.detour_side = 0;
+            } else if pending.detour_side == 0 {
+                pending.detour_side = 1;
+            }
+        }
+        MoveKind::Detour => {
+            if map_distance(from, actual) <= 0.5 {
+                pending.detour_side = if pending.detour_side >= 0 { -1 } else { 1 };
+            } else {
+                pending.detour_side = 0;
+            }
+        }
+    }
+}
+
+/// 计算下一步移动点：正常朝目标走 2 格；被阻挡时垂直于目标方向侧移 2 格绕行。
+fn next_move_waypoint(
+    pending: &mut PendingInput,
+    anchor: MapPoint,
+    target: MapPoint,
+) -> (MapPoint, MoveKind) {
+    if pending.detour_side == 0 {
+        return (
+            approach_waypoint(anchor, target, TRANSFER_STEP_TILES),
+            MoveKind::Direct,
+        );
+    }
+    let side = pending.detour_side;
+    let waypoint = detour_waypoint(anchor, target, side, TRANSFER_STEP_TILES);
+    if waypoint == anchor {
+        let flipped = if side >= 0 { -1 } else { 1 };
+        pending.detour_side = flipped;
+        (
+            detour_waypoint(anchor, target, flipped, TRANSFER_STEP_TILES),
+            MoveKind::Detour,
+        )
+    } else {
+        (waypoint, MoveKind::Detour)
+    }
+}
+
+/// 地图格直线距离。
+fn map_distance(from: MapPoint, to: MapPoint) -> f64 {
+    let dx = to.x as f64 - from.x as f64;
+    let dy = to.y as f64 - from.y as f64;
+    (dx * dx + dy * dy).sqrt()
+}
+
+/// 沿人物 → 目标方向前进指定格数的中间点。
+fn approach_waypoint(current: MapPoint, target: MapPoint, step: f64) -> MapPoint {
+    let dx = target.x as f64 - current.x as f64;
+    let dy = target.y as f64 - current.y as f64;
+    let len = (dx * dx + dy * dy).sqrt();
+    if len <= step || len == 0.0 {
+        return target;
+    }
+    nearest_step_point(
+        current,
+        current.x as f64 + dx / len * step,
+        current.y as f64 + dy / len * step,
+        step,
+    )
+}
+
+/// 垂直于目标方向的侧移中间点（用于绕过障碍）。
+fn detour_waypoint(current: MapPoint, target: MapPoint, side: i8, step: f64) -> MapPoint {
+    let dx = target.x as f64 - current.x as f64;
+    let dy = target.y as f64 - current.y as f64;
+    let len = (dx * dx + dy * dy).sqrt();
+    if len == 0.0 {
+        return current;
+    }
+    let sign = if side >= 0 { 1.0 } else { -1.0 };
+    let px = -dy / len * sign;
+    let py = dx / len * sign;
+    nearest_step_point(
+        current,
+        current.x as f64 + px * step,
+        current.y as f64 + py * step,
+        step,
+    )
+}
+
+/// 在不超过 `max_step` 的相邻格点中找最接近理想坐标的点，确保每次移动不超过 2 格。
+fn nearest_step_point(current: MapPoint, ideal_x: f64, ideal_y: f64, max_step: f64) -> MapPoint {
+    let base_x = ideal_x.round() as i64;
+    let base_y = ideal_y.round() as i64;
+    let mut best = current;
+    let mut best_error = f64::INFINITY;
+    for offset_x in -1..=1 {
+        for offset_y in -1..=1 {
+            let x = base_x + offset_x;
+            let y = base_y + offset_y;
+            if x < 0 || y < 0 || x > i64::from(u32::MAX) || y > i64::from(u32::MAX) {
+                continue;
+            }
+            let candidate = MapPoint::new(x as u32, y as u32);
+            if map_distance(current, candidate) > max_step + 1e-6 {
+                continue;
+            }
+            let error = ((candidate.x as f64 - ideal_x).powi(2)
+                + (candidate.y as f64 - ideal_y).powi(2))
+            .sqrt();
+            if error < best_error {
+                best_error = error;
+                best = candidate;
+            }
+        }
+    }
+    best
+}
+
+/// 把地图格点击目标投影为屏幕坐标（人物坐标来自最近一次快照或估算位置）。
 fn resolve_screen_point(world: &ExecutionWorld, target: MapPoint) -> Result<ScreenPoint, String> {
     let player = world.player_anchor()?;
+    resolve_screen_point_from(world, player, target)
+}
+
+fn resolve_screen_point_from(
+    world: &ExecutionWorld,
+    player: MapPoint,
+    target: MapPoint,
+) -> Result<ScreenPoint, String> {
     let view = world.view;
     let context = ViewContext::new(
         player,

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use legend_coords::MapPoint;
 use serde::{Deserialize, Serialize};
 
-use crate::plan::{Plan, Route, RouteId, StageId};
+use crate::plan::{Plan, RecognitionItemId, Route, RouteId, StageId, TemplateId};
 
 use super::command::{ExecutionFeedback, RuntimeCommand};
 use super::event::{RuntimeEvent, RuntimeEventKind};
@@ -51,6 +51,10 @@ pub struct ExecutionWorld {
     pub resume_stage: Option<StageId>,
     /// 最近一次决策点快照。
     pub snapshot: Option<Snapshot>,
+    /// 当前识别使用的模板（供传送寻路期间刷新人物坐标）。
+    pub active_template_id: Option<TemplateId>,
+    /// 当前人物位置估算：识别成功时同步，传送寻路每次右键移动后按 2 格推算。
+    pub estimated_position: Option<MapPoint>,
     /// 每实例独立的识别历史。
     pub recognition: RecognitionHistory,
     /// 当前进度检查点。
@@ -91,6 +95,8 @@ impl ExecutionWorld {
             selected_route: None,
             resume_stage: None,
             snapshot: None,
+            active_template_id: None,
+            estimated_position: None,
             recognition: RecognitionHistory::default(),
             progress: None,
             steps_completed: 0,
@@ -102,6 +108,9 @@ impl ExecutionWorld {
 
     /// 从最近一次快照解析人物当前地图格坐标。
     pub fn player_anchor(&self) -> Result<MapPoint, String> {
+        if let Some(point) = self.estimated_position {
+            return Ok(point);
+        }
         let Some(snapshot) = &self.snapshot else {
             return Err("缺少识别快照".to_string());
         };
@@ -111,6 +120,19 @@ impl ExecutionWorld {
             }
             _ => Err("人物坐标无法判定".to_string()),
         }
+    }
+
+    /// 写入识别快照；若包含有效人物坐标，同步当前估算位置。
+    pub fn ingest_snapshot(&mut self, snapshot: Snapshot) {
+        if let Some(point) = snapshot_position(&snapshot) {
+            self.estimated_position = Some(point);
+        }
+        self.snapshot = Some(snapshot);
+    }
+
+    /// 传送寻路每次右键移动后更新推算位置（游戏每次点击只移动 2 格）。
+    pub fn update_estimated_position(&mut self, point: MapPoint) {
+        self.estimated_position = Some(point);
     }
 
     /// 写入一条带实例标识的运行时事件。
@@ -130,5 +152,15 @@ impl ExecutionWorld {
     /// 取走执行反馈。
     pub fn take_feedback(&mut self) -> Option<ExecutionFeedback> {
         self.feedback.take()
+    }
+}
+
+/// 从识别快照解析有效人物坐标；无法解析时返回 `None`。
+pub fn snapshot_position(snapshot: &Snapshot) -> Option<MapPoint> {
+    match snapshot.get(RecognitionItemId::CharacterPosition) {
+        Some(RecognitionResult::Text { value }) => crate::recognition::PlayerCoordinateProcessor
+            .convert(value)
+            .ok(),
+        _ => None,
     }
 }
