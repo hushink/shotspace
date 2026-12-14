@@ -104,7 +104,8 @@ impl StepNode {
         Status::Running
     }
 
-    /// 续跑时位于起点环节之前的环节直接跳过（不识别、不输入、不发事件）。
+    /// 续跑时位于起点环节之前的环节、以及起点环节中位于起点步骤之前的步骤直接跳过
+    /// （不识别、不输入、不发事件）。
     fn skipped(&self, world: &ExecutionWorld) -> bool {
         let Some(resume_stage) = &world.resume_stage else {
             return false;
@@ -117,12 +118,16 @@ impl StepNode {
         else {
             return false;
         };
-        world
+        let Some(stage_index) = world
             .route
             .stages
             .iter()
             .position(|stage| stage.id == self.stage_id)
-            .is_some_and(|index| index < resume_index)
+        else {
+            return false;
+        };
+        stage_index < resume_index
+            || (stage_index == resume_index && self.step_index < world.resume_step_index)
     }
 
     fn after_snapshot(&mut self, ctx: &mut Context<'_, ExecutionWorld>, now_ms: i64) -> Status {
@@ -224,6 +229,24 @@ impl StepNode {
         let step_index = self.step_index;
         let attempt = self.failures;
         let max_attempts = self.max_attempts;
+        let reason = {
+            let world = ctx.world_ref();
+            let stage_name = world
+                .route
+                .stages
+                .iter()
+                .find(|stage| stage.id == self.stage_id)
+                .map_or_else(|| self.stage_id.0.clone(), |stage| stage.name.clone());
+            format!(
+                "路线 {}「{}」环节 {}「{}」步骤 {:02}「{}」失败：{reason}",
+                world.route.id.0,
+                world.route.name,
+                self.stage_id.0,
+                stage_name,
+                self.step_index + 1,
+                self.step.name
+            )
+        };
         ctx.world().emit(
             now_ms,
             RuntimeEventKind::StepFailed {

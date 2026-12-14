@@ -49,6 +49,8 @@ pub struct ExecutionWorld {
     pub selected_route: Option<RouteId>,
     /// 续跑起点环节：本轮中位于它之前的环节直接跳过。
     pub resume_stage: Option<StageId>,
+    /// 续跑起点步骤下标：续跑环节中位于它之前的步骤直接跳过。
+    pub resume_step_index: u32,
     /// 最近一次决策点快照。
     pub snapshot: Option<Snapshot>,
     /// 当前识别使用的模板（供传送寻路期间刷新人物坐标）。
@@ -94,6 +96,7 @@ impl ExecutionWorld {
             round: 0,
             selected_route: None,
             resume_stage: None,
+            resume_step_index: 0,
             snapshot: None,
             active_template_id: None,
             estimated_position: None,

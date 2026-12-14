@@ -8,12 +8,16 @@ use std::sync::Arc;
 
 use playact::{BehaviorTree, Status, Time};
 
-use crate::plan::{Plan, RouteId, RouteRotationMode, TimeOfDay};
+use crate::plan::{
+    Plan, RecognitionItemId, RouteId, RouteRotationMode, Stage, TemplateId, TimeOfDay,
+};
 
 use super::behavior::{CompileError, compile_plan};
+use super::command::RuntimeCommand;
 use super::driver::{ExecutionDriver, ExecutionServices};
-use super::event::{RuntimeEvent, RuntimeEventKind};
+use super::event::{EventLevel, RuntimeEvent, RuntimeEventKind};
 use super::instance::{InstanceId, RuntimeCheckpoint};
+use super::recognition::{RecognitionResult, Snapshot};
 use super::world::{ExecutionWorld, WindowView};
 
 /// 单次 tick 内决策层与执行层的最大往返次数；超过后留待下一帧继续。
@@ -70,6 +74,9 @@ pub struct InstanceExecutor {
     active_round: Option<ActiveRound>,
     last_tick_ms: Option<i64>,
     pending_resume: Option<RuntimeCheckpoint>,
+    resume_validated: bool,
+    progress_sink: Option<Arc<dyn Fn(&RuntimeCheckpoint) + Send + Sync>>,
+    last_persisted_progress: Option<RuntimeCheckpoint>,
 }
 
 struct ActiveRound {
@@ -120,12 +127,46 @@ impl InstanceExecutor {
             active_round: None,
             last_tick_ms: None,
             pending_resume: checkpoint,
+            resume_validated: false,
+            progress_sink: None,
+            last_persisted_progress: None,
         })
+    }
+
+    /// 挂载检查点即时写入回调：步骤开始/完成或失败更新进度时立即保存，不等整帧结束。
+    pub fn with_progress_sink(
+        mut self,
+        sink: Arc<dyn Fn(&RuntimeCheckpoint) + Send + Sync>,
+    ) -> Self {
+        self.progress_sink = Some(sink);
+        self
+    }
+
+    /// 方案是否配置了当前地图识别，可在恢复时做地图一致性确认。
+    pub fn supports_map_validation(&self) -> bool {
+        plan_supports_map_validation(&self.world.plan)
+    }
+
+    /// 将当前进度去重后交给检查点回调。
+    fn persist_progress(&mut self) {
+        let Some(progress) = self.world.progress.clone() else {
+            return;
+        };
+        if self.last_persisted_progress.as_ref() == Some(&progress) {
+            return;
+        }
+        if let Some(sink) = &self.progress_sink {
+            sink(&progress);
+        }
+        self.last_persisted_progress = Some(progress);
     }
 
     /// 推进一帧：必要时开始新一轮，然后泵动执行层与决策树直到稳定。
     pub fn tick(&mut self, now_ms: i64, time_of_day: TimeOfDay) -> ExecutorTick {
         let _ = self.driver.expire_lease(now_ms);
+        if self.active_round.is_none() && self.pending_resume.is_some() && !self.resume_validated {
+            self.validate_resume_checkpoint(now_ms, time_of_day);
+        }
         if self.active_round.is_none() {
             let Some(index) = self.select_route(time_of_day) else {
                 return ExecutorTick::Idle;
@@ -142,6 +183,7 @@ impl InstanceExecutor {
         for _ in 0..MAX_COMMAND_ROUNDS_PER_TICK {
             let _ = self.driver.advance(&mut self.world, now_ms);
             let status = self.tree.tick(&mut self.world, time);
+            self.persist_progress();
             match status {
                 Status::Success => {
                     let active = self.active_round.take().expect("轮次处于活动状态");
@@ -215,6 +257,240 @@ impl InstanceExecutor {
         self.driver.cancel(&instance_id, now_ms);
     }
 
+    /// 恢复前结合当前地图与方案信息确认检查点；冲突时重开路线或按策略切换路线。
+    fn validate_resume_checkpoint(&mut self, now_ms: i64, time_of_day: TimeOfDay) {
+        self.resume_validated = true;
+        let Some(checkpoint) = self.pending_resume.clone() else {
+            return;
+        };
+        let plan = Arc::clone(&self.world.plan);
+        let Some(route) = plan
+            .route_plan
+            .routes
+            .iter()
+            .find(|route| route.id == checkpoint.route_id)
+            .cloned()
+        else {
+            // 路线已不存在：保留现有行为，按轮转策略正常选路线。
+            return;
+        };
+        let Some(stage) = route
+            .stages
+            .iter()
+            .find(|stage| stage.id == checkpoint.stage_id)
+            .cloned()
+        else {
+            if plan_supports_map_validation(&plan) {
+                self.world.emit(
+                    now_ms,
+                    RuntimeEventKind::Log {
+                        level: EventLevel::Warn,
+                        message: format!(
+                            "恢复冲突：检查点环节 {} 已不在路线 {}「{}」中，从路线起点重新开始",
+                            checkpoint.stage_id.0, route.id.0, route.name
+                        ),
+                    },
+                );
+            }
+            return;
+        };
+        let Some(template_id) = stage_template_id(&plan, &stage) else {
+            return;
+        };
+        if plan
+            .effective_config(&template_id, RecognitionItemId::CurrentMap)
+            .is_none()
+        {
+            return;
+        }
+        self.driver.submit(
+            vec![RuntimeCommand::Recognize {
+                template_id,
+                items: vec![RecognitionItemId::CurrentMap],
+            }],
+            &mut self.world,
+            now_ms,
+        );
+        let Some(current_map) = self
+            .world
+            .snapshot
+            .as_ref()
+            .and_then(snapshot_map_text)
+        else {
+            return;
+        };
+        let normalized_current = normalize_map_name(&current_map);
+        if normalized_current == normalize_map_name(&stage.map_name) {
+            let step_number = checkpoint.step_index + 1;
+            let step_name = stage
+                .steps
+                .get(checkpoint.step_index as usize)
+                .map_or("", |step| step.name.as_str());
+            self.world.emit(
+                now_ms,
+                RuntimeEventKind::Log {
+                    level: EventLevel::Info,
+                    message: format!(
+                        "恢复确认：当前地图「{current_map}」与检查点一致，路线 {}「{}」环节 {}「{}」步骤 {:02}「{}」，从该步骤继续",
+                        route.id.0,
+                        route.name,
+                        stage.id.0,
+                        stage.name,
+                        step_number,
+                        step_name
+                    ),
+                },
+            );
+            return;
+        }
+        let conflict = format!(
+            "恢复冲突：当前地图「{current_map}」与检查点环节 {}「{}」地图「{}」不一致",
+            stage.id.0, stage.name, stage.map_name
+        );
+        if let Some((stage_index, target_stage)) = route.stages.iter().enumerate().find(|(_, stage)| {
+            let map = normalize_map_name(&stage.map_name);
+            !map.is_empty() && map == normalized_current
+        }) {
+            let first_step = target_stage.steps.first().map_or("", |step| step.name.as_str());
+            self.pending_resume = Some(RuntimeCheckpoint {
+                plan_id: plan.id.clone(),
+                route_id: route.id.clone(),
+                stage_id: target_stage.id.clone(),
+                step_index: 0,
+                round: checkpoint.round,
+                saved_at: now_ms,
+            });
+            self.world.emit(
+                now_ms,
+                RuntimeEventKind::Log {
+                    level: EventLevel::Warn,
+                    message: format!(
+                        "{conflict}，已重新从路线 {}「{}」环节 {:02} {}「{}」步骤 01「{first_step}」开始",
+                        route.id.0,
+                        route.name,
+                        stage_index + 1,
+                        target_stage.id.0,
+                        target_stage.name
+                    ),
+                },
+            );
+            return;
+        }
+        if let Some(index) = self.route_for_map(&normalized_current, time_of_day, &route.id) {
+            let new_route = &plan.route_plan.routes[index];
+            let first_stage = &new_route.stages[0];
+            let first_step = first_stage
+                .steps
+                .first()
+                .map_or("", |step| step.name.as_str());
+            self.pending_resume = Some(RuntimeCheckpoint {
+                plan_id: plan.id.clone(),
+                route_id: new_route.id.clone(),
+                stage_id: first_stage.id.clone(),
+                step_index: 0,
+                round: checkpoint.round,
+                saved_at: now_ms,
+            });
+            self.world.emit(
+                now_ms,
+                RuntimeEventKind::Log {
+                    level: EventLevel::Warn,
+                    message: format!(
+                        "{conflict}，已按轮转策略切换路线 {}「{}」，从环节 {}「{}」步骤 01「{first_step}」开始",
+                        new_route.id.0,
+                        new_route.name,
+                        first_stage.id.0,
+                        first_stage.name
+                    ),
+                },
+            );
+            return;
+        }
+        self.pending_resume = None;
+        self.world.emit(
+            now_ms,
+            RuntimeEventKind::Log {
+                level: EventLevel::Warn,
+                message: format!("{conflict}，未找到匹配当前地图的路线，将按轮转策略重新选择路线"),
+            },
+        );
+    }
+
+    /// 按轮转策略从方案中挑选起点环节位于指定地图的路线。
+    fn route_for_map(
+        &mut self,
+        normalized_current_map: &str,
+        time_of_day: TimeOfDay,
+        after_route_id: &RouteId,
+    ) -> Option<usize> {
+        let plan = Arc::clone(&self.world.plan);
+        let routes = &plan.route_plan.routes;
+        let loop_forever = plan.route_plan.rotation.loop_forever;
+        let candidates: Vec<usize> = routes
+            .iter()
+            .enumerate()
+            .filter(|(_, route)| {
+                route.enabled
+                    && !route.stages.is_empty()
+                    && route
+                        .time_window
+                        .is_none_or(|window| window.contains(time_of_day))
+                    && (loop_forever || !self.used_routes.contains(&route.id))
+                    && {
+                        let map = normalize_map_name(&route.stages[0].map_name);
+                        !map.is_empty() && map == normalized_current_map
+                    }
+            })
+            .map(|(index, _)| index)
+            .collect();
+        if candidates.is_empty() {
+            return None;
+        }
+        match plan.route_plan.rotation.mode {
+            RouteRotationMode::Sequential | RouteRotationMode::Ai => {
+                let after = routes
+                    .iter()
+                    .position(|route| &route.id == after_route_id)
+                    .map_or(self.next_index, |index| index + 1);
+                let start = after % routes.len().max(1);
+                candidates
+                    .iter()
+                    .copied()
+                    .find(|index| *index >= start)
+                    .or_else(|| candidates.first().copied())
+            }
+            RouteRotationMode::Random => {
+                let pick = (self.next_random() % candidates.len() as u64) as usize;
+                Some(candidates[pick])
+            }
+        }
+    }
+
+    /// 暂停/冻结后恢复前调用：地图可校验的方案从检查点位置重新确认并继续，
+    /// 避免把中断期间被手动改变的地图状态带入后续步骤。
+    pub fn rewind_for_resume(&mut self, now_ms: i64) {
+        if !self.supports_map_validation() {
+            return;
+        }
+        let Some(progress) = self.world.progress.clone() else {
+            return;
+        };
+        if self.active_round.take().is_some() {
+            let time = Time::from_millis(now_ms.max(0) as u64, 0);
+            let _ = self.tree.abort(&mut self.world, time);
+        }
+        self.tree.reset();
+        self.world.commands.clear();
+        self.world.feedback = None;
+        let instance_id = self.world.instance_id.clone();
+        self.driver.cancel(&instance_id, now_ms);
+        self.world.resume_stage = None;
+        self.world.resume_step_index = 0;
+        self.world.selected_route = None;
+        self.pending_resume = Some(progress);
+        self.resume_validated = false;
+    }
+
     /// 按轮转模式与生效时段选择下一条路线；没有可执行路线时返回 `None`。
     fn select_route(&mut self, time_of_day: TimeOfDay) -> Option<usize> {
         let plan = Arc::clone(&self.world.plan);
@@ -270,17 +546,30 @@ impl InstanceExecutor {
         let plan = Arc::clone(&self.world.plan);
         let route = plan.route_plan.routes[index].clone();
         let mut resume_stage = None;
+        let mut resume_step_index = 0u32;
         let mut next_round = self.round.saturating_add(1);
         if let Some(checkpoint) = self.pending_resume.take()
             && checkpoint.route_id == route.id
         {
             next_round = checkpoint.round.max(1);
-            if route
+            if let Some(stage_index) = route
                 .stages
                 .iter()
-                .any(|stage| stage.id == checkpoint.stage_id)
+                .position(|stage| stage.id == checkpoint.stage_id)
             {
-                resume_stage = Some(checkpoint.stage_id);
+                let stage = &route.stages[stage_index];
+                if (checkpoint.step_index as usize) < stage.steps.len() {
+                    resume_stage = Some(stage.id.clone());
+                    resume_step_index = checkpoint.step_index;
+                } else if let Some(next_stage) = route.stages.get(stage_index + 1) {
+                    resume_stage = Some(next_stage.id.clone());
+                    resume_step_index = 0;
+                } else {
+                    // 检查点已经越过路线最后一个步骤：进入下一轮，从路线起点重新开始。
+                    next_round = next_round.saturating_add(1);
+                    resume_stage = route.stages.first().map(|stage| stage.id.clone());
+                    resume_step_index = 0;
+                }
             }
         }
         self.world.route = Arc::new(route.clone());
@@ -288,21 +577,32 @@ impl InstanceExecutor {
         self.round = next_round;
         self.world.selected_route = Some(route.id.clone());
         self.world.resume_stage = resume_stage.clone();
+        self.world.resume_step_index = if resume_stage.is_some() {
+            resume_step_index
+        } else {
+            0
+        };
         self.world.snapshot = None;
         self.world.steps_completed = 0;
         self.world.commands.clear();
         self.world.feedback = None;
+        self.resume_validated = false;
         self.tree.reset();
         let initial_stage = resume_stage
             .as_ref()
             .and_then(|stage_id| route.stages.iter().find(|stage| &stage.id == stage_id))
             .or_else(|| route.stages.first());
+        let initial_step_index = if resume_stage.is_some() {
+            resume_step_index
+        } else {
+            0
+        };
         if let Some(stage) = initial_stage {
             self.world.progress = Some(RuntimeCheckpoint {
                 plan_id: plan.id.clone(),
                 route_id: route.id.clone(),
                 stage_id: stage.id.clone(),
-                step_index: 0,
+                step_index: initial_step_index,
                 round: self.world.round,
                 saved_at: now_ms,
             });
@@ -349,6 +649,49 @@ impl InstanceExecutor {
     }
 }
 
+/// 方案是否至少有一个生效模板配置了当前地图识别，可在恢复时做地图确认。
+fn plan_supports_map_validation(plan: &Plan) -> bool {
+    let template_id_configured = |template_id: &TemplateId| {
+        plan.effective_config(template_id, RecognitionItemId::CurrentMap)
+            .is_some()
+    };
+    plan.default_template()
+        .is_some_and(|template| template_id_configured(&template.id))
+        || plan
+            .route_plan
+            .routes
+            .iter()
+            .flat_map(|route| &route.stages)
+            .any(|stage| {
+                stage_template_id(plan, stage)
+                    .is_some_and(|template_id| template_id_configured(&template_id))
+            })
+}
+
+/// 环节使用的地图模板：环节绑定优先，否则回落到默认模板。
+fn stage_template_id(plan: &Plan, stage: &Stage) -> Option<TemplateId> {
+    stage
+        .template_id
+        .clone()
+        .or_else(|| plan.default_template().map(|template| template.id.clone()))
+}
+
+/// 从快照中读取有效的当前地图文本。
+fn snapshot_map_text(snapshot: &Snapshot) -> Option<String> {
+    match snapshot.get(RecognitionItemId::CurrentMap) {
+        Some(RecognitionResult::Text { value }) => {
+            let trimmed = value.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        _ => None,
+    }
+}
+
+/// 地图名比较前去掉空白字符（OCR 可能夹带空格或换行）。
+fn normalize_map_name(value: &str) -> String {
+    value.chars().filter(|ch| !ch.is_whitespace()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, VecDeque};
@@ -357,7 +700,9 @@ mod tests {
     use legend_coords::ScreenPoint;
 
     use crate::plan::{
-        InputEvent, MouseButton, Plan, Point, Route, Stage, StageKind, Step, TimeOfDay, TimeWindow,
+        FailureFallback, InputEvent, MouseButton, Plan, Point, RecognitionConfig,
+        RecognitionItemConfig, RecognitionItemId, Rect, Route, Stage, StageKind, Step,
+        TextParseRule, TextRecognition, TimeOfDay, TimeWindow,
     };
     use crate::runtime::{
         InputDriver, InstanceId, RecognitionHistory, RecognitionResult, RuntimeEventKind, Snapshot,
@@ -536,6 +881,91 @@ mod tests {
             map_name: "测试地图".into(),
             template_id: None,
             steps,
+        }
+    }
+
+    fn stage_on_map(id: &str, name: &str, map_name: &str, steps: Vec<Step>) -> Stage {
+        Stage {
+            id: id.into(),
+            name: name.into(),
+            kind: StageKind::Other,
+            map_name: map_name.into(),
+            template_id: None,
+            steps,
+        }
+    }
+
+    /// 启用「当前地图」识别配置的方案，用于恢复时的地图一致性确认。
+    fn map_aware_plan(mut plan: Plan) -> Plan {
+        let template = plan
+            .map_templates
+            .iter_mut()
+            .find(|template| template.is_default)
+            .expect("默认模板");
+        template.recognition_items.push(RecognitionItemConfig {
+            item: RecognitionItemId::CurrentMap,
+            config: RecognitionConfig::Text(TextRecognition {
+                roi: Rect {
+                    x: 0,
+                    y: 0,
+                    width: 10,
+                    height: 10,
+                },
+                parse: TextParseRule::Whole {
+                    trim: true,
+                    strip_wrapper: None,
+                    max_chars: None,
+                },
+            }),
+            fallback: FailureFallback::default(),
+        });
+        plan
+    }
+
+    #[derive(Clone)]
+    struct MapSnapshot {
+        map_name: Arc<Mutex<Option<String>>>,
+    }
+
+    impl MapSnapshot {
+        fn new(map_name: &str) -> Self {
+            Self {
+                map_name: Arc::new(Mutex::new(Some(map_name.to_string()))),
+            }
+        }
+    }
+
+    impl SnapshotRecognizer for MapSnapshot {
+        fn snapshot(
+            &self,
+            _plan: &Plan,
+            _template_id: &crate::plan::TemplateId,
+            _items: &[RecognitionItemId],
+            _window_handle: &str,
+            window_fingerprint: &str,
+            history: &mut RecognitionHistory,
+            now_ms: i64,
+        ) -> Snapshot {
+            let mut snapshot = Snapshot::new(window_fingerprint, now_ms);
+            let position = RecognitionResult::Text {
+                value: "100:100".into(),
+            };
+            snapshot.insert(RecognitionItemId::CharacterPosition, position.clone());
+            let _ = history.resolve(
+                RecognitionItemId::CharacterPosition,
+                Some(position),
+                Default::default(),
+            );
+            if let Some(map_name) = self.map_name.lock().expect("锁可用").clone() {
+                let map = RecognitionResult::Text { value: map_name };
+                snapshot.insert(RecognitionItemId::CurrentMap, map.clone());
+                let _ = history.resolve(
+                    RecognitionItemId::CurrentMap,
+                    Some(map),
+                    Default::default(),
+                );
+            }
+            snapshot
         }
     }
 
@@ -1787,6 +2217,413 @@ mod tests {
                 route_id: RouteId::from("r1"),
                 round: 2,
             }
+        );
+    }
+
+    fn executor_with_checkpoint(
+        plan: Plan,
+        services: Arc<ExecutionServices>,
+        checkpoint: RuntimeCheckpoint,
+    ) -> InstanceExecutor {
+        InstanceExecutor::new_with_checkpoint(
+            InstanceConfig {
+                instance_id: InstanceId::from("i-1"),
+                plan: Arc::new(plan),
+                window_handle: "0x1234".into(),
+                window_fingerprint: "fp-1".into(),
+                view: view(),
+                seed: 42,
+            },
+            services,
+            Some(checkpoint),
+        )
+        .expect("编译方案")
+    }
+
+    fn log_messages(executor: &mut InstanceExecutor) -> Vec<String> {
+        executor
+            .take_events()
+            .into_iter()
+            .filter_map(|event| match event.kind {
+                RuntimeEventKind::Log { message, .. } => Some(message),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn executor_resumes_from_the_exact_checkpoint_step_index() {
+        let input = RecordingInput::new();
+        let snapshot = TestSnapshot::with_player(100, 100);
+        let services = services(&input, &snapshot);
+        let plan = plan_with(vec![route(
+            "r1",
+            vec![stage(
+                "s1",
+                vec![
+                    input_step("st-a", key_events("A"), None),
+                    input_step("st-b", key_events("B"), None),
+                    input_step("st-c", key_events("C"), None),
+                ],
+            )],
+        )]);
+        let checkpoint = RuntimeCheckpoint {
+            plan_id: "p1".into(),
+            route_id: "r1".into(),
+            stage_id: "s1".into(),
+            step_index: 1,
+            round: 2,
+            saved_at: 50,
+        };
+        let mut executor = executor_with_checkpoint(plan, services, checkpoint);
+
+        assert_eq!(
+            executor.tick(0, noon()),
+            ExecutorTick::RoundCompleted {
+                route_id: RouteId::from("r1"),
+                round: 2,
+            }
+        );
+        assert_eq!(
+            input.calls(),
+            vec![
+                InputCall::Key("B".into(), true),
+                InputCall::Key("B".into(), false),
+                InputCall::Key("C".into(), true),
+                InputCall::Key("C".into(), false),
+            ],
+            "应从检查点的第二步开始，只跳过已完成的步骤"
+        );
+    }
+
+    #[test]
+    fn executor_confirms_resume_map_and_logs_route_stage_step() {
+        let input = RecordingInput::new();
+        let snapshot = MapSnapshot::new("魔灵大陆");
+        let services = Arc::new(ExecutionServices::new(
+            input.clone(),
+            snapshot.clone(),
+            super::super::driver::DEFAULT_LEASE_DURATION_MS,
+        ));
+        let plan = map_aware_plan(plan_with(vec![route(
+            "r1",
+            vec![
+                stage_on_map(
+                    "s1",
+                    "盟重省传送",
+                    "盟重省",
+                    vec![input_step("st-a", key_events("A"), None)],
+                ),
+                stage_on_map(
+                    "s2",
+                    "魔灵大陆挂机",
+                    "魔灵大陆",
+                    vec![input_step("st-b", key_events("B"), None)],
+                ),
+            ],
+        )]));
+        let checkpoint = RuntimeCheckpoint {
+            plan_id: "p1".into(),
+            route_id: "r1".into(),
+            stage_id: "s2".into(),
+            step_index: 0,
+            round: 2,
+            saved_at: 50,
+        };
+        let mut executor = executor_with_checkpoint(plan, services, checkpoint);
+
+        assert_eq!(
+            executor.tick(0, noon()),
+            ExecutorTick::RoundCompleted {
+                route_id: RouteId::from("r1"),
+                round: 2,
+            }
+        );
+        assert_eq!(
+            input.calls(),
+            vec![
+                InputCall::Key("B".into(), true),
+                InputCall::Key("B".into(), false),
+            ],
+            "地图与检查点一致时应从检查点所在步骤继续"
+        );
+        let logs = log_messages(&mut executor);
+        assert!(
+            logs.iter().any(|message| {
+                message.contains("恢复确认")
+                    && message.contains("魔灵大陆")
+                    && message.contains("r1")
+                    && message.contains("s2")
+            }),
+            "恢复确认应写明路线、环节、步骤与当前地图：{logs:?}"
+        );
+    }
+
+    #[test]
+    fn executor_rewinds_to_route_start_when_map_mismatches_checkpoint() {
+        let input = RecordingInput::new();
+        let snapshot = MapSnapshot::new("盟重省");
+        let services = Arc::new(ExecutionServices::new(
+            input.clone(),
+            snapshot.clone(),
+            super::super::driver::DEFAULT_LEASE_DURATION_MS,
+        ));
+        let plan = map_aware_plan(plan_with(vec![route(
+            "r1",
+            vec![
+                stage_on_map(
+                    "s1",
+                    "盟重省传送",
+                    "盟重省",
+                    vec![input_step("st-a", key_events("A"), None)],
+                ),
+                stage_on_map(
+                    "s2",
+                    "魔灵大陆挂机",
+                    "魔灵大陆",
+                    vec![input_step("st-b", key_events("B"), None)],
+                ),
+            ],
+        )]));
+        // 检查点停在第二张地图的环节，但人物被手动带回起始地图。
+        let checkpoint = RuntimeCheckpoint {
+            plan_id: "p1".into(),
+            route_id: "r1".into(),
+            stage_id: "s2".into(),
+            step_index: 0,
+            round: 2,
+            saved_at: 50,
+        };
+        let mut executor = executor_with_checkpoint(plan, services, checkpoint);
+
+        assert_eq!(
+            executor.tick(0, noon()),
+            ExecutorTick::RoundCompleted {
+                route_id: RouteId::from("r1"),
+                round: 2,
+            }
+        );
+        assert_eq!(
+            input.calls(),
+            vec![
+                InputCall::Key("A".into(), true),
+                InputCall::Key("A".into(), false),
+                InputCall::Key("B".into(), true),
+                InputCall::Key("B".into(), false),
+            ],
+            "当前地图回到路线起点时应从路线起点环节步骤重新开始"
+        );
+        let logs = log_messages(&mut executor);
+        assert!(
+            logs.iter().any(|message| {
+                message.contains("恢复冲突")
+                    && message.contains("盟重省")
+                    && message.contains("s1")
+            }),
+            "地图冲突应记录冲突原因与重开的路线位置：{logs:?}"
+        );
+    }
+
+    #[test]
+    fn executor_switches_route_by_rotation_when_checkpoint_route_does_not_cover_map() {
+        let input = RecordingInput::new();
+        let snapshot = MapSnapshot::new("盟重省");
+        let services = Arc::new(ExecutionServices::new(
+            input.clone(),
+            snapshot.clone(),
+            super::super::driver::DEFAULT_LEASE_DURATION_MS,
+        ));
+        let plan = map_aware_plan(plan_with(vec![
+            route(
+                "r1",
+                vec![
+                    stage_on_map(
+                        "s1",
+                        "魔灵大陆准备",
+                        "魔灵大陆",
+                        vec![input_step("st-a", key_events("A"), None)],
+                    ),
+                    stage_on_map(
+                        "s2",
+                        "魔灵大陆挂机",
+                        "魔灵大陆",
+                        vec![input_step("st-b", key_events("B"), None)],
+                    ),
+                ],
+            ),
+            route(
+                "r2",
+                vec![stage_on_map(
+                    "s3",
+                    "盟重省传送",
+                    "盟重省",
+                    vec![input_step("st-c", key_events("C"), None)],
+                )],
+            ),
+        ]));
+        let checkpoint = RuntimeCheckpoint {
+            plan_id: "p1".into(),
+            route_id: "r1".into(),
+            stage_id: "s2".into(),
+            step_index: 0,
+            round: 2,
+            saved_at: 50,
+        };
+        let mut executor = executor_with_checkpoint(plan, services, checkpoint);
+
+        assert_eq!(
+            executor.tick(0, noon()),
+            ExecutorTick::RoundCompleted {
+                route_id: RouteId::from("r2"),
+                round: 2,
+            }
+        );
+        assert_eq!(
+            input.calls(),
+            vec![
+                InputCall::Key("C".into(), true),
+                InputCall::Key("C".into(), false),
+            ],
+            "原路线没有当前地图的环节时，应按轮转策略切换到匹配地图的路线"
+        );
+        let logs = log_messages(&mut executor);
+        assert!(
+            logs.iter().any(|message| {
+                message.contains("恢复冲突")
+                    && message.contains("切换路线")
+                    && message.contains("r2")
+            }),
+            "切换路线应记录冲突处理结果：{logs:?}"
+        );
+    }
+
+    #[test]
+    fn step_failure_reason_contains_route_stage_and_step_location() {
+        let input = RecordingInput::scripted(vec![true]);
+        let snapshot = TestSnapshot::with_player(100, 100);
+        let services = services(&input, &snapshot);
+        let mut plan = plan_with(vec![Route {
+            id: "r1".into(),
+            name: "白天路线".into(),
+            enabled: true,
+            time_window: None,
+            stages: vec![stage_on_map(
+                "s1",
+                "传送环节",
+                "测试地图",
+                vec![input_step("st-a", key_events("A"), None)],
+            )],
+        }]);
+        plan.route_plan.rotation.retries = 0;
+        let mut executor = executor_with(plan, services);
+
+        assert_eq!(
+            executor.tick(0, noon()),
+            ExecutorTick::RoundFailed {
+                route_id: RouteId::from("r1"),
+                round: 1,
+            }
+        );
+        let events = executor.take_events();
+        let reason = events
+            .iter()
+            .find_map(|event| match &event.kind {
+                RuntimeEventKind::StepFailed { reason, .. } => Some(reason.clone()),
+                _ => None,
+            })
+            .expect("步骤失败事件");
+        assert!(
+            reason.contains("白天路线")
+                && reason.contains("传送环节")
+                && reason.contains("步骤 01")
+                && reason.contains("输入注入失败"),
+            "失败原因应包含路线、环节、步骤位置与原始原因：{reason}"
+        );
+    }
+
+    #[derive(Clone)]
+    struct SinkInput {
+        events: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl InputDriver for SinkInput {
+        fn click(&self, _point: ScreenPoint) -> Result<(), String> {
+            self.events.lock().expect("锁可用").push("input:click".into());
+            Ok(())
+        }
+
+        fn key(&self, key: &str, pressed: bool) -> Result<(), String> {
+            self.events
+                .lock()
+                .expect("锁可用")
+                .push(format!("input:key:{key}:{pressed}"));
+            Ok(())
+        }
+
+        fn mouse_button(&self, _button: MouseButton, _pressed: bool) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn progress_sink_persists_current_step_before_input_is_injected() {
+        let events = Arc::new(Mutex::new(Vec::<String>::new()));
+        let input = SinkInput {
+            events: Arc::clone(&events),
+        };
+        let snapshot = TestSnapshot::with_player(100, 100);
+        let services = Arc::new(ExecutionServices::new(
+            input,
+            snapshot,
+            super::super::driver::DEFAULT_LEASE_DURATION_MS,
+        ));
+        let plan = plan_with(vec![route(
+            "r1",
+            vec![stage("s1", vec![key_step("st-a")])],
+        )]);
+        let sink_events = Arc::clone(&events);
+        let executor = InstanceExecutor::new(
+            InstanceConfig {
+                instance_id: InstanceId::from("i-1"),
+                plan: Arc::new(plan),
+                window_handle: "0x1234".into(),
+                window_fingerprint: "fp-1".into(),
+                view: view(),
+                seed: 42,
+            },
+            services,
+        )
+        .expect("编译方案")
+        .with_progress_sink(Arc::new(move |checkpoint| {
+            sink_events
+                .lock()
+                .expect("锁可用")
+                .push(format!(
+                    "progress:{}:{}:{}",
+                    checkpoint.route_id.0, checkpoint.stage_id.0, checkpoint.step_index
+                ));
+        }));
+        let mut executor = executor;
+
+        assert_eq!(
+            executor.tick(0, noon()),
+            ExecutorTick::RoundCompleted {
+                route_id: RouteId::from("r1"),
+                round: 1,
+            }
+        );
+        let events = events.lock().expect("锁可用").clone();
+        let progress_index = events
+            .iter()
+            .position(|event| event == "progress:r1:s1:0")
+            .expect("输入前应保存当前步骤检查点");
+        let input_index = events
+            .iter()
+            .position(|event| event.starts_with("input:key:F2:true"))
+            .expect("步骤输入");
+        assert!(
+            progress_index < input_index,
+            "检查点应在注入输入前写入：{events:?}"
         );
     }
 }
