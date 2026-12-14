@@ -32,6 +32,22 @@ pub trait TemplateSource: Send + Sync {
     fn load_template(&self, name: &str) -> Result<RgbaImage, String>;
 }
 
+/// 决策点识别来源：执行器按模板批量识别并产出快照。
+pub trait SnapshotRecognizer: Send + Sync {
+    /// 识别一批识别项并返回带窗口指纹与时间的快照。
+    #[allow(clippy::too_many_arguments)]
+    fn snapshot(
+        &self,
+        plan: &Plan,
+        template_id: &TemplateId,
+        items: &[RecognitionItemId],
+        window_handle: &str,
+        window_fingerprint: &str,
+        history: &mut RecognitionHistory,
+        now_ms: i64,
+    ) -> Snapshot;
+}
+
 /// 运行时识别器：按方案模板配置批量识别识别项并产出快照。
 pub struct RuntimeRecognizer<F, O, T> {
     frames: F,
@@ -258,6 +274,34 @@ where
                 Ok(evaluated_result(value))
             }
         }
+    }
+}
+
+impl<F, O, T> SnapshotRecognizer for RuntimeRecognizer<F, O, T>
+where
+    F: FrameSource,
+    O: OcrText + Clone + 'static,
+    T: TemplateSource,
+{
+    fn snapshot(
+        &self,
+        plan: &Plan,
+        template_id: &TemplateId,
+        items: &[RecognitionItemId],
+        window_handle: &str,
+        window_fingerprint: &str,
+        history: &mut RecognitionHistory,
+        now_ms: i64,
+    ) -> Snapshot {
+        self.recognize_snapshot(
+            plan,
+            template_id,
+            items,
+            window_handle,
+            window_fingerprint,
+            history,
+            now_ms,
+        )
     }
 }
 
@@ -1147,5 +1191,39 @@ mod tests {
                 .evaluate_item(&ocr_config, &RawRecognition::Boolean { matched: true })
                 .is_err()
         );
+    }
+
+    #[test]
+    fn snapshot_recognizer_delegates_to_the_runtime_recognizer() {
+        let plan = plan_with(vec![text_config(
+            RecognitionItemId::CurrentMap,
+            rect(0, 0, 100, 50),
+        )]);
+        let recognizer = RuntimeRecognizer::new(
+            TestFrames::with_image(base_image()),
+            GrayOcr::default(),
+            TestTemplates::new(loot_template()),
+            RecognitionCache::default(),
+        );
+        let mut history = RecognitionHistory::default();
+
+        let snapshot = SnapshotRecognizer::snapshot(
+            &recognizer,
+            &plan,
+            &TemplateId::from("default"),
+            &[RecognitionItemId::CurrentMap],
+            "0x1",
+            "fp",
+            &mut history,
+            42,
+        );
+
+        assert_eq!(
+            snapshot.get(RecognitionItemId::CurrentMap),
+            Some(&RecognitionResult::Text {
+                value: "盟重省".into()
+            })
+        );
+        assert_eq!(snapshot.captured_at_ms, 42);
     }
 }

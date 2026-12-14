@@ -1,0 +1,234 @@
+//! 步骤决策节点：只读执行世界并输出命令，不做任何 IO / 租约操作。
+//!
+//! 一次步骤的生命周期：
+//! 1. `Idle` → 发出 `Recognize` 命令并等待快照；
+//! 2. 快照就绪 → 需要输入时发出 `InjectInput` 命令并等待执行反馈；
+//! 3. 输入成功 → 有延迟则等待虚拟时间到达，否则完成；
+//! 4. 任一步失败 → 发出 `StepFailed` 事件并返回 `Failure`，由环节级 `Retry` 重试。
+
+use legend_coords::MapPoint;
+use playact::{Context, Kind, Node, Status};
+
+use crate::plan::{RECOGNITION_ITEMS, StageId, Step, TemplateId};
+
+use super::super::command::{ExecutionFeedback, RuntimeCommand};
+use super::super::event::RuntimeEventKind;
+use super::super::instance::RuntimeCheckpoint;
+use super::super::world::ExecutionWorld;
+
+/// 步骤动作节点。
+pub(crate) struct StepNode {
+    name: String,
+    stage_id: StageId,
+    stage_template_id: Option<TemplateId>,
+    step_index: u32,
+    step: Step,
+    max_attempts: u32,
+    phase: StepPhase,
+    failures: u32,
+}
+
+enum StepPhase {
+    Idle,
+    WaitingSnapshot,
+    WaitingInput,
+    WaitingDelay { until_ms: i64 },
+}
+
+impl StepNode {
+    /// 构造步骤节点。
+    pub(crate) fn new(
+        stage_id: StageId,
+        stage_template_id: Option<TemplateId>,
+        step_index: u32,
+        step: Step,
+        max_attempts: u32,
+    ) -> Self {
+        Self {
+            name: format!("step:{}", step.id.0),
+            stage_id,
+            stage_template_id,
+            step_index,
+            step,
+            max_attempts,
+            phase: StepPhase::Idle,
+            failures: 0,
+        }
+    }
+
+    /// 本步骤是否需要键鼠输入（坐标点击或录入事件）。
+    fn needs_input(&self) -> bool {
+        self.step.coordinate.is_some()
+            || self
+                .step
+                .input
+                .as_ref()
+                .is_some_and(|events| !events.is_empty())
+    }
+
+    /// 解析本步骤使用的模板：环节绑定优先，否则回落到方案默认模板。
+    fn resolve_template(&self, world: &ExecutionWorld) -> Result<TemplateId, String> {
+        if let Some(template_id) = &self.stage_template_id {
+            return Ok(template_id.clone());
+        }
+        world
+            .plan
+            .default_template()
+            .map(|template| template.id.clone())
+            .ok_or_else(|| "缺少默认模板".to_string())
+    }
+
+    fn start(&mut self, ctx: &mut Context<'_, ExecutionWorld>, now_ms: i64) -> Status {
+        let template_id = match self.resolve_template(ctx.world_ref()) {
+            Ok(template_id) => template_id,
+            Err(reason) => return self.fail(ctx, reason, now_ms),
+        };
+        let world = ctx.world();
+        world.feedback = None;
+        world.commands.push(RuntimeCommand::Recognize {
+            template_id,
+            items: RECOGNITION_ITEMS.to_vec(),
+        });
+        self.phase = StepPhase::WaitingSnapshot;
+        Status::Running
+    }
+
+    fn after_snapshot(&mut self, ctx: &mut Context<'_, ExecutionWorld>, now_ms: i64) -> Status {
+        match ctx.world().take_feedback() {
+            Some(ExecutionFeedback::SnapshotReady) => {}
+            Some(other) => {
+                ctx.world().set_feedback(other);
+                return Status::Running;
+            }
+            None => return Status::Running,
+        }
+
+        if !self.needs_input() {
+            return self.after_input(ctx, now_ms);
+        }
+        let click = self
+            .step
+            .coordinate
+            .map(|point| MapPoint::new(point.x, point.y));
+        let events = self.step.input.clone().unwrap_or_default();
+        ctx.world().commands.push(RuntimeCommand::InjectInput { click, events });
+        self.phase = StepPhase::WaitingInput;
+        Status::Running
+    }
+
+    fn after_input_command(
+        &mut self,
+        ctx: &mut Context<'_, ExecutionWorld>,
+        now_ms: i64,
+    ) -> Status {
+        match ctx.world().take_feedback() {
+            Some(ExecutionFeedback::InputDone(Ok(()))) => self.after_input(ctx, now_ms),
+            Some(ExecutionFeedback::InputDone(Err(reason))) => self.fail(ctx, reason, now_ms),
+            Some(other) => {
+                ctx.world().set_feedback(other);
+                Status::Running
+            }
+            None => Status::Running,
+        }
+    }
+
+    fn after_input(&mut self, ctx: &mut Context<'_, ExecutionWorld>, now_ms: i64) -> Status {
+        if let Some(delay_ms) = self.step.delay_ms.filter(|delay| *delay > 0) {
+            self.phase = StepPhase::WaitingDelay {
+                until_ms: now_ms.saturating_add(delay_ms as i64),
+            };
+            Status::Running
+        } else {
+            self.complete(ctx, now_ms)
+        }
+    }
+
+    fn complete(&mut self, ctx: &mut Context<'_, ExecutionWorld>, now_ms: i64) -> Status {
+        let stage_id = self.stage_id.clone();
+        let step_index = self.step_index;
+        let world = ctx.world();
+
+        let mut completed = 0u32;
+        for stage in &world.route.stages {
+            if stage.id == self.stage_id {
+                completed = completed.saturating_add(self.step_index + 1);
+                break;
+            }
+            completed = completed.saturating_add(stage.steps.len() as u32);
+        }
+        world.steps_completed = completed;
+        world.progress = Some(RuntimeCheckpoint {
+            plan_id: world.plan.id.clone(),
+            route_id: world.route.id.clone(),
+            stage_id: stage_id.clone(),
+            step_index: self.step_index + 1,
+            round: world.round,
+            saved_at: now_ms,
+        });
+        world.emit(
+            now_ms,
+            RuntimeEventKind::StepSucceeded {
+                stage_id,
+                step_index,
+            },
+        );
+        self.failures = 0;
+        self.phase = StepPhase::Idle;
+        Status::Success
+    }
+
+    fn fail(&mut self, ctx: &mut Context<'_, ExecutionWorld>, reason: String, now_ms: i64) -> Status {
+        self.failures = self.failures.saturating_add(1);
+        let stage_id = self.stage_id.clone();
+        let step_index = self.step_index;
+        let attempt = self.failures;
+        let max_attempts = self.max_attempts;
+        ctx.world().emit(
+            now_ms,
+            RuntimeEventKind::StepFailed {
+                stage_id,
+                step_index,
+                attempt,
+                max_attempts,
+                reason,
+            },
+        );
+        self.phase = StepPhase::Idle;
+        Status::Failure
+    }
+}
+
+impl Node<ExecutionWorld> for StepNode {
+    fn tick(&mut self, ctx: &mut Context<'_, ExecutionWorld>) -> Status {
+        let now_ms = ctx.time().now.as_millis() as i64;
+        match self.phase {
+            StepPhase::Idle => self.start(ctx, now_ms),
+            StepPhase::WaitingSnapshot => self.after_snapshot(ctx, now_ms),
+            StepPhase::WaitingInput => self.after_input_command(ctx, now_ms),
+            StepPhase::WaitingDelay { until_ms } => {
+                if now_ms < until_ms {
+                    Status::Running
+                } else {
+                    self.complete(ctx, now_ms)
+                }
+            }
+        }
+    }
+
+    fn reset(&mut self) {
+        self.phase = StepPhase::Idle;
+        self.failures = 0;
+    }
+
+    fn abort(&mut self, _ctx: &mut Context<'_, ExecutionWorld>) {
+        self.phase = StepPhase::Idle;
+    }
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn kind(&self) -> Kind {
+        Kind::Action
+    }
+}

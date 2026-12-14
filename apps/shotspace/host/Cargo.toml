@@ -36,6 +36,7 @@ image = { workspace = true }
 rusto-rs = { workspace = true }
 xcap = { workspace = true }
 legend-coords = { workspace = true }
+playact = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [

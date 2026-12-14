@@ -2,23 +2,33 @@
 //!
 //! 本模块只定义数据与状态迁移规则；窗口扫描、前台租约、识别与执行由后续运行时模块实现。
 
+mod behavior;
+mod command;
+mod driver;
 mod error;
 mod event;
+mod executor;
 mod instance;
 mod lease;
 mod recognition;
 mod recognizer;
 mod scheduler;
 mod state;
+mod world;
 
+pub use behavior::*;
+pub use command::*;
+pub use driver::*;
 pub use error::RuntimeError;
 pub use event::*;
+pub use executor::*;
 pub use instance::*;
 pub use lease::*;
 pub use recognition::*;
 pub use recognizer::*;
 pub use scheduler::*;
 pub use state::*;
+pub use world::*;
 
 /// 运行时管理器：总开关、生命周期与实例集合。
 ///
