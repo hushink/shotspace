@@ -220,23 +220,28 @@ export interface OverlayBounds {
   height: number;
 }
 
+export type OverlayOpenResult = { ok: true } | { ok: false; error: string };
+
 async function openGameOverlay(
   label: string,
   title: string,
   url: string,
   bounds?: OverlayBounds,
-): Promise<boolean> {
-  if (!isTauriWindow()) return false;
+): Promise<OverlayOpenResult> {
+  if (!isTauriWindow()) {
+    return { ok: false, error: '当前环境不支持打开叠加窗口' };
+  }
 
+  let overlay: { destroy: () => Promise<void> } | null = null;
   try {
     const [{ WebviewWindow }, windowApi] = await Promise.all([
       import('@tauri-apps/api/webviewWindow'),
       import('@tauri-apps/api/window'),
     ]);
     const existing = await WebviewWindow.getByLabel(label);
-    if (existing) await existing.close();
+    if (existing) await existing.destroy();
 
-    const overlay = new WebviewWindow(label, {
+    const created = new WebviewWindow(label, {
       url,
       title,
       transparent: true,
@@ -249,20 +254,27 @@ async function openGameOverlay(
       focus: true,
       backgroundColor: [0, 0, 0, 0],
     });
+    overlay = created;
 
     await new Promise<void>((resolve, reject) => {
-      void overlay.once('tauri://created', () => resolve());
-      void overlay.once('tauri://error', (event) => reject(event.payload));
+      void created.once('tauri://created', () => resolve());
+      void created.once('tauri://error', (event) =>
+        reject(
+          event.payload instanceof Error
+            ? event.payload
+            : new Error(String(event.payload ?? '创建叠加窗口失败')),
+        ),
+      );
     });
 
-    await overlay.setIgnoreCursorEvents(false);
-    await overlay.setFocusable(true);
+    await created.setIgnoreCursorEvents(false);
+    await created.setFocusable(true);
 
     if (bounds) {
-      await overlay.setPosition(
+      await created.setPosition(
         new windowApi.PhysicalPosition(bounds.x, bounds.y),
       );
-      await overlay.setSize(
+      await created.setSize(
         new windowApi.PhysicalSize(bounds.width, bounds.height),
       );
     } else {
@@ -270,48 +282,69 @@ async function openGameOverlay(
         (await windowApi.currentMonitor()) ??
         (await windowApi.primaryMonitor());
       if (monitor) {
-        await overlay.setPosition(
+        await created.setPosition(
           new windowApi.PhysicalPosition(
             monitor.position.x,
             monitor.position.y,
           ),
         );
-        await overlay.setSize(
+        await created.setSize(
           new windowApi.PhysicalSize(monitor.size.width, monitor.size.height),
         );
       }
     }
 
-    await overlay.show();
-    await overlay.setFocus();
-    return true;
-  } catch {
-    return false;
+    await created.show();
+    await created.setFocus();
+    return { ok: true };
+  } catch (cause) {
+    if (overlay) {
+      try {
+        await overlay.destroy();
+      } catch {
+        // 叠加窗口可能尚未创建完成，忽略清理失败。
+      }
+    }
+    return {
+      ok: false,
+      error:
+        cause instanceof Error
+          ? cause.message
+          : String(cause ?? '创建叠加窗口失败'),
+    };
   }
 }
 
-export function openRoiOverlay(
+export async function openRoiOverlay(
   request: RoiOverlayRequest,
   bounds?: OverlayBounds,
 ): Promise<boolean> {
-  return openGameOverlay(
+  const result = await openGameOverlay(
     ROI_OVERLAY_LABEL,
     '圈选识别区域',
     buildRoiOverlayUrl(request),
     bounds,
   );
+  return result.ok;
 }
 
-export function openCoordinateOverlay(
+export async function openCoordinateOverlayWithResult(
   request: CoordinateOverlayRequest,
   bounds?: OverlayBounds,
-): Promise<boolean> {
+): Promise<OverlayOpenResult> {
   return openGameOverlay(
     COORDINATE_OVERLAY_LABEL,
     '录制坐标',
     buildCoordinateOverlayUrl(request),
     bounds,
   );
+}
+
+export async function openCoordinateOverlay(
+  request: CoordinateOverlayRequest,
+  bounds?: OverlayBounds,
+): Promise<boolean> {
+  return (await openCoordinateOverlayWithResult(request, bounds)).ok;
 }
 
 /** 打开覆盖所有显示器的透明取色叠层（EyeDropper 不可用时的降级方案）。 */
@@ -335,10 +368,11 @@ export async function openColorPickOverlay(): Promise<boolean> {
   } catch {
     // 取不到显示器信息时退回当前/主显示器。
   }
-  return openGameOverlay(
+  const result = await openGameOverlay(
     COLOR_PICK_OVERLAY_LABEL,
     '屏幕取色',
     'index.html?colorPick=1',
     bounds,
   );
+  return result.ok;
 }

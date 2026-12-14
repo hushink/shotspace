@@ -249,6 +249,20 @@ impl InputDriver for EnigoInputDriver {
         self.click_button(point, Button::Left)
     }
 
+    fn move_pointer(&self, point: ScreenPoint) -> Result<(), String> {
+        let mut enigo = self
+            .enigo
+            .lock()
+            .map_err(|_| "输入驱动锁不可用".to_string())?;
+        enigo
+            .move_mouse(point.x, point.y, Coordinate::Abs)
+            .map_err(|error| error.to_string())?;
+        if let Some(overlay) = &self.debug_overlay {
+            overlay.mark(point, InputMarkerKind::Other);
+        }
+        Ok(())
+    }
+
     fn right_click(&self, point: ScreenPoint) -> Result<(), String> {
         self.click_button(point, Button::Right)
     }

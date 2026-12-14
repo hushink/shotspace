@@ -52,6 +52,7 @@ import {
   COORDINATE_RESULT_EVENT,
   type CoordinateSelectionResult,
   openCoordinateOverlay,
+  openCoordinateOverlayWithResult,
 } from '../../app/roiOverlay';
 import { resolveTemplateConfig } from '../../app/templateDraft';
 import type { RouteRow } from '../../app/types';
@@ -1328,7 +1329,7 @@ export function StageDialog({
         });
         return;
       }
-      const opened = await openCoordinateOverlay(
+      const opened = await openCoordinateOverlayWithResult(
         {
           label: name,
           template: '复古通用',
@@ -1344,9 +1345,11 @@ export function StageDialog({
           height: target.height,
         },
       );
-      if (!opened) {
+      if (!opened.ok) {
         recordingTargetRef.current = null;
-        pushToast('请在游戏实例窗口中移动鼠标并左键取坐标（Esc 取消）');
+        pushToast(`无法打开坐标录制叠加窗口：${opened.error}`, {
+          tone: 'red',
+        });
       }
     } catch (cause) {
       recordingTargetRef.current = null;

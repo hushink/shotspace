@@ -44,6 +44,11 @@ pub const TRANSFER_PROGRESS_LOG_EVERY: usize = 10;
 pub trait InputDriver: Send + Sync {
     /// 在桌面屏幕坐标处左键单击。
     fn click(&self, point: ScreenPoint) -> Result<(), String>;
+    /// 把鼠标移动到桌面屏幕坐标（不点击），用于坐标 + 已录制键鼠的步骤。
+    fn move_pointer(&self, point: ScreenPoint) -> Result<(), String> {
+        let _ = point;
+        Ok(())
+    }
     /// 在桌面屏幕坐标处右键点击（传送环节自动寻路移动）。
     fn right_click(&self, point: ScreenPoint) -> Result<(), String> {
         let _ = point;
@@ -733,13 +738,21 @@ fn resolve_screen_point_from(
 }
 
 /// 注入一次点击与键鼠事件序列；遇到第一个错误即停止。
+///
+/// - 只有坐标录制、没有录入键鼠：默认在坐标处左键点击；
+/// - 同时录入了键鼠：先把鼠标移到坐标（不默认点击），再回放录制的键鼠事件；
+/// - 只有键鼠录入：直接回放事件。
 fn inject_input(
     input: &dyn InputDriver,
     click: Option<ScreenPoint>,
     events: &[InputEvent],
 ) -> Result<(), String> {
     if let Some(point) = click {
-        input.click(point)?;
+        if events.is_empty() {
+            input.click(point)?;
+        } else {
+            input.move_pointer(point)?;
+        }
     }
     for event in events {
         match event {

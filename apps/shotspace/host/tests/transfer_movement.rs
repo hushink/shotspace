@@ -3,7 +3,8 @@ use std::sync::{Arc, Mutex};
 
 use legend_coords::{CoordinateMapper, MapPoint, ScreenPoint, ViewContext};
 use shotspace_lib::plan::{
-    MouseButton, Plan, Point, RecognitionItemId, Route, Stage, StageKind, Step, TimeOfDay,
+    InputEvent, MouseButton, Plan, Point, RecognitionItemId, Route, Stage, StageKind, Step,
+    TimeOfDay,
 };
 use shotspace_lib::runtime::{
     ExecutionServices, ExecutionWorld, ForegroundGuard, InputDriver, InstanceConfig,
@@ -14,6 +15,7 @@ use shotspace_lib::runtime::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum InputCall {
     Left(ScreenPoint),
+    Move(ScreenPoint),
     Right(ScreenPoint),
     Key(String, bool),
     Mouse(MouseButton, bool),
@@ -44,6 +46,10 @@ impl RecordingInput {
 impl InputDriver for RecordingInput {
     fn click(&self, point: ScreenPoint) -> Result<(), String> {
         self.push(InputCall::Left(point))
+    }
+
+    fn move_pointer(&self, point: ScreenPoint) -> Result<(), String> {
+        self.push(InputCall::Move(point))
     }
 
     fn right_click(&self, point: ScreenPoint) -> Result<(), String> {
@@ -834,6 +840,185 @@ fn permission_error_is_reported_before_any_input_is_injected() {
             RuntimeEventKind::StepFailed { reason, .. } if reason.contains("管理员权限")
         )),
         "应把权限错误写入步骤失败事件：{events:?}"
+    );
+}
+
+#[test]
+fn coordinate_only_step_defaults_to_left_click() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![Some((100, 100))]);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Grind,
+            vec![coordinate_step("step-1", 102, 100)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::RoundCompleted {
+            route_id: "r1".into(),
+            round: 1,
+        }
+    );
+    assert_eq!(
+        input.calls(),
+        vec![InputCall::Left(screen_for(
+            MapPoint::new(100, 100),
+            MapPoint::new(102, 100)
+        ))]
+    );
+}
+
+#[test]
+fn coordinate_with_recorded_keyboard_moves_pointer_and_replays_keys_without_default_click() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![Some((100, 100))]);
+    let step = Step {
+        id: "step-1".into(),
+        name: "点击并按键".into(),
+        coordinate: Some(Point { x: 102, y: 100 }),
+        delay_ms: None,
+        input: Some(vec![
+            InputEvent::Key {
+                key: "F2".into(),
+                pressed: true,
+            },
+            InputEvent::Key {
+                key: "F2".into(),
+                pressed: false,
+            },
+        ]),
+    };
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage("s1", StageKind::Grind, vec![step])],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::RoundCompleted {
+            route_id: "r1".into(),
+            round: 1,
+        }
+    );
+    assert_eq!(
+        input.calls(),
+        vec![
+            InputCall::Move(screen_for(MapPoint::new(100, 100), MapPoint::new(102, 100))),
+            InputCall::Key("F2".into(), true),
+            InputCall::Key("F2".into(), false),
+        ],
+        "同时录入键鼠时不应额外插入默认左键点击"
+    );
+}
+
+#[test]
+fn coordinate_with_recorded_mouse_uses_recorded_buttons_at_that_point() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![Some((100, 100))]);
+    let step = Step {
+        id: "step-1".into(),
+        name: "右键动作".into(),
+        coordinate: Some(Point { x: 102, y: 100 }),
+        delay_ms: None,
+        input: Some(vec![
+            InputEvent::MouseButton {
+                button: MouseButton::Right,
+                pressed: true,
+            },
+            InputEvent::MouseButton {
+                button: MouseButton::Right,
+                pressed: false,
+            },
+        ]),
+    };
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage("s1", StageKind::Grind, vec![step])],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::RoundCompleted {
+            route_id: "r1".into(),
+            round: 1,
+        }
+    );
+    assert_eq!(
+        input.calls(),
+        vec![
+            InputCall::Move(screen_for(MapPoint::new(100, 100), MapPoint::new(102, 100))),
+            InputCall::Mouse(MouseButton::Right, true),
+            InputCall::Mouse(MouseButton::Right, false),
+        ],
+        "应按录制内容在目标坐标执行右键，而不是默认左键"
+    );
+}
+
+#[test]
+fn recorded_delay_waits_before_next_step_operation() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![Some((100, 100)), Some((100, 100))]);
+    let delayed = Step {
+        id: "step-1".into(),
+        name: "带延迟步骤".into(),
+        coordinate: Some(Point { x: 102, y: 100 }),
+        delay_ms: Some(500),
+        input: Some(vec![
+            InputEvent::Key {
+                key: "F2".into(),
+                pressed: true,
+            },
+            InputEvent::Key {
+                key: "F2".into(),
+                pressed: false,
+            },
+        ]),
+    };
+    let next = coordinate_step("step-2", 103, 100);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage("s1", StageKind::Grind, vec![delayed, next])],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(1_000, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    let first_calls = input.calls();
+    assert_eq!(
+        first_calls,
+        vec![
+            InputCall::Move(screen_for(MapPoint::new(100, 100), MapPoint::new(102, 100))),
+            InputCall::Key("F2".into(), true),
+            InputCall::Key("F2".into(), false),
+        ]
+    );
+    assert_eq!(
+        executor.tick(1_499, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(input.calls(), first_calls, "延迟期间不应执行下一步操作");
+    assert_eq!(
+        executor.tick(1_500, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::RoundCompleted {
+            route_id: "r1".into(),
+            round: 1,
+        }
+    );
+    assert_eq!(
+        input.calls().last(),
+        Some(&InputCall::Left(screen_for(
+            MapPoint::new(100, 100),
+            MapPoint::new(103, 100)
+        )))
     );
 }
 
