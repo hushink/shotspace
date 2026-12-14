@@ -15,6 +15,29 @@ static REGISTER_RTEN: Once = Once::new();
 /// 默认 OCR 池容量。
 pub const DEFAULT_POOL_SIZE: usize = 12;
 
+/// 从模型目录解析 det / rec / dict 路径：优先 small 模型，缺失时回退 tiny。
+pub fn select_model_paths(dir: &std::path::Path) -> (PathBuf, PathBuf, PathBuf) {
+    let small = (
+        dir.join("ppocrv6_small_det.rten"),
+        dir.join("ppocrv6_small_rec.rten"),
+        dir.join("ppocrv6_small_dict.txt"),
+    );
+    if small.0.exists() && small.1.exists() && small.2.exists() {
+        return small;
+    }
+    (
+        dir.join("ppocrv6_tiny_det.rten"),
+        dir.join("ppocrv6_tiny_rec.rten"),
+        dir.join("ppocrv6_dict.txt"),
+    )
+}
+
+/// 模型目录是否至少包含一套可用模型。
+pub fn has_ocr_models(dir: &std::path::Path) -> bool {
+    dir.join("ppocrv6_small_det.rten").exists()
+        || dir.join("ppocrv6_tiny_det.rten").exists()
+}
+
 /// 池化的 OCR 服务；克隆只会共享同一个池。
 #[derive(Clone)]
 pub struct OcrPool {
@@ -210,6 +233,32 @@ mod tests {
 
         assert_eq!(config.det.limit_side_len, 960);
         assert_eq!(config.det.limit_type, "max");
+    }
+
+    #[test]
+    fn select_model_paths_prefers_small_then_falls_back_to_tiny() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("resources")
+            .join("ocr");
+        let (det, rec, dict) = select_model_paths(&root);
+        assert_eq!(det.file_name().unwrap(), "ppocrv6_small_det.rten");
+        assert_eq!(rec.file_name().unwrap(), "ppocrv6_small_rec.rten");
+        assert_eq!(dict.file_name().unwrap(), "ppocrv6_small_dict.txt");
+
+        let fallback = std::env::temp_dir().join(format!(
+            "shotspace-ocr-models-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&fallback);
+        std::fs::create_dir_all(&fallback).unwrap();
+        std::fs::write(fallback.join("ppocrv6_tiny_det.rten"), b"det").unwrap();
+        std::fs::write(fallback.join("ppocrv6_tiny_rec.rten"), b"rec").unwrap();
+        std::fs::write(fallback.join("ppocrv6_dict.txt"), b"dict").unwrap();
+        let (det, rec, dict) = select_model_paths(&fallback);
+        assert_eq!(det.file_name().unwrap(), "ppocrv6_tiny_det.rten");
+        assert_eq!(rec.file_name().unwrap(), "ppocrv6_tiny_rec.rten");
+        assert_eq!(dict.file_name().unwrap(), "ppocrv6_dict.txt");
+        let _ = std::fs::remove_dir_all(&fallback);
     }
 
     #[test]

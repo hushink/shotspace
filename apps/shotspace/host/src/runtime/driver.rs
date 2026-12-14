@@ -24,9 +24,9 @@ pub const TRANSFER_APPROACH_DISTANCE: f64 = 4.0;
 /// 当前游戏每次右键点击只移动 2 个地图格。
 pub const TRANSFER_STEP_TILES: f64 = 2.0;
 /// 右键移动后的最小等待时间（毫秒），之后开始轮询人物是否停稳。
-pub const TRANSFER_MOVE_INTERVAL_MS: i64 = 250;
+pub const TRANSFER_MOVE_INTERVAL_MS: i64 = 1_000;
 /// 轮询人物是否停稳的间隔（毫秒）。
-pub const TRANSFER_SETTLE_POLL_MS: i64 = 100;
+pub const TRANSFER_SETTLE_POLL_MS: i64 = 200;
 /// 人物停稳等待上限（毫秒）；超时后按推算位置继续，避免识别失败时卡死。
 pub const TRANSFER_SETTLE_TIMEOUT_MS: i64 = 1_500;
 /// 单个传送步骤内最多右键寻路次数，覆盖跨地图长距离（每次仅移动 2 格）。
@@ -139,6 +139,7 @@ struct PendingInput {
     click: Option<MapPoint>,
     events: Vec<InputEvent>,
     stage_kind: StageKind,
+    transfer_pathfind: bool,
     last_move_at_ms: Option<i64>,
     settle_last_position: Option<MapPoint>,
     settle_next_poll_ms: Option<i64>,
@@ -232,11 +233,13 @@ impl ExecutionDriver {
                     click,
                     events,
                     stage_kind,
+                    transfer_pathfind,
                 } => {
                     self.pending_input = Some(PendingInput {
                         click,
                         events,
                         stage_kind,
+                        transfer_pathfind,
                         last_move_at_ms: None,
                         settle_last_position: None,
                         settle_next_poll_ms: None,
@@ -377,9 +380,10 @@ impl ExecutionDriver {
                     world.set_feedback(ExecutionFeedback::InputDone(Err(reason)));
                     return true;
                 }
-                // 游戏每次右键只移动 2 格；先按点击的中间点更新估算位置，
+                // 游戏每次右键沿点击方向移动 2 个地图格；按方向预测本次落点，
                 // 下一次移动前再用识别到的真实坐标校正并检测障碍。
-                world.update_estimated_position(waypoint);
+                let predicted = predicted_after_move(origin, waypoint);
+                world.update_estimated_position(predicted);
                 pending.last_move_at_ms = Some(now_ms);
                 pending.settle_last_position = None;
                 pending.settle_next_poll_ms = None;
@@ -387,7 +391,7 @@ impl ExecutionDriver {
                 pending.last_click_kind = Some(kind);
                 pending.move_clicks += 1;
                 if let Some(target) = pending.click {
-                    let remaining = map_distance(waypoint, target);
+                    let remaining = map_distance(predicted, target);
                     if pending.move_clicks == 1 {
                         let step_label = transfer_step_label(world);
                         world.emit(
@@ -415,7 +419,7 @@ impl ExecutionDriver {
                                 level: super::event::EventLevel::Info,
                                 message: format!(
                                     "{step_label}传送寻路：已移动 {} 次，当前位置 ({}, {})，距离 {:.0} 格",
-                                    pending.move_clicks, waypoint.x, waypoint.y, remaining
+                                    pending.move_clicks, predicted.x, predicted.y, remaining
                                 ),
                             },
                         );
@@ -438,6 +442,7 @@ impl ExecutionDriver {
         now_ms: i64,
     ) -> Result<ActionPlan, String> {
         if pending.stage_kind == StageKind::Transfer
+            && pending.transfer_pathfind
             && let Some(target) = pending.click
         {
             if let Some(last_move_at) = pending.last_move_at_ms {
@@ -699,6 +704,39 @@ fn next_move_waypoint(
         side = next_detour_side(side);
     }
     (anchor, MoveKind::Detour)
+}
+
+/// 根据点击方向预测右键一次移动后的落点：沿 8 方向前进 2 个地图格。
+fn predicted_after_move(current: MapPoint, waypoint: MapPoint) -> MapPoint {
+    let dx = i64::from(waypoint.x) - i64::from(current.x);
+    let dy = i64::from(waypoint.y) - i64::from(current.y);
+    if dx == 0 && dy == 0 {
+        return current;
+    }
+    let sx = dx.signum();
+    let sy = dy.signum();
+    let adx = dx.abs();
+    let ady = dy.abs();
+    let (step_x, step_y) = if adx == 0 {
+        (0, sy)
+    } else if ady == 0 {
+        (sx, 0)
+    } else {
+        // 按屏幕方向（横向 72px、纵向 48px）判断 8 方向中的横向/纵向/斜向。
+        let screen_x = adx * 3;
+        let screen_y = ady * 2;
+        if screen_y * 5 <= screen_x * 2 {
+            (sx, 0)
+        } else if screen_x * 5 <= screen_y * 2 {
+            (0, sy)
+        } else {
+            (sx, sy)
+        }
+    };
+    MapPoint::new(
+        (i64::from(current.x) + step_x * 2).max(0) as u32,
+        (i64::from(current.y) + step_y * 2).max(0) as u32,
+    )
 }
 
 /// 地图格直线距离。

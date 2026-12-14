@@ -388,7 +388,7 @@ fn transfer_stage_uses_dead_reckoning_when_recognition_stops_returning_coordinat
         shotspace_lib::runtime::ExecutorTick::RoundCompleted { .. }
     ) {
         now += TRANSFER_MOVE_INTERVAL_MS;
-        assert!(now < 10_000, "寻路应在有限步内完成");
+        assert!(now < 30_000, "寻路应在有限步内完成");
     }
     let calls = input.calls();
     assert_eq!(
@@ -539,6 +539,52 @@ fn transfer_stage_detours_sideways_when_blocked_by_obstacle() {
 }
 
 #[test]
+fn transfer_dead_reckoning_predicts_two_map_steps_in_click_direction() {
+    let input = RecordingInput::new();
+    let mut players = vec![Some((100, 100))];
+    players.extend(vec![None; 40]);
+    let snapshot = ScriptedSnapshot::new(players);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 108, 104)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    let first_waypoint = screen_for(MapPoint::new(100, 100), MapPoint::new(101, 101));
+    assert_eq!(input.calls(), vec![InputCall::Right(first_waypoint)]);
+
+    let mut now = 0;
+    while input
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, InputCall::Right(_)))
+        .count()
+        < 2
+    {
+        now += 50;
+        let _ = executor.tick(now, noexcept());
+        assert!(now < 10_000, "超时后应按推算位置继续寻路");
+    }
+    let calls = input.calls();
+    assert_eq!(
+        calls.last(),
+        Some(&InputCall::Right(screen_for(
+            MapPoint::new(102, 102),
+            MapPoint::new(104, 102)
+        ))),
+        "斜向点击一次移动 2 个地图格到 (102,102)，而不是点击点 (101,101)"
+    );
+}
+
+#[test]
 fn transfer_stage_waits_until_character_stops_before_next_click() {
     let input = RecordingInput::new();
     let snapshot = ScriptedSnapshot::new(vec![
@@ -609,7 +655,7 @@ fn transfer_pathfinding_completes_for_distances_far_beyond_64_clicks() {
     )]);
     let mut executor = executor_with(plan, &input, snapshot);
     let mut completed = false;
-    for now in (0..=30_000).step_by(50) {
+    for now in (0..=120_000).step_by(50) {
         if matches!(
             executor.tick(now, noexcept()),
             shotspace_lib::runtime::ExecutorTick::RoundCompleted { .. }
@@ -1336,6 +1382,51 @@ fn transfer_ignores_implausible_ocr_jump_while_dead_reckoning() {
         input.targets().last(),
         Some(&screen_for(MapPoint::new(102, 100), MapPoint::new(110, 100))),
         "目标地图坐标保持固定，镜头变化后只改变其屏幕投影"
+    );
+}
+
+#[test]
+fn transfer_dialog_step_clicks_directly_without_pathfinding_or_movement() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![Some((100, 100))]);
+    let dialog_step = Step {
+        id: "step-2".into(),
+        name: "点击弹窗-第二大陆".into(),
+        coordinate: Some(Point { x: 108, y: 100 }),
+        delay_ms: None,
+        input: None,
+    };
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 101, 100), dialog_step],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::RoundCompleted {
+            route_id: "r1".into(),
+            round: 1,
+        }
+    );
+    let calls = input.calls();
+    assert_eq!(
+        calls,
+        vec![
+            InputCall::Left(screen_for(MapPoint::new(100, 100), MapPoint::new(101, 100))),
+            InputCall::Left(screen_for(MapPoint::new(100, 100), MapPoint::new(108, 100))),
+        ],
+        "弹窗选项坐标属于界面点击，不应触发传送寻路移动"
+    );
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, InputCall::Right(_) | InputCall::Move(_))),
+        "弹窗步骤不应出现右键寻路移动"
     );
 }
 

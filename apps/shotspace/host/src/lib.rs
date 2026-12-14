@@ -52,12 +52,13 @@ pub fn run() {
                 .resource_dir()
                 .ok()
                 .map(|dir| dir.join("resources").join("ocr"))
-                .filter(|dir| dir.join("ppocrv6_tiny_det.rten").exists())
+                .filter(|dir| ocr::has_ocr_models(dir))
                 .unwrap_or(manifest_ocr);
+            let (det_model, rec_model, dict_model) = ocr::select_model_paths(&ocr_dir);
             let ocr_pool = ocr::OcrPool::new(
-                ocr_dir.join("ppocrv6_tiny_det.rten"),
-                ocr_dir.join("ppocrv6_tiny_rec.rten"),
-                ocr_dir.join("ppocrv6_dict.txt"),
+                det_model,
+                rec_model,
+                dict_model,
                 ocr::DEFAULT_POOL_SIZE,
             );
             app.manage(ocr_pool.clone());

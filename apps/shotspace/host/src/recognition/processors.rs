@@ -74,7 +74,7 @@ impl PlayerCoordinateProcessor {
     /// 转换 `X:Y` 格式的坐标文本。
     pub fn convert(&self, parsed_text: &str) -> Result<MapPoint, String> {
         let trimmed = parsed_text.trim();
-        let mut parts = trimmed.split([':', '：']);
+        let mut parts = trimmed.split([':', '：', ',', '，']);
         let x = parts.next().and_then(parse_coordinate_number);
         let y = parts.next().and_then(parse_coordinate_number);
         match (x, y, parts.next()) {
@@ -89,7 +89,13 @@ fn parse_coordinate_number(part: &str) -> Option<u32> {
     if trimmed.is_empty() || !trimmed.chars().all(|character| character.is_ascii_digit()) {
         return None;
     }
-    trimmed.parse().ok()
+    // OCR 偶尔会在三位坐标后多粘一位数字；四位数按前三位截断。
+    let normalized = if trimmed.len() >= 4 {
+        &trimmed[..3]
+    } else {
+        trimmed
+    };
+    normalized.parse().ok()
 }
 
 #[cfg(test)]
@@ -202,6 +208,22 @@ mod tests {
         assert_eq!(
             PlayerCoordinateProcessor.convert(" 333 ： 337 "),
             Ok(MapPoint::new(333, 337))
+        );
+    }
+
+    #[test]
+    fn truncates_four_digit_coordinate_components_to_first_three_digits() {
+        assert_eq!(
+            PlayerCoordinateProcessor.convert("129:1682"),
+            Ok(MapPoint::new(129, 168))
+        );
+        assert_eq!(
+            PlayerCoordinateProcessor.convert("1682:158"),
+            Ok(MapPoint::new(168, 158))
+        );
+        assert_eq!(
+            PlayerCoordinateProcessor.convert("1682:1585"),
+            Ok(MapPoint::new(168, 158))
         );
     }
 

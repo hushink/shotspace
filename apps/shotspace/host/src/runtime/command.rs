@@ -27,6 +27,8 @@ pub enum RuntimeCommand {
         events: Vec<InputEvent>,
         /// 所属环节类型，用于区分传送寻路与挂机直点。
         stage_kind: StageKind,
+        /// 该步骤是否允许传送寻路移动（弹窗/选项等界面点击步骤直接执行）。
+        transfer_pathfind: bool,
     },
 }
 

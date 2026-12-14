@@ -198,6 +198,10 @@ pub const CLICK_HOLD_MS: u64 = 30;
 pub const CURSOR_SETTLE_MS: u64 = 50;
 /// 传送寻路长按鼠标右键的时长（毫秒）：按下保持后再释放。
 pub const TRANSFER_MOVE_HOLD_MS: u64 = 50;
+/// 传送寻路双击右键：单次按下保持时长（毫秒）。
+pub const TRANSFER_MOVE_CLICK_HOLD_MS: u64 = 30;
+/// 传送寻路双击右键：两次点击之间的间隔（毫秒）。
+pub const TRANSFER_MOVE_DOUBLE_CLICK_GAP_MS: u64 = 50;
 
 /// 长按点击的步骤：移动/标记 → 按下 → 等待 → 松开。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -231,6 +235,29 @@ pub(crate) fn run_held_click_with_settle(
     action(HeldClickStep::Press)?;
     wait(hold_ms);
     action(HeldClickStep::Release)
+}
+
+/// 执行一次双击序列：光标落位后连续按下/松开两次，用于寻路移动。
+pub(crate) fn run_double_click_with_settle(
+    settle_ms: u64,
+    hold_ms: u64,
+    gap_ms: u64,
+    mut action: impl FnMut(HeldClickStep) -> Result<(), String>,
+    mut wait: impl FnMut(u64),
+) -> Result<(), String> {
+    action(HeldClickStep::Move)?;
+    if settle_ms > 0 {
+        wait(settle_ms);
+    }
+    for click_index in 0..2 {
+        action(HeldClickStep::Press)?;
+        wait(hold_ms);
+        action(HeldClickStep::Release)?;
+        if click_index == 0 {
+            wait(gap_ms);
+        }
+    }
+    Ok(())
 }
 
 /// 生产输入注入：基于 enigo（SendInput），并跟踪按下未抬起的按键以便急停释放。
@@ -334,6 +361,61 @@ impl EnigoInputDriver {
             |milliseconds| std::thread::sleep(Duration::from_millis(milliseconds)),
         )
     }
+
+    fn double_click_button_with_hold(
+        &self,
+        point: ScreenPoint,
+        button: Button,
+        marker_kind: InputMarkerKind,
+        hold_ms: u64,
+        gap_ms: u64,
+    ) -> Result<(), String> {
+        let mut enigo = self
+            .enigo
+            .lock()
+            .map_err(|_| "输入驱动锁不可用".to_string())?;
+        let debug_overlay = self.debug_overlay.as_ref();
+        let pressed_buttons = &self.pressed_buttons;
+        run_double_click_with_settle(
+            CURSOR_SETTLE_MS,
+            hold_ms,
+            gap_ms,
+            |step| match step {
+                HeldClickStep::Move => {
+                    enigo
+                        .move_mouse(point.x, point.y, Coordinate::Abs)
+                        .map_err(|error| error.to_string())?;
+                    if let Some(overlay) = debug_overlay {
+                        overlay.mark(point, marker_kind);
+                    }
+                    Ok(())
+                }
+                HeldClickStep::Press => {
+                    enigo
+                        .button(button, Direction::Press)
+                        .map_err(|error| error.to_string())?;
+                    if let Ok(mut held) = pressed_buttons.lock()
+                        && !held.contains(&button)
+                    {
+                        held.push(button);
+                    }
+                    Ok(())
+                }
+                HeldClickStep::Release => {
+                    let result = enigo
+                        .button(button, Direction::Release)
+                        .map_err(|error| error.to_string());
+                    if result.is_ok()
+                        && let Ok(mut held) = pressed_buttons.lock()
+                    {
+                        held.retain(|held_button| held_button != &button);
+                    }
+                    result
+                }
+            },
+            |milliseconds| std::thread::sleep(Duration::from_millis(milliseconds)),
+        )
+    }
 }
 
 impl InputDriver for EnigoInputDriver {
@@ -360,12 +442,13 @@ impl InputDriver for EnigoInputDriver {
     }
 
     fn transfer_move_click(&self, point: ScreenPoint) -> Result<(), String> {
-        // 远距离寻路移动：长按鼠标右键 50ms 后释放（可按实际手感调整常量）。
-        self.click_button_with_hold(
+        // 远距离寻路移动：改为双击鼠标右键一次（长按 50ms 走得太快不可控）。
+        self.double_click_button_with_hold(
             point,
             Button::Right,
             InputMarkerKind::Right,
-            TRANSFER_MOVE_HOLD_MS,
+            TRANSFER_MOVE_CLICK_HOLD_MS,
+            TRANSFER_MOVE_DOUBLE_CLICK_GAP_MS,
         )
     }
 
@@ -611,6 +694,43 @@ mod tests {
         assert_eq!(
             *events.borrow(),
             vec!["move", "press", "hold:50", "release"]
+        );
+    }
+
+    #[test]
+    fn transfer_move_double_clicks_right_after_cursor_settle() {
+        let events = std::cell::RefCell::new(Vec::<String>::new());
+        let result = run_double_click_with_settle(
+            CURSOR_SETTLE_MS,
+            TRANSFER_MOVE_CLICK_HOLD_MS,
+            TRANSFER_MOVE_DOUBLE_CLICK_GAP_MS,
+            |step| {
+                events.borrow_mut().push(
+                    match step {
+                        HeldClickStep::Move => "move",
+                        HeldClickStep::Press => "press",
+                        HeldClickStep::Release => "release",
+                    }
+                    .to_string(),
+                );
+                Ok(())
+            },
+            |milliseconds| events.borrow_mut().push(format!("wait:{milliseconds}")),
+        );
+        assert!(result.is_ok());
+        assert_eq!(
+            *events.borrow(),
+            vec![
+                "move",
+                "wait:50",
+                "press",
+                "wait:30",
+                "release",
+                "wait:50",
+                "press",
+                "wait:30",
+                "release",
+            ]
         );
     }
 

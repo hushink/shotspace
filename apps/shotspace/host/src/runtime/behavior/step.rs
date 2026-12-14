@@ -130,6 +130,14 @@ impl StepNode {
             || (stage_index == resume_index && self.step_index < world.resume_step_index)
     }
 
+    /// 弹窗/选项/确认类步骤是界面点击，不应触发传送寻路移动。
+    fn is_dialog_click(&self) -> bool {
+        let name = self.step.name.trim();
+        ["弹窗", "对话框", "选项", "确认", "取消"]
+            .iter()
+            .any(|keyword| name.contains(keyword))
+    }
+
     fn after_snapshot(&mut self, ctx: &mut Context<'_, ExecutionWorld>, now_ms: i64) -> Status {
         match ctx.world().take_feedback() {
             Some(ExecutionFeedback::SnapshotReady) => {}
@@ -148,10 +156,14 @@ impl StepNode {
             .coordinate
             .map(|point| MapPoint::new(point.x, point.y));
         let events = self.step.input.clone().unwrap_or_default();
+        let transfer_pathfind = self.stage_kind == StageKind::Transfer
+            && events.is_empty()
+            && !self.is_dialog_click();
         ctx.world().commands.push(RuntimeCommand::InjectInput {
             click,
             events,
             stage_kind: self.stage_kind,
+            transfer_pathfind,
         });
         self.phase = StepPhase::WaitingInput;
         Status::Running
