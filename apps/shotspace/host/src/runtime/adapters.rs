@@ -3,9 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use enigo::{Button, Direction, Enigo, Key, Keyboard, Settings};
-#[cfg(not(target_os = "windows"))]
-use enigo::{Coordinate, Mouse};
+use enigo::{Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
 use image::RgbaImage;
 use legend_coords::ScreenPoint;
 
@@ -170,128 +168,16 @@ impl EnigoInputDriver {
     }
 
     fn click_button(&self, point: ScreenPoint, button: Button) -> Result<(), String> {
-        #[cfg(target_os = "windows")]
-        {
-            let _ = &self.enigo;
-            send_mouse_click(point, button)
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let mut enigo = self
-                .enigo
-                .lock()
-                .map_err(|_| "输入驱动锁不可用".to_string())?;
-            enigo
-                .move_mouse(point.x, point.y, Coordinate::Abs)
-                .map_err(|error| error.to_string())?;
-            enigo
-                .button(button, Direction::Click)
-                .map_err(|error| error.to_string())
-        }
-    }
-}
-
-/// 在 Windows 上通过 SendInput 把全局屏幕坐标换算到整个虚拟桌面并注入移动/点击，
-/// 支持副屏、负坐标与 DPI 缩放，避免 enigo 只按主屏尺寸归一化导致点击偏移。
-#[cfg(target_os = "windows")]
-fn send_mouse_click(point: ScreenPoint, button: Button) -> Result<(), String> {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{
-        MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK,
-    };
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-        SM_YVIRTUALSCREEN,
-    };
-
-    let left = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
-    let top = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
-    let width = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) }.max(1);
-    let height = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) }.max(1);
-    let dx = normalize_virtual_axis(point.x.saturating_sub(left), width);
-    let dy = normalize_virtual_axis(point.y.saturating_sub(top), height);
-    let move_flags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
-    send_mouse_inputs(&[mouse_input(dx, dy, move_flags)])?;
-    let (down, up) = mouse_button_flags(button)?;
-    send_mouse_inputs(&[mouse_input(0, 0, down), mouse_input(0, 0, up)])
-}
-
-#[cfg(target_os = "windows")]
-fn send_mouse_button(button: Button, pressed: bool) -> Result<(), String> {
-    let (down, up) = mouse_button_flags(button)?;
-    send_mouse_inputs(&[mouse_input(0, 0, if pressed { down } else { up })])
-}
-
-fn normalize_virtual_axis(offset: i32, size: i32) -> i32 {
-    let max = i64::from(size.max(1)) - 1;
-    if max <= 0 {
-        return 0;
-    }
-    let offset = i64::from(offset).clamp(0, max);
-    ((offset * 65_535 + max / 2) / max).clamp(0, 65_535) as i32
-}
-
-#[cfg(target_os = "windows")]
-fn mouse_input(
-    dx: i32,
-    dy: i32,
-    flags: windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS,
-) -> windows::Win32::UI::Input::KeyboardAndMouse::INPUT {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_0, INPUT_MOUSE, MOUSEINPUT};
-
-    INPUT {
-        r#type: INPUT_MOUSE,
-        Anonymous: INPUT_0 {
-            mi: MOUSEINPUT {
-                dx,
-                dy,
-                mouseData: 0,
-                dwFlags: flags,
-                time: 0,
-                dwExtraInfo: 0,
-            },
-        },
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn send_mouse_inputs(
-    inputs: &[windows::Win32::UI::Input::KeyboardAndMouse::INPUT],
-) -> Result<(), String> {
-    use windows::Win32::UI::Input::KeyboardAndMouse::SendInput;
-
-    let size = i32::try_from(std::mem::size_of::<
-        windows::Win32::UI::Input::KeyboardAndMouse::INPUT,
-    >())
-    .map_err(|error| error.to_string())?;
-    let sent = unsafe { SendInput(inputs, size) };
-    if sent as usize != inputs.len() {
-        return Err(format!(
-            "鼠标输入注入失败：{}",
-            std::io::Error::last_os_error()
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "windows")]
-fn mouse_button_flags(
-    button: Button,
-) -> Result<
-    (
-        windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS,
-        windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS,
-    ),
-    String,
-> {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{
-        MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
-        MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-    };
-    match button {
-        Button::Left => Ok((MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)),
-        Button::Middle => Ok((MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP)),
-        Button::Right => Ok((MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)),
-        _ => Err(format!("不支持的鼠标按键：{button:?}")),
+        let mut enigo = self
+            .enigo
+            .lock()
+            .map_err(|_| "输入驱动锁不可用".to_string())?;
+        enigo
+            .move_mouse(point.x, point.y, Coordinate::Abs)
+            .map_err(|error| error.to_string())?;
+        enigo
+            .button(button, Direction::Click)
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -338,15 +224,12 @@ impl InputDriver for EnigoInputDriver {
             MouseButton::Middle => Button::Middle,
             MouseButton::Right => Button::Right,
         };
-        #[cfg(target_os = "windows")]
-        send_mouse_button(button, pressed)?;
-        #[cfg(not(target_os = "windows"))]
+        let direction = if pressed {
+            Direction::Press
+        } else {
+            Direction::Release
+        };
         {
-            let direction = if pressed {
-                Direction::Press
-            } else {
-                Direction::Release
-            };
             let mut enigo = self
                 .enigo
                 .lock()
@@ -377,20 +260,11 @@ impl InputDriver for EnigoInputDriver {
                     }
                 }
             }
-            #[cfg(not(target_os = "windows"))]
             if let Ok(mut buttons) = self.pressed_buttons.lock() {
                 for button in buttons.drain(..) {
                     if let Err(error) = enigo.button(button, Direction::Release) {
                         first_error.get_or_insert(error.to_string());
                     }
-                }
-            }
-        }
-        #[cfg(target_os = "windows")]
-        if let Ok(mut buttons) = self.pressed_buttons.lock() {
-            for button in buttons.drain(..) {
-                if let Err(error) = send_mouse_button(button, false) {
-                    first_error.get_or_insert(error);
                 }
             }
         }
@@ -518,16 +392,5 @@ mod tests {
                 .ensure_foreground("not-a-handle")
                 .is_err()
         );
-    }
-
-    #[test]
-    fn normalizes_global_coordinates_into_virtual_desktop_range() {
-        assert_eq!(normalize_virtual_axis(0, 1920), 0);
-        assert_eq!(normalize_virtual_axis(1919, 1920), 65_535);
-        assert_eq!(normalize_virtual_axis(1, 1), 0);
-        assert_eq!(normalize_virtual_axis(-100, 1920), 0);
-        assert_eq!(normalize_virtual_axis(5000, 1920), 65_535);
-        assert!(normalize_virtual_axis(960, 1920) > 32_000);
-        assert!(normalize_virtual_axis(960, 1920) < 34_000);
     }
 }
