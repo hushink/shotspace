@@ -194,6 +194,8 @@ impl ForegroundGuard for WindowsForegroundGuard {
 
 /// 普通点击按住时长（毫秒），避免游戏漏掉同一批 SendInput 里的瞬时按下/抬起。
 pub const CLICK_HOLD_MS: u64 = 30;
+/// 光标移动到目标点后到按下鼠标前的停稳时间（毫秒），确保游戏先处理光标位置。
+pub const CURSOR_SETTLE_MS: u64 = 50;
 /// 传送寻路长按鼠标右键的时长（毫秒）：按下保持后再释放。
 pub const TRANSFER_MOVE_HOLD_MS: u64 = 50;
 
@@ -206,12 +208,26 @@ pub(crate) enum HeldClickStep {
 }
 
 /// 执行一次长按点击序列，便于单元测试验证时序。
+#[cfg(test)]
 pub(crate) fn run_held_click(
+    hold_ms: u64,
+    action: impl FnMut(HeldClickStep) -> Result<(), String>,
+    wait: impl FnMut(u64),
+) -> Result<(), String> {
+    run_held_click_with_settle(0, hold_ms, action, wait)
+}
+
+/// 执行一次长按点击序列：先让光标落位，再按下、保持、松开。
+pub(crate) fn run_held_click_with_settle(
+    settle_ms: u64,
     hold_ms: u64,
     mut action: impl FnMut(HeldClickStep) -> Result<(), String>,
     mut wait: impl FnMut(u64),
 ) -> Result<(), String> {
     action(HeldClickStep::Move)?;
+    if settle_ms > 0 {
+        wait(settle_ms);
+    }
     action(HeldClickStep::Press)?;
     wait(hold_ms);
     action(HeldClickStep::Release)
@@ -279,7 +295,8 @@ impl EnigoInputDriver {
             .map_err(|_| "输入驱动锁不可用".to_string())?;
         let debug_overlay = self.debug_overlay.as_ref();
         let pressed_buttons = &self.pressed_buttons;
-        run_held_click(
+        run_held_click_with_settle(
+            CURSOR_SETTLE_MS,
             hold_ms,
             |step| match step {
                 HeldClickStep::Move => {
@@ -594,6 +611,33 @@ mod tests {
         assert_eq!(
             *events.borrow(),
             vec!["move", "press", "hold:50", "release"]
+        );
+    }
+
+    #[test]
+    fn held_click_settles_cursor_before_pressing_button() {
+        let events = std::cell::RefCell::new(Vec::<String>::new());
+        let result = run_held_click_with_settle(
+            CURSOR_SETTLE_MS,
+            TRANSFER_MOVE_HOLD_MS,
+            |step| {
+                events.borrow_mut().push(
+                    match step {
+                        HeldClickStep::Move => "move",
+                        HeldClickStep::Press => "press",
+                        HeldClickStep::Release => "release",
+                    }
+                    .to_string(),
+                );
+                Ok(())
+            },
+            |milliseconds| events.borrow_mut().push(format!("wait:{milliseconds}")),
+        );
+        assert!(result.is_ok());
+        assert!(CURSOR_SETTLE_MS >= 50);
+        assert_eq!(
+            *events.borrow(),
+            vec!["move", "wait:50", "press", "wait:50", "release"]
         );
     }
 }

@@ -190,7 +190,7 @@ fn screen_for(anchor: MapPoint, target: MapPoint) -> ScreenPoint {
 }
 
 #[test]
-fn transfer_stage_right_clicks_until_within_six_tiles_then_clicks_target() {
+fn transfer_stage_right_clicks_until_within_four_tiles_then_clicks_target() {
     let input = RecordingInput::new();
     let snapshot = ScriptedSnapshot::new(vec![
         Some((100, 100)),
@@ -202,6 +202,8 @@ fn transfer_stage_right_clicks_until_within_six_tiles_then_clicks_target() {
         Some((106, 100)),
         Some((108, 100)),
         Some((108, 100)),
+        Some((110, 100)),
+        Some((110, 100)),
     ]);
     let plan = plan_with(vec![route(
         "r1",
@@ -240,6 +242,8 @@ fn transfer_stage_right_clicks_until_within_six_tiles_then_clicks_target() {
     let t6 = t5 + TRANSFER_SETTLE_POLL_MS;
     let t7 = t6 + TRANSFER_MOVE_INTERVAL_MS;
     let t8 = t7 + TRANSFER_SETTLE_POLL_MS;
+    let t9 = t8 + TRANSFER_MOVE_INTERVAL_MS;
+    let t10 = t9 + TRANSFER_SETTLE_POLL_MS;
 
     let right_count = |input: &RecordingInput| {
         input
@@ -279,19 +283,28 @@ fn transfer_stage_right_clicks_until_within_six_tiles_then_clicks_target() {
         shotspace_lib::runtime::ExecutorTick::Running
     );
     assert_eq!(right_count(&input), 4);
-    assert!(
-        !input
-            .calls()
-            .iter()
-            .any(|call| matches!(call, InputCall::Left(_))),
-        "仍在寻路时不应点击目标"
-    );
     assert_eq!(
         executor.tick(t7, noexcept()),
         shotspace_lib::runtime::ExecutorTick::Running
     );
     assert_eq!(
         executor.tick(t8, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(right_count(&input), 5);
+    assert!(
+        !input
+            .calls()
+            .iter()
+            .any(|call| matches!(call, InputCall::Left(_))),
+        "距离仍大于 4 格时不应点击目标"
+    );
+    assert_eq!(
+        executor.tick(t9, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        executor.tick(t10, noexcept()),
         shotspace_lib::runtime::ExecutorTick::RoundCompleted {
             route_id: "r1".into(),
             round: 1,
@@ -301,14 +314,14 @@ fn transfer_stage_right_clicks_until_within_six_tiles_then_clicks_target() {
     assert_eq!(
         calls.last(),
         Some(&InputCall::Left(screen_for(
-            MapPoint::new(108, 100),
+            MapPoint::new(110, 100),
             MapPoint::new(114, 100)
         )))
     );
 }
 
 #[test]
-fn transfer_stage_stops_immediately_when_target_is_within_six_tiles() {
+fn transfer_stage_stops_immediately_when_target_is_within_four_tiles() {
     let input = RecordingInput::new();
     let snapshot = ScriptedSnapshot::new(vec![Some((100, 100))]);
     let plan = plan_with(vec![route(
@@ -316,7 +329,7 @@ fn transfer_stage_stops_immediately_when_target_is_within_six_tiles() {
         vec![stage(
             "s1",
             StageKind::Transfer,
-            vec![coordinate_step("step-1", 106, 100)],
+            vec![coordinate_step("step-1", 104, 100)],
         )],
     )]);
     let mut executor = executor_with(plan, &input, snapshot);
@@ -332,7 +345,7 @@ fn transfer_stage_stops_immediately_when_target_is_within_six_tiles() {
         input.calls(),
         vec![InputCall::Left(screen_for(
             MapPoint::new(100, 100),
-            MapPoint::new(106, 100)
+            MapPoint::new(104, 100)
         ))]
     );
 }
@@ -354,7 +367,7 @@ fn transfer_stage_uses_dead_reckoning_when_recognition_stops_returning_coordinat
     )]);
     let mut executor = executor_with(plan, &input, snapshot);
 
-    // 第一步在 6 格内直接左键，并记住人物位置 (100,100)；
+    // 第一步在 4 格内直接左键，并记住人物位置 (100,100)；
     // 第二步识别不到坐标，仍按已记住位置向右寻路。
     assert_eq!(
         executor.tick(0, noexcept()),
@@ -381,7 +394,7 @@ fn transfer_stage_uses_dead_reckoning_when_recognition_stops_returning_coordinat
     assert_eq!(
         calls.last(),
         Some(&InputCall::Left(screen_for(
-            MapPoint::new(108, 100),
+            MapPoint::new(110, 100),
             MapPoint::new(114, 100)
         )))
     );
@@ -580,7 +593,7 @@ fn transfer_stage_waits_until_character_stops_before_next_click() {
 fn transfer_pathfinding_completes_for_distances_far_beyond_64_clicks() {
     let input = RecordingInput::new();
     let mut player_positions = vec![Some((100, 100))];
-    for step in 1..=67u32 {
+    for step in 1..=68u32 {
         let position = Some((100 + step * 2, 100));
         player_positions.push(position);
         player_positions.push(position);
@@ -611,11 +624,11 @@ fn transfer_pathfinding_completes_for_distances_far_beyond_64_clicks() {
         .into_iter()
         .filter(|call| matches!(call, InputCall::Right(_)))
         .count();
-    assert_eq!(rights, 67);
+    assert_eq!(rights, 68);
     assert_eq!(
         input.calls().last(),
         Some(&InputCall::Left(screen_for(
-            MapPoint::new(234, 100),
+            MapPoint::new(236, 100),
             MapPoint::new(240, 100)
         )))
     );
@@ -1327,7 +1340,7 @@ fn transfer_ignores_implausible_ocr_jump_while_dead_reckoning() {
 }
 
 #[test]
-fn transfer_stage_marks_fixed_target_when_within_six_tiles() {
+fn transfer_stage_marks_fixed_target_when_within_four_tiles() {
     let input = RecordingInput::new();
     let snapshot = ScriptedSnapshot::new(vec![Some((100, 100))]);
     let plan = plan_with(vec![route(
@@ -1335,7 +1348,7 @@ fn transfer_stage_marks_fixed_target_when_within_six_tiles() {
         vec![stage(
             "s1",
             StageKind::Transfer,
-            vec![coordinate_step("step-1", 106, 100)],
+            vec![coordinate_step("step-1", 104, 100)],
         )],
     )]);
     let mut executor = executor_with(plan, &input, snapshot);
@@ -1351,12 +1364,12 @@ fn transfer_stage_marks_fixed_target_when_within_six_tiles() {
         input.calls(),
         vec![InputCall::Left(screen_for(
             MapPoint::new(100, 100),
-            MapPoint::new(106, 100)
+            MapPoint::new(104, 100)
         ))]
     );
     assert_eq!(
         input.targets(),
-        vec![screen_for(MapPoint::new(100, 100), MapPoint::new(106, 100))],
-        "距离进入 6 格后执行目标点击时也应标出目标位置"
+        vec![screen_for(MapPoint::new(100, 100), MapPoint::new(104, 100))],
+        "距离进入 4 格后执行目标点击时也应标出目标位置"
     );
 }

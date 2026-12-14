@@ -19,8 +19,8 @@ use super::world::{ExecutionWorld, snapshot_position};
 /// 默认步骤级租约上限（毫秒）。
 pub const DEFAULT_LEASE_DURATION_MS: i64 = 5_000;
 
-/// 传送环节：目标距离大于该值（地图格）时先自动寻路靠近。
-pub const TRANSFER_APPROACH_DISTANCE: f64 = 6.0;
+/// 传送环节：目标距离大于该值（地图格）时先自动寻路靠近，进入 4 格后执行原步骤动作。
+pub const TRANSFER_APPROACH_DISTANCE: f64 = 4.0;
 /// 当前游戏每次右键点击只移动 2 个地图格。
 pub const TRANSFER_STEP_TILES: f64 = 2.0;
 /// 右键移动后的最小等待时间（毫秒），之后开始轮询人物是否停稳。
