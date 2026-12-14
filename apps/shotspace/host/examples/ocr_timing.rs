@@ -85,11 +85,16 @@ fn main() -> Result<(), String> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("resources")
         .join("ocr");
+    let pool_size = std::env::var("OCR_POOL_SIZE")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(DEFAULT_POOL_SIZE);
+    println!("OCR 池容量：{pool_size}");
     let pool = OcrPool::new(
         root.join("ppocrv6_tiny_det.rten"),
         root.join("ppocrv6_tiny_rec.rten"),
         root.join("ppocrv6_dict.txt"),
-        DEFAULT_POOL_SIZE,
+        pool_size,
     );
 
     let spec = RoiSpec::new("characterPosition", target.roi);
