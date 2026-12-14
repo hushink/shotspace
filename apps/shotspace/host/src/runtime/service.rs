@@ -36,6 +36,48 @@ const TICK_INTERVAL_MS: u64 = 50;
 const STATUS_EMIT_INTERVAL_MS: u64 = 200;
 /// 方案自动刷新间隔（秒）。
 const PLAN_RELOAD_INTERVAL_SECS: u64 = 2;
+/// 恢复运行后忽略真实用户输入的宽限时间（毫秒），避免“点击继续”本身再次触发暂停。
+const USER_INPUT_GRACE_MS: i64 = 1_000;
+
+struct InterventionGate {
+    previous_state: Option<RuntimeState>,
+    ignore_user_until_ms: i64,
+}
+
+impl InterventionGate {
+    fn new() -> Self {
+        Self {
+            previous_state: None,
+            ignore_user_until_ms: 0,
+        }
+    }
+
+    fn observe_state(&mut self, state: RuntimeState, now_ms: i64) {
+        let resumed = self.previous_state.is_some_and(|previous| {
+            previous != state
+                && matches!(
+                    previous,
+                    RuntimeState::Paused
+                        | RuntimeState::Stopped
+                        | RuntimeState::Stopping
+                        | RuntimeState::Pausing
+                        | RuntimeState::Error
+                )
+                && state == RuntimeState::Running
+        });
+        if resumed {
+            self.ignore_user_until_ms = now_ms.saturating_add(USER_INPUT_GRACE_MS);
+        }
+        self.previous_state = Some(state);
+    }
+
+    fn allows(&self, reason: InterventionReason, now_ms: i64) -> bool {
+        match reason {
+            InterventionReason::EmergencyHotkey => true,
+            InterventionReason::UserInput => now_ms >= self.ignore_user_until_ms,
+        }
+    }
+}
 
 /// 组装生产适配器并启动后台运行时循环与人为干预监听。
 pub fn start_runtime(
@@ -75,6 +117,13 @@ pub fn start_runtime(
     let (intervention_tx, intervention_rx) = mpsc::sync_channel::<InterventionReason>(1);
     if let Err(error) = spawn_intervention_watcher(intervention_tx) {
         eprintln!("运行时人为干预监听启动失败：{error}");
+        if let Ok(mut manager) = shared.lock() {
+            manager.notify(
+                system_now_ms(),
+                EventLevel::Warn,
+                format!("人为干预监听不可用：{error}"),
+            );
+        }
     }
 
     let loop_shared = Arc::clone(&shared);
@@ -97,6 +146,7 @@ fn runtime_loop(
 ) {
     let mut last_status_emit = Instant::now() - Duration::from_secs(1);
     let mut last_plan_reload = Instant::now() - Duration::from_secs(PLAN_RELOAD_INTERVAL_SECS);
+    let mut gate = InterventionGate::new();
 
     loop {
         std::thread::sleep(Duration::from_millis(TICK_INTERVAL_MS));
@@ -118,9 +168,14 @@ fn runtime_loop(
             let Ok(mut manager) = runtime.lock() else {
                 continue;
             };
+            let current_state = manager.status().state;
+            gate.observe_state(current_state, now_ms);
             if let Some(reason) = intervention {
-                let was_running = manager.status().state == RuntimeState::Running;
-                if manager.pause_runtime(now_ms).is_ok() && was_running {
+                let was_running = current_state == RuntimeState::Running;
+                if gate.allows(reason, now_ms)
+                    && manager.pause_runtime(now_ms).is_ok()
+                    && was_running
+                {
                     let label = match reason {
                         InterventionReason::EmergencyHotkey => "全局急停热键",
                         InterventionReason::UserInput => "检测到用户操作",
@@ -153,5 +208,30 @@ fn runtime_loop(
             let _ = app.emit(RUNTIME_STATUS_EVENT, &status);
             last_status_emit = Instant::now();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn intervention_gate_suppresses_user_input_right_after_resume() {
+        let mut gate = InterventionGate::new();
+        gate.observe_state(RuntimeState::Paused, 100);
+        gate.observe_state(RuntimeState::Running, 200);
+
+        assert!(!gate.allows(InterventionReason::UserInput, 300));
+        assert!(gate.allows(InterventionReason::EmergencyHotkey, 300));
+        assert!(gate.allows(InterventionReason::UserInput, 1_200));
+    }
+
+    #[test]
+    fn intervention_gate_accepts_user_input_while_running_normally() {
+        let mut gate = InterventionGate::new();
+        gate.observe_state(RuntimeState::Running, 0);
+        gate.observe_state(RuntimeState::Running, 100);
+
+        assert!(gate.allows(InterventionReason::UserInput, 100));
     }
 }

@@ -114,12 +114,9 @@ where
                 let mut tasks = Vec::new();
                 let mut task_indices = Vec::new();
                 for (index, pending_item) in pending.iter().enumerate() {
-                    if let Ok(task) = self.build_task(
-                        plan,
-                        template_id,
-                        window_handle,
-                        &pending_item.config,
-                    ) {
+                    if let Ok(task) =
+                        self.build_task(plan, template_id, window_handle, &pending_item.config)
+                    {
                         tasks.push(task);
                         task_indices.push(index);
                     }
@@ -190,23 +187,13 @@ where
             roi.height as f32,
         );
         match &config.config {
-            RecognitionConfig::Number(_) | RecognitionConfig::Text(_) => Ok(self.ocr_task(
-                plan,
-                template_id,
-                window_handle,
-                item,
-                roi,
-                rect,
-            )),
+            RecognitionConfig::Number(_) | RecognitionConfig::Text(_) => {
+                Ok(self.ocr_task(plan, template_id, window_handle, item, roi, rect))
+            }
             RecognitionConfig::Boolean(recognition) => match &recognition.method {
-                BooleanRecognitionMethod::Ocr { .. } => Ok(self.ocr_task(
-                    plan,
-                    template_id,
-                    window_handle,
-                    item,
-                    roi,
-                    rect,
-                )),
+                BooleanRecognitionMethod::Ocr { .. } => {
+                    Ok(self.ocr_task(plan, template_id, window_handle, item, roi, rect))
+                }
                 BooleanRecognitionMethod::TemplateMatch(spec) => {
                     let template = self.templates.load_template(&spec.template_image)?;
                     let recognizer = TemplateMatchRecognizer::from_config(template, spec)?;
@@ -267,9 +254,7 @@ where
                 })
             }
             _ => {
-                let text = raw
-                    .text()
-                    .ok_or_else(|| "识别结果不是文本".to_string())?;
+                let text = raw.text().ok_or_else(|| "识别结果不是文本".to_string())?;
                 let value = evaluate(&config.config, text).map_err(|error| error.to_string())?;
                 Ok(evaluated_result(value))
             }
@@ -489,7 +474,10 @@ mod tests {
             if frames.len() > 1 {
                 frames.remove(0)
             } else {
-                frames.first().cloned().unwrap_or_else(|| Err("无帧".into()))
+                frames
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| Err("无帧".into()))
             }
         }
     }
@@ -549,7 +537,10 @@ mod tests {
             if responses.len() > 1 {
                 responses.remove(0)
             } else {
-                responses.first().cloned().unwrap_or_else(|| Ok(String::new()))
+                responses
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| Ok(String::new()))
             }
         }
     }
@@ -690,10 +681,7 @@ mod tests {
         let snapshot = recognizer.recognize_snapshot(
             &plan,
             &TemplateId::from("default"),
-            &[
-                RecognitionItemId::AutoGrind,
-                RecognitionItemId::AutoLoot,
-            ],
+            &[RecognitionItemId::AutoGrind, RecognitionItemId::AutoLoot],
             "0x1",
             "fp",
             &mut history,
@@ -770,10 +758,7 @@ mod tests {
             None,
         )]);
         let frames = TestFrames::with_image(base_image());
-        let ocr = ScriptedOcr::new(vec![
-            Err("OCR 忙".to_string()),
-            Ok("HP:10/20".into()),
-        ]);
+        let ocr = ScriptedOcr::new(vec![Err("OCR 忙".to_string()), Ok("HP:10/20".into())]);
         let recognizer = RuntimeRecognizer::new(
             frames.clone(),
             ocr.clone(),
@@ -895,10 +880,7 @@ mod tests {
         let snapshot = recognizer.recognize_snapshot(
             &plan,
             &TemplateId::from("default"),
-            &[
-                RecognitionItemId::Hp,
-                RecognitionItemId::AutoGrind,
-            ],
+            &[RecognitionItemId::Hp, RecognitionItemId::AutoGrind],
             "0x1",
             "fp",
             &mut history,

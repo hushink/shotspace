@@ -140,7 +140,9 @@ impl StepNode {
             .coordinate
             .map(|point| MapPoint::new(point.x, point.y));
         let events = self.step.input.clone().unwrap_or_default();
-        ctx.world().commands.push(RuntimeCommand::InjectInput { click, events });
+        ctx.world()
+            .commands
+            .push(RuntimeCommand::InjectInput { click, events });
         self.phase = StepPhase::WaitingInput;
         Status::Running
     }
@@ -206,7 +208,12 @@ impl StepNode {
         Status::Success
     }
 
-    fn fail(&mut self, ctx: &mut Context<'_, ExecutionWorld>, reason: String, now_ms: i64) -> Status {
+    fn fail(
+        &mut self,
+        ctx: &mut Context<'_, ExecutionWorld>,
+        reason: String,
+        now_ms: i64,
+    ) -> Status {
         self.failures = self.failures.saturating_add(1);
         let stage_id = self.stage_id.clone();
         let step_index = self.step_index;

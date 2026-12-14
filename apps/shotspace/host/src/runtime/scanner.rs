@@ -189,7 +189,11 @@ mod tests {
         let assignments = assign_windows(&plans, &windows, 2);
 
         assert_eq!(assignments.len(), 2);
-        assert!(assignments.iter().all(|item| item.plan_id == PlanId::from("p1")));
+        assert!(
+            assignments
+                .iter()
+                .all(|item| item.plan_id == PlanId::from("p1"))
+        );
         assert_eq!(assignments[0].fingerprint, "A");
         assert_eq!(assignments[1].fingerprint, "B");
     }

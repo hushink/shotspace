@@ -137,6 +137,9 @@ pub struct InstanceStatus {
     pub fingerprint: String,
     /// 绑定的方案。
     pub plan_id: PlanId,
+    /// 游戏窗口标题；运行时扫描分配后由管理器填充。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_title: Option<String>,
     /// 是否冻结。
     pub frozen: bool,
     /// 运行状态。
@@ -151,6 +154,7 @@ impl From<&Instance> for InstanceStatus {
             id: instance.id.clone(),
             fingerprint: instance.fingerprint.clone(),
             plan_id: instance.plan_id.clone(),
+            window_title: None,
             frozen: instance.frozen,
             state: instance.state,
             progress: instance.progress.clone(),

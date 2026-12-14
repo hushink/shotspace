@@ -115,8 +115,11 @@ impl ExecutionWorld {
 
     /// 写入一条带实例标识的运行时事件。
     pub fn emit(&mut self, at_ms: i64, kind: RuntimeEventKind) {
-        self.events
-            .push(RuntimeEvent::new(at_ms, Some(self.instance_id.clone()), kind));
+        self.events.push(RuntimeEvent::new(
+            at_ms,
+            Some(self.instance_id.clone()),
+            kind,
+        ));
     }
 
     /// 写入执行反馈。

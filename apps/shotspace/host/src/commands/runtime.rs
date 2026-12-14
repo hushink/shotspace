@@ -2,9 +2,7 @@
 
 use tauri::State;
 
-use crate::runtime::{
-    InstanceId, RuntimeEvent, RuntimeStatus, SharedRuntime, system_now_ms,
-};
+use crate::runtime::{InstanceId, RuntimeEvent, RuntimeStatus, SharedRuntime, system_now_ms};
 
 fn lock_runtime<'a>(
     runtime: &'a State<'_, SharedRuntime>,
@@ -25,6 +23,22 @@ pub fn runtime_status(runtime: State<'_, SharedRuntime>) -> Result<RuntimeStatus
 pub fn runtime_events(runtime: State<'_, SharedRuntime>) -> Result<Vec<RuntimeEvent>, String> {
     let manager = lock_runtime(&runtime)?;
     Ok(manager.events())
+}
+
+#[tauri::command]
+pub fn runtime_snapshot(
+    runtime: State<'_, SharedRuntime>,
+    id: String,
+) -> Result<Option<crate::runtime::Snapshot>, String> {
+    let manager = lock_runtime(&runtime)?;
+    Ok(manager.snapshot(&InstanceId::from(id)))
+}
+
+#[tauri::command]
+pub fn runtime_rescan(runtime: State<'_, SharedRuntime>) -> Result<RuntimeStatus, String> {
+    let mut manager = lock_runtime(&runtime)?;
+    manager.rescan_windows(system_now_ms());
+    Ok(manager.status())
 }
 
 #[tauri::command]
@@ -53,6 +67,18 @@ pub fn runtime_resume(runtime: State<'_, SharedRuntime>) -> Result<RuntimeStatus
     let mut manager = lock_runtime(&runtime)?;
     manager
         .resume_runtime(system_now_ms())
+        .map_err(|error| error.to_string())?;
+    Ok(manager.status())
+}
+
+#[tauri::command]
+pub fn runtime_start_instance(
+    runtime: State<'_, SharedRuntime>,
+    id: String,
+) -> Result<RuntimeStatus, String> {
+    let mut manager = lock_runtime(&runtime)?;
+    manager
+        .start_instance(&InstanceId::from(id), system_now_ms())
         .map_err(|error| error.to_string())?;
     Ok(manager.status())
 }

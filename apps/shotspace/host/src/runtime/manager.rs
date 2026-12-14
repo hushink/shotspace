@@ -15,6 +15,7 @@ use super::error::RuntimeError;
 use super::event::{EventBuffer, EventLevel, RuntimeEvent, RuntimeEventKind};
 use super::executor::{InstanceConfig, InstanceExecutor};
 use super::instance::{CheckpointKey, Instance, InstanceId, RuntimeCheckpoint, RuntimeStatus};
+use super::recognition::Snapshot;
 use super::scanner::{WindowAssignment, WindowSource, assign_windows};
 use super::state::{InstanceState, RuntimeState};
 
@@ -186,10 +187,7 @@ impl RuntimeManager {
             window_handle: binding.handle,
             window_fingerprint: binding.fingerprint,
             view: binding.view,
-            seed: self
-                .config
-                .random_seed
-                .wrapping_add(self.next_instance_seq),
+            seed: self.config.random_seed.wrapping_add(self.next_instance_seq),
         };
         match InstanceExecutor::new_with_checkpoint(config, Arc::clone(&self.services), None) {
             Ok(executor) => {
@@ -242,11 +240,7 @@ impl RuntimeManager {
     }
 
     /// 冻结指定实例：停止输入与执行，保留行为树状态与挂起输入。
-    pub fn freeze_instance(
-        &mut self,
-        id: &InstanceId,
-        now_ms: i64,
-    ) -> Result<(), RuntimeError> {
+    pub fn freeze_instance(&mut self, id: &InstanceId, now_ms: i64) -> Result<(), RuntimeError> {
         let instance = self
             .runtime
             .instance(id)
@@ -277,11 +271,7 @@ impl RuntimeManager {
     }
 
     /// 解冻指定实例：恢复执行。
-    pub fn unfreeze_instance(
-        &mut self,
-        id: &InstanceId,
-        now_ms: i64,
-    ) -> Result<(), RuntimeError> {
+    pub fn unfreeze_instance(&mut self, id: &InstanceId, now_ms: i64) -> Result<(), RuntimeError> {
         let instance = self
             .runtime
             .instance(id)
@@ -333,6 +323,14 @@ impl RuntimeManager {
         Ok(())
     }
 
+    /// 立即触发一次窗口扫描（仅在服务运行中生效），用于工作台手动「重新扫描」。
+    pub fn rescan_windows(&mut self, now_ms: i64) {
+        if self.runtime.state() != RuntimeState::Running {
+            return;
+        }
+        self.scan(now_ms);
+    }
+
     /// 推进一帧：按周期扫描窗口，并驱动全部运行中的非冻结实例。
     pub fn tick(&mut self, now_ms: i64, time_of_day: TimeOfDay) {
         if let Ok(mut scheduler) = self.services.scheduler.lock() {
@@ -348,7 +346,111 @@ impl RuntimeManager {
 
     /// 给 UI 的状态快照。
     pub fn status(&self) -> RuntimeStatus {
-        self.runtime.status()
+        let mut status = self.runtime.status();
+        for instance in &mut status.instances {
+            if let Some(window_title) = self
+                .bindings
+                .get(&instance.id)
+                .map(|binding| binding.title.clone())
+            {
+                instance.window_title = Some(window_title);
+            }
+        }
+        status
+    }
+
+    /// 读取指定实例最近一次识别快照。
+    pub fn snapshot(&self, id: &InstanceId) -> Option<Snapshot> {
+        self.executors
+            .get(id)
+            .and_then(|executor| executor.snapshot().cloned())
+    }
+
+    /// 启动指定实例：待运行 / 异常 / 冻结实例恢复到运行态（保留检查点）。
+    pub fn start_instance(&mut self, id: &InstanceId, now_ms: i64) -> Result<(), RuntimeError> {
+        let Some(instance) = self.runtime.instance(id) else {
+            return Err(RuntimeError::InstanceNotFound(id.clone()));
+        };
+        let state = instance.state;
+        let frozen = instance.frozen;
+        let fingerprint = instance.fingerprint.clone();
+        let plan_id = instance.plan_id.clone();
+        if state == InstanceState::Running && !frozen {
+            return Ok(());
+        }
+        if state == InstanceState::Frozen {
+            self.unfreeze_instance(id, now_ms)?;
+        } else {
+            if frozen && let Some(instance) = self.runtime.instance_mut(id) {
+                instance.frozen = false;
+            }
+            self.failures.remove(id);
+            match state {
+                InstanceState::Idle | InstanceState::Abnormal => {
+                    let _ = self.transition_instance(id, InstanceState::Starting, now_ms);
+                    let _ = self.transition_instance(id, InstanceState::Running, now_ms);
+                }
+                InstanceState::Starting => {
+                    let _ = self.transition_instance(id, InstanceState::Running, now_ms);
+                }
+                InstanceState::Stopping => {
+                    let _ = self.transition_instance(id, InstanceState::Idle, now_ms);
+                    let _ = self.transition_instance(id, InstanceState::Starting, now_ms);
+                    let _ = self.transition_instance(id, InstanceState::Running, now_ms);
+                }
+                InstanceState::Running | InstanceState::Frozen => {}
+            }
+        }
+        if !self.executors.contains_key(id) {
+            let key = CheckpointKey {
+                fingerprint,
+                plan_id,
+            };
+            let resume = self.checkpoints.load(&key);
+            let binding = self.bindings.get(id).cloned();
+            if let Some(binding) = binding {
+                match self.build_executor_with_resume(id, &binding, resume) {
+                    Ok(executor) => {
+                        self.executors.insert(id.clone(), executor);
+                    }
+                    Err(error) => {
+                        self.push_event(
+                            now_ms,
+                            Some(id.clone()),
+                            RuntimeEventKind::Notification {
+                                level: EventLevel::Error,
+                                message: format!("实例启动失败：{error}"),
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn build_executor_with_resume(
+        &self,
+        id: &InstanceId,
+        binding: &WindowAssignment,
+        resume: Option<RuntimeCheckpoint>,
+    ) -> Result<InstanceExecutor, String> {
+        let plan = self
+            .plans
+            .iter()
+            .find(|plan| plan.id == binding.plan_id)
+            .cloned()
+            .ok_or_else(|| "方案不存在".to_string())?;
+        let config = InstanceConfig {
+            instance_id: id.clone(),
+            plan: Arc::new(plan),
+            window_handle: binding.handle.clone(),
+            window_fingerprint: binding.fingerprint.clone(),
+            view: binding.view,
+            seed: self.config.random_seed.wrapping_add(self.next_instance_seq),
+        };
+        InstanceExecutor::new_with_checkpoint(config, Arc::clone(&self.services), resume)
+            .map_err(|error| error.to_string())
     }
 
     /// 当前事件缓冲中的最近事件。
@@ -486,10 +588,7 @@ impl RuntimeManager {
             window_handle: assignment.handle.clone(),
             window_fingerprint: assignment.fingerprint.clone(),
             view: assignment.view,
-            seed: self
-                .config
-                .random_seed
-                .wrapping_add(self.next_instance_seq),
+            seed: self.config.random_seed.wrapping_add(self.next_instance_seq),
         };
         match InstanceExecutor::new_with_checkpoint(config, Arc::clone(&self.services), resume) {
             Ok(executor) => {
@@ -765,12 +864,10 @@ impl RuntimeManager {
                 window_handle: binding.handle,
                 window_fingerprint: binding.fingerprint,
                 view: binding.view,
-                seed: self
-                    .config
-                    .random_seed
-                    .wrapping_add(self.next_instance_seq),
+                seed: self.config.random_seed.wrapping_add(self.next_instance_seq),
             };
-            match InstanceExecutor::new_with_checkpoint(config, Arc::clone(&self.services), resume) {
+            match InstanceExecutor::new_with_checkpoint(config, Arc::clone(&self.services), resume)
+            {
                 Ok(executor) => {
                     self.executors.insert(id.clone(), executor);
                     let _ = self.transition_instance(&id, InstanceState::Starting, now_ms);
@@ -826,7 +923,8 @@ impl RuntimeManager {
     }
 
     fn push_event(&mut self, at_ms: i64, instance_id: Option<InstanceId>, kind: RuntimeEventKind) {
-        self.events.push(RuntimeEvent::new(at_ms, instance_id, kind));
+        self.events
+            .push(RuntimeEvent::new(at_ms, instance_id, kind));
     }
 }
 
@@ -852,9 +950,8 @@ mod tests {
         RouteId, RuleGroup, RuleLogic, Stage, StageId, StageKind, Step, TimeOfDay, WindowBinding,
     };
     use crate::runtime::{
-        CheckpointKey, ExecutionServices, InstanceState, MemoryCheckpointStore,
-        RecognitionHistory, RecognitionResult, RuntimeEventKind, RuntimeState, Snapshot,
-        SnapshotRecognizer,
+        CheckpointKey, ExecutionServices, InstanceState, MemoryCheckpointStore, RecognitionHistory,
+        RecognitionResult, RuntimeEventKind, RuntimeState, Snapshot, SnapshotRecognizer,
     };
     use crate::window_scan::ScannedWindow;
 
@@ -957,7 +1054,10 @@ mod tests {
             let value = RecognitionResult::Text {
                 value: "100:100".into(),
             };
-            snapshot.insert(crate::plan::RecognitionItemId::CharacterPosition, value.clone());
+            snapshot.insert(
+                crate::plan::RecognitionItemId::CharacterPosition,
+                value.clone(),
+            );
             let _ = history.resolve(
                 crate::plan::RecognitionItemId::CharacterPosition,
                 Some(value),
@@ -1122,11 +1222,7 @@ mod tests {
         services: Arc<ExecutionServices>,
     }
 
-    fn harness(
-        plans: Vec<Plan>,
-        windows: Vec<RuntimeWindow>,
-        master_switch: bool,
-    ) -> Harness {
+    fn harness(plans: Vec<Plan>, windows: Vec<RuntimeWindow>, master_switch: bool) -> Harness {
         let input = RecordingInput::new();
         let snapshot = PlayerSnapshot::new();
         let services = Arc::new(ExecutionServices::new(
@@ -1152,7 +1248,11 @@ mod tests {
     }
 
     fn kinds(manager: &RuntimeManager) -> Vec<RuntimeEventKind> {
-        manager.events().into_iter().map(|event| event.kind).collect()
+        manager
+            .events()
+            .into_iter()
+            .map(|event| event.kind)
+            .collect()
     }
 
     #[test]
@@ -1201,12 +1301,22 @@ mod tests {
             status.instances[0]
                 .progress
                 .as_ref()
-                .is_some_and(|progress| progress.stage_id == "s1".into() && progress.step_index == 1)
+                .is_some_and(
+                    |progress| progress.stage_id == "s1".into() && progress.step_index == 1
+                )
         );
         assert_eq!(harness.input.calls().len(), 1);
         assert_eq!(harness.snapshot.calls().len(), 1);
         assert_eq!(harness.snapshot.calls()[0].handle, "0x1");
-        assert!(harness.services.scheduler.lock().expect("锁可用").active().is_none());
+        assert!(
+            harness
+                .services
+                .scheduler
+                .lock()
+                .expect("锁可用")
+                .active()
+                .is_none()
+        );
 
         let events = kinds(&harness.manager);
         assert!(matches!(
@@ -1241,8 +1351,36 @@ mod tests {
         )));
         assert!(events.iter().any(|kind| matches!(
             kind,
-            RuntimeEventKind::RoundSettled { round: 1, steps_completed: 1, .. }
+            RuntimeEventKind::RoundSettled {
+                round: 1,
+                steps_completed: 1,
+                ..
+            }
         )));
+    }
+
+    #[test]
+    fn manager_rescan_windows_scans_immediately_only_while_running() {
+        let mut harness = harness(
+            vec![plan_with("Mir2", click_step(None))],
+            vec![runtime_window("A", "Mir2.exe", "0x1")],
+            true,
+        );
+        harness.manager.tick(100, noon());
+        assert_eq!(harness.windows.calls(), 1);
+
+        harness.windows.set(vec![
+            runtime_window("A", "Mir2.exe", "0x1"),
+            runtime_window("B", "Mir2.exe", "0x2"),
+        ]);
+        harness.manager.rescan_windows(200);
+        assert_eq!(harness.windows.calls(), 2);
+        assert_eq!(harness.manager.status().instances.len(), 2);
+
+        harness.manager.pause_runtime(300).expect("暂停");
+        harness.windows.set(vec![]);
+        harness.manager.rescan_windows(400);
+        assert_eq!(harness.windows.calls(), 2, "暂停状态不触发扫描");
     }
 
     #[test]
@@ -1257,12 +1395,10 @@ mod tests {
         assert_eq!(harness.windows.calls(), 1);
         assert_eq!(harness.manager.status().instances.len(), 1);
 
-        harness
-            .windows
-            .set(vec![
-                runtime_window("A", "Mir2.exe", "0x1"),
-                runtime_window("B", "Mir2.exe", "0x2"),
-            ]);
+        harness.windows.set(vec![
+            runtime_window("A", "Mir2.exe", "0x1"),
+            runtime_window("B", "Mir2.exe", "0x2"),
+        ]);
         harness.manager.tick(200, noon());
         assert_eq!(harness.windows.calls(), 1, "未到扫描周期不扫描");
         assert_eq!(harness.manager.status().instances.len(), 1);
@@ -1362,7 +1498,10 @@ mod tests {
         let events = kinds(&harness.manager);
         assert!(events.iter().any(|kind| matches!(
             kind,
-            RuntimeEventKind::RoundSettled { steps_completed: 1, .. }
+            RuntimeEventKind::RoundSettled {
+                steps_completed: 1,
+                ..
+            }
         )));
         assert_eq!(harness.input.calls().len(), 1);
 
@@ -1403,7 +1542,15 @@ mod tests {
         let status = harness.manager.status();
         assert_eq!(status.instances[0].state, InstanceState::Idle);
         assert!(!status.instances[0].frozen);
-        assert!(harness.services.scheduler.lock().expect("锁可用").active().is_none());
+        assert!(
+            harness
+                .services
+                .scheduler
+                .lock()
+                .expect("锁可用")
+                .active()
+                .is_none()
+        );
         let events = kinds(&harness.manager);
         assert!(events.iter().any(|kind| matches!(
             kind,
@@ -1441,20 +1588,18 @@ mod tests {
         harness.manager.tick(1_100, noon());
         assert_eq!(harness.input.calls().len(), 2, "重新开启后继续执行");
         let events = kinds(&harness.manager);
-        assert!(events.iter().any(|kind| matches!(
-            kind,
-            RuntimeEventKind::RoundStarted { round: 2, .. }
-        )));
+        assert!(
+            events
+                .iter()
+                .any(|kind| matches!(kind, RuntimeEventKind::RoundStarted { round: 2, .. }))
+        );
     }
 
     #[test]
     fn manager_persists_progress_and_resumes_after_restart() {
         let plan = plan_with_stages(
             "Mir2",
-            vec![
-                key_stage("s1", "A", None),
-                key_stage("s2", "B", Some(500)),
-            ],
+            vec![key_stage("s1", "A", None), key_stage("s2", "B", Some(500))],
         );
         let store = Arc::new(MemoryCheckpointStore::new());
         let mut first = harness(
@@ -1496,18 +1641,16 @@ mod tests {
         second.manager.tick(1_000, noon());
         assert_eq!(
             second.input.keys(),
-            vec![
-                ("B".to_string(), true),
-                ("B".to_string(), false),
-            ],
+            vec![("B".to_string(), true), ("B".to_string(), false),],
             "重启后从 s2 开头续跑，跳过 s1"
         );
         second.manager.tick(1_500, noon());
         let events = kinds(&second.manager);
-        assert!(events.iter().any(|kind| matches!(
-            kind,
-            RuntimeEventKind::RoundStarted { round: 1, .. }
-        )));
+        assert!(
+            events
+                .iter()
+                .any(|kind| matches!(kind, RuntimeEventKind::RoundStarted { round: 1, .. }))
+        );
         assert!(events.iter().any(|kind| matches!(
             kind,
             RuntimeEventKind::RoundSettled {
@@ -1526,10 +1669,7 @@ mod tests {
     fn manager_restart_instance_clears_checkpoint_and_restarts_route() {
         let plan = plan_with_stages(
             "Mir2",
-            vec![
-                key_stage("s1", "A", None),
-                key_stage("s2", "B", Some(500)),
-            ],
+            vec![key_stage("s1", "A", None), key_stage("s2", "B", Some(500))],
         );
         let store = Arc::new(MemoryCheckpointStore::new());
         let mut harness = harness(
@@ -1549,7 +1689,10 @@ mod tests {
         );
 
         let id = InstanceId::from("i-1");
-        harness.manager.restart_instance(&id, 100).expect("重新开始");
+        harness
+            .manager
+            .restart_instance(&id, 100)
+            .expect("重新开始");
         assert_eq!(store.load(&key), None, "重新开始应清除检查点");
         assert!(harness.manager.status().instances[0].progress.is_none());
         assert!(matches!(
@@ -1585,10 +1728,7 @@ mod tests {
         );
         harness.manager.tick(0, noon());
         assert_eq!(harness.input.calls().len(), 1);
-        assert_eq!(
-            harness.manager.status().state,
-            RuntimeState::Running
-        );
+        assert_eq!(harness.manager.status().state, RuntimeState::Running);
 
         harness.manager.pause_runtime(100).expect("暂停服务");
         assert_eq!(harness.manager.status().state, RuntimeState::Paused);
@@ -1609,15 +1749,15 @@ mod tests {
         let events = kinds(&harness.manager);
         assert!(events.iter().any(|kind| matches!(
             kind,
-            RuntimeEventKind::RoundSettled { steps_completed: 1, .. }
+            RuntimeEventKind::RoundSettled {
+                steps_completed: 1,
+                ..
+            }
         )));
 
         // 暂停与恢复的错误状态迁移。
         assert!(harness.manager.pause_runtime(1_200).is_ok());
-        assert!(matches!(
-            harness.manager.pause_runtime(1_300),
-            Ok(())
-        ));
+        assert!(matches!(harness.manager.pause_runtime(1_300), Ok(())));
         assert!(harness.manager.resume_runtime(1_400).is_ok());
         assert!(matches!(
             harness.manager.resume_runtime(1_500),
@@ -1652,10 +1792,7 @@ mod tests {
         {
             let mut scheduler = harness.services.scheduler.lock().expect("锁可用");
             assert!(matches!(
-                scheduler.request(
-                    crate::runtime::LeaseRequest::normal("other", 10_000),
-                    0
-                ),
+                scheduler.request(crate::runtime::LeaseRequest::normal("other", 10_000), 0),
                 Ok(crate::runtime::LeaseDecision::Granted(_))
             ));
         }
@@ -1761,7 +1898,10 @@ mod tests {
             let value = RecognitionResult::Text {
                 value: "100:100".into(),
             };
-            snapshot.insert(crate::plan::RecognitionItemId::CharacterPosition, value.clone());
+            snapshot.insert(
+                crate::plan::RecognitionItemId::CharacterPosition,
+                value.clone(),
+            );
             let _ = history.resolve(
                 crate::plan::RecognitionItemId::CharacterPosition,
                 Some(value),
@@ -1933,7 +2073,10 @@ mod tests {
         let events = kinds(&harness.manager);
         assert!(events.iter().any(|kind| matches!(
             kind,
-            RuntimeEventKind::RoundSettled { steps_completed: 1, .. }
+            RuntimeEventKind::RoundSettled {
+                steps_completed: 1,
+                ..
+            }
         )));
 
         harness.manager.apply_service_action("stop", 700);
@@ -1953,6 +2096,67 @@ mod tests {
     }
 
     #[test]
+    fn manager_exposes_window_title_and_latest_snapshot() {
+        let mut harness = harness(
+            vec![plan_with("Mir2", click_step(None))],
+            vec![runtime_window("A", "Mir2.exe", "0x1")],
+            true,
+        );
+        harness.manager.tick(0, noon());
+
+        let status = harness.manager.status();
+        assert_eq!(
+            status.instances[0].window_title.as_deref(),
+            Some("Mir2.exe · 测试区")
+        );
+        let snapshot = harness
+            .manager
+            .snapshot(&InstanceId::from("i-1"))
+            .expect("应有最近识别快照");
+        assert_eq!(
+            snapshot.get(crate::plan::RecognitionItemId::CharacterPosition),
+            Some(&RecognitionResult::Text {
+                value: "100:100".into()
+            })
+        );
+        assert!(
+            harness
+                .manager
+                .snapshot(&InstanceId::from("missing"))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn manager_start_instance_restarts_stopped_instances() {
+        let mut harness = harness(
+            vec![plan_with("Mir2", click_step(Some(500)))],
+            vec![runtime_window("A", "Mir2.exe", "0x1")],
+            true,
+        );
+        harness.manager.tick(0, noon());
+        let id = InstanceId::from("i-1");
+        harness.manager.stop_instance(&id, 100).expect("停止实例");
+        assert_eq!(
+            harness.manager.status().instances[0].state,
+            InstanceState::Idle
+        );
+
+        harness.manager.start_instance(&id, 200).expect("启动实例");
+        let status = harness.manager.status();
+        assert_eq!(status.instances[0].state, InstanceState::Running);
+        assert!(!status.instances[0].frozen);
+        harness.manager.tick(200, noon());
+        assert_eq!(harness.input.calls().len(), 2, "重新启动后继续执行");
+        assert!(matches!(
+            harness
+                .manager
+                .start_instance(&InstanceId::from("missing"), 300),
+            Err(RuntimeError::InstanceNotFound(_))
+        ));
+    }
+
+    #[test]
     fn manager_records_notification_events() {
         let mut manager = RuntimeManager::new(
             RuntimeManagerConfig::default(),
@@ -1966,7 +2170,11 @@ mod tests {
             false,
         );
 
-        manager.notify(500, crate::runtime::EventLevel::Warn, "已暂停：全局急停热键");
+        manager.notify(
+            500,
+            crate::runtime::EventLevel::Warn,
+            "已暂停：全局急停热键",
+        );
 
         let events = manager.events();
         assert_eq!(events.len(), 1);
@@ -1997,7 +2205,9 @@ mod tests {
         harness.manager.tick(1_000, noon());
         assert_eq!(harness.input.calls().len(), 1, "停止后不再执行");
         assert!(matches!(
-            harness.manager.stop_instance(&InstanceId::from("missing"), 1_100),
+            harness
+                .manager
+                .stop_instance(&InstanceId::from("missing"), 1_100),
             Err(RuntimeError::InstanceNotFound(_))
         ));
     }

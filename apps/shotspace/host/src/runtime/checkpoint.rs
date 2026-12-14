@@ -119,9 +119,7 @@ impl CheckpointStore for SyncedCheckpointStore {
 
     fn remove(&self, key: &CheckpointKey) -> bool {
         let removed = self.memory.remove(key);
-        if removed
-            && let Ok(mut ops) = self.ops.lock()
-        {
+        if removed && let Ok(mut ops) = self.ops.lock() {
             ops.push(CheckpointOp::Remove { key: key.clone() });
         }
         removed

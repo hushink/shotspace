@@ -91,9 +91,8 @@ fn spawn_hotkey_thread() -> Result<(), String> {
         .name("shotspace-hotkey".into())
         .spawn(move || {
             let modifiers = HOT_KEY_MODIFIERS(MOD_CONTROL.0 | MOD_ALT.0);
-            let registered = unsafe {
-                RegisterHotKey(None, HOTKEY_ID, modifiers, u32::from(VK_F12.0))
-            };
+            let registered =
+                unsafe { RegisterHotKey(None, HOTKEY_ID, modifiers, u32::from(VK_F12.0)) };
             if let Err(error) = registered {
                 let _ = init_tx.send(Err(error.to_string()));
                 return;
@@ -124,9 +123,7 @@ unsafe extern "system" fn keyboard_hook(
     wparam: windows::Win32::Foundation::WPARAM,
     lparam: windows::Win32::Foundation::LPARAM,
 ) -> windows::Win32::Foundation::LRESULT {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, KBDLLHOOKSTRUCT,
-    };
+    use windows::Win32::UI::WindowsAndMessaging::{CallNextHookEx, KBDLLHOOKSTRUCT};
 
     if code >= 0 {
         let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
@@ -166,7 +163,8 @@ fn spawn_input_hook_thread() -> Result<(), String> {
     std::thread::Builder::new()
         .name("shotspace-input-guard".into())
         .spawn(move || {
-            let keyboard = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), None, 0) };
+            let keyboard =
+                unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), None, 0) };
             let mouse = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), None, 0) };
             let (keyboard, mouse) = match (keyboard, mouse) {
                 (Ok(keyboard), Ok(mouse)) => (keyboard, mouse),

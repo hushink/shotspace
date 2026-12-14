@@ -171,6 +171,7 @@ export function TopBar({
             role="switch"
             aria-label="自动接管服务"
             aria-checked={serviceRunning}
+            title="自动接管服务（急停热键 Ctrl+Alt+F12）"
             onClick={onToggleService}
             display="flex"
             alignItems="center"

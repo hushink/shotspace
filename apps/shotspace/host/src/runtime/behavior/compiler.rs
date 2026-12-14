@@ -12,14 +12,12 @@
 
 use std::num::NonZeroUsize;
 
-use playact::{
-    BehaviorTree, BehaviorTreeBuilder, BoxedNode, Condition, Retry, Selector, Sequence,
-};
+use playact::{BehaviorTree, BehaviorTreeBuilder, BoxedNode, Condition, Retry, Selector, Sequence};
 
 use crate::plan::{Plan, Route, StageId};
 
-use super::StepNode;
 use super::super::world::ExecutionWorld;
+use super::StepNode;
 
 /// 行为树编译错误。
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -43,8 +41,8 @@ impl From<playact::BuildError> for CompileError {
 
 /// 把方案编译为行为树；启用的空路线（草稿）跳过，空环节视为错误。
 pub fn compile_plan(plan: &Plan) -> Result<BehaviorTree<ExecutionWorld>, CompileError> {
-    let max_attempts = NonZeroUsize::new(usize::from(plan.route_plan.rotation.retries) + 1)
-        .expect("至少尝试一次");
+    let max_attempts =
+        NonZeroUsize::new(usize::from(plan.route_plan.rotation.retries) + 1).expect("至少尝试一次");
     let mut branches = Vec::new();
     for route in &plan.route_plan.routes {
         if !route.enabled || route.stages.is_empty() {

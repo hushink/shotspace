@@ -94,7 +94,7 @@ impl ForegroundGuard for WindowsForegroundGuard {
             use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
             use windows::Win32::UI::WindowsAndMessaging::{
                 BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
-                SetForegroundWindow, ShowWindow, SW_RESTORE,
+                SW_RESTORE, SetForegroundWindow, ShowWindow,
             };
 
             let address = usize::from_str_radix(window_handle.trim_start_matches("0x"), 16)
@@ -346,10 +346,8 @@ mod tests {
 
     #[test]
     fn directory_template_source_loads_saved_images_and_reports_missing() {
-        let directory = std::env::temp_dir().join(format!(
-            "shotspace-template-source-{}",
-            std::process::id()
-        ));
+        let directory =
+            std::env::temp_dir().join(format!("shotspace-template-source-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).unwrap();
         let source_path = directory.join("源图.png");

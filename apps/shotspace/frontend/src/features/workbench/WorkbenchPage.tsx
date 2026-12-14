@@ -1,5 +1,6 @@
 import { Box, chakra, Flex, Text } from '@chakra-ui/react';
 import { useQuery } from '@tanstack/react-query';
+import { useNavigate } from '@tanstack/react-router';
 import {
   Ban,
   Check,
@@ -11,6 +12,8 @@ import {
   Square,
 } from 'lucide-react';
 import { Fragment, useState } from 'react';
+import { useAppState } from '../../app/appState';
+import { planApi } from '../../app/planApi';
 import {
   eventsQuery,
   hudQuery,
@@ -18,6 +21,21 @@ import {
   routesQuery,
   stepsQuery,
 } from '../../app/queries';
+import {
+  EMERGENCY_HOTKEY_LABEL,
+  type RuntimeStatus,
+  runtimeFreezeInstance,
+  runtimeRescan,
+  runtimeSetMasterSwitch,
+  runtimeStartInstance,
+  runtimeStopInstance,
+} from '../../app/runtimeApi';
+import {
+  buildRuntimeWorkbenchView,
+  type RuntimeWorkbenchData,
+  type RuntimeWorkbenchView,
+  useRuntimeWorkbench,
+} from '../../app/runtimeWorkbench';
 import type {
   InstanceStatus,
   InstanceSummary,
@@ -72,6 +90,8 @@ const modeHint: Record<WorkbenchMode, { label: string; next?: string }> = {
   unbound: { label: '路线间 顺序 · 无限循环 · 线内固定顺序' },
 };
 
+type InstanceAction = 'start' | 'pause' | 'stop' | 'details' | 'exclude';
+
 function InstanceSidebar({
   selectedId,
   onSelect,
@@ -79,6 +99,7 @@ function InstanceSidebar({
   countLabel,
   footer,
   empty = false,
+  onInstanceAction,
 }: {
   selectedId?: string;
   onSelect?: (id: string) => void;
@@ -86,6 +107,10 @@ function InstanceSidebar({
   countLabel?: string;
   footer: string;
   empty?: boolean;
+  onInstanceAction?: (
+    action: InstanceAction,
+    instance: InstanceSummary,
+  ) => void;
 }) {
   const { pushToast } = useToast();
   const [menu, setMenu] = useState<{
@@ -295,30 +320,35 @@ function InstanceSidebar({
             </Box>
             {[
               {
+                action: 'start' as const,
                 label: '启动运行',
                 message: '已启动实例运行（示例）',
                 icon: <Play size={11} color="var(--chakra-colors-gold)" />,
                 color: 'gold',
               },
               {
+                action: 'pause' as const,
                 label: '暂停',
                 message: '已暂停实例（示例）',
                 icon: <Pause size={11} color="var(--chakra-colors-text-sub)" />,
                 color: 'textMain',
               },
               {
+                action: 'stop' as const,
                 label: '停止',
                 message: '已停止实例（示例）',
                 icon: <Square size={10} color="var(--chakra-colors-red)" />,
                 color: 'red',
               },
               {
+                action: 'details' as const,
                 label: '查看运行详情',
                 message: '已打开运行详情（示例）',
                 icon: <Eye size={11} color="var(--chakra-colors-text-sub)" />,
                 color: 'textMain',
               },
               {
+                action: 'exclude' as const,
                 label: '加入排除名单',
                 message: '已加入排除名单（示例）',
                 icon: <Ban size={11} color="var(--chakra-colors-gold)" />,
@@ -338,8 +368,10 @@ function InstanceSidebar({
                 color={item.color}
                 _hover={{ bg: 'panelHi' }}
                 onClick={() => {
+                  const instance = menu.instance;
                   setMenu(null);
-                  pushToast(item.message);
+                  if (onInstanceAction) onInstanceAction(item.action, instance);
+                  else pushToast(item.message);
                 }}
               >
                 {item.icon}
@@ -353,17 +385,41 @@ function InstanceSidebar({
   );
 }
 
-function StatusPanel({ mode }: { mode: WorkbenchMode }) {
-  const { data: routeRows = [] } = useQuery(routesQuery);
-  const metrics = [
-    ['当前环节', 'F2 · 地图循环打怪', 'gold'],
-    ['当前路线', '01 · 白天刷图', 'jade'],
-    ['步骤', '06 / 12', 'main'],
-    ['线内进度', '02 / 04 · 50%', 'main'],
-    ['已用', '41:12', 'main'],
-    ['预计剩余', '6 分', 'main'],
-    ['心跳', '1.2 s', 'jade'],
-  ] as const;
+function StatusPanel({
+  mode,
+  view,
+}: {
+  mode: WorkbenchMode;
+  view?: RuntimeWorkbenchView;
+}) {
+  const { data: queriedRoutes = [] } = useQuery({
+    ...routesQuery,
+    enabled: !view,
+  });
+  const routeRows = view ? view.routes : queriedRoutes;
+  const runtime = view?.status;
+  const metrics = runtime
+    ? ([
+        ['当前环节', runtime.stage, 'gold'],
+        ['当前路线', runtime.route, 'jade'],
+        ['步骤', runtime.steps, 'main'],
+        ['线内进度', runtime.stageProgress, 'main'],
+        ['已用', runtime.elapsed, 'main'],
+        ['预计剩余', runtime.eta, 'main'],
+        ['心跳', runtime.heartbeat, 'jade'],
+      ] as const)
+    : ([
+        ['当前环节', 'F2 · 地图循环打怪', 'gold'],
+        ['当前路线', '01 · 白天刷图', 'jade'],
+        ['步骤', '06 / 12', 'main'],
+        ['线内进度', '02 / 04 · 50%', 'main'],
+        ['已用', '41:12', 'main'],
+        ['预计剩余', '6 分', 'main'],
+        ['心跳', '1.2 s', 'jade'],
+      ] as const);
+  const liveTone = view ? view.status.liveTone : 'jade';
+  const liveLabel = view ? view.status.liveLabel : 'LIVE';
+  const activeRouteId = view ? view.status.route.split(' · ')[0] : null;
   return (
     <Panel
       height="119px"
@@ -381,15 +437,17 @@ function StatusPanel({ mode }: { mode: WorkbenchMode }) {
       >
         运行状态
       </Text>
-      <Text
-        position="absolute"
-        width="1px"
-        height="1px"
-        overflow="hidden"
-        clipPath="inset(50%)"
-      >
-        01 白天刷图
-      </Text>
+      {view ? null : (
+        <Text
+          position="absolute"
+          width="1px"
+          height="1px"
+          overflow="hidden"
+          clipPath="inset(50%)"
+        >
+          01 白天刷图
+        </Text>
+      )}
       <Flex align="center" height="35px" gap="22px">
         {metrics.map(([label, value, tone]) => (
           <Box key={label} minW="0">
@@ -423,71 +481,89 @@ function StatusPanel({ mode }: { mode: WorkbenchMode }) {
         ))}
         <Box flex="1" />
         <Flex align="center" gap="6px">
-          <Dot tone="jade" />
-          <MonoText fontSize="9px" color="jade">
-            LIVE
+          <Dot tone={liveTone} />
+          <MonoText fontSize="9px" color={liveTone}>
+            {liveLabel}
           </MonoText>
         </Flex>
       </Flex>
       <Box mt="12px">
-        <ProgressBar value={46} height="4px" />
+        <ProgressBar value={view ? view.status.progress : 46} height="4px" />
       </Box>
       <Flex align="center" gap="8px" mt="12px" height="24px">
         <Text fontSize="9px" color="goldDim" whiteSpace="nowrap">
           轮转概览
         </Text>
-        {routeRows.map((route, index) => (
-          <Fragment key={route.id}>
-            <Flex
-              align="center"
-              gap="7px"
-              height="24px"
-              px="10px"
-              bg={index === 0 ? 'goldWash' : 'transparent'}
-              borderWidth="1px"
-              borderColor={index === 0 ? 'goldDim' : 'lineSoft'}
-              borderRadius="2px"
-              flexShrink={0}
-            >
-              <MonoText
-                fontSize="9px"
-                color={index === 0 ? 'gold' : 'textFaint'}
+        {routeRows.length === 0 ? (
+          <Text fontSize="9px" color="textFaint" whiteSpace="nowrap">
+            暂无路线
+          </Text>
+        ) : null}
+        {routeRows.map((route, index) => {
+          const active = view ? route.id === activeRouteId : index === 0;
+          return (
+            <Fragment key={route.id}>
+              <Flex
+                align="center"
+                gap="7px"
+                height="24px"
+                px="10px"
+                bg={active ? 'goldWash' : 'transparent'}
+                borderWidth="1px"
+                borderColor={active ? 'goldDim' : 'lineSoft'}
+                borderRadius="2px"
+                flexShrink={0}
+                opacity={route.disabled ? 0.55 : 1}
               >
-                {route.id}
-              </MonoText>
-              <Text
-                fontSize="11px"
-                color={index === 0 ? 'textMain' : 'textSub'}
-                whiteSpace="nowrap"
-              >
-                {route.name}
-              </Text>
-              <MonoText
-                fontSize="9px"
-                color={index === 0 ? 'gold' : 'textFaint'}
-              >
-                {route.progress}
-              </MonoText>
-            </Flex>
-            {index < routeRows.length - 1 ? (
-              <Text fontSize="10px" color="line" fontFamily="mono">
-                →
-              </Text>
-            ) : null}
-          </Fragment>
-        ))}
+                <MonoText fontSize="9px" color={active ? 'gold' : 'textFaint'}>
+                  {route.id}
+                </MonoText>
+                <Text
+                  fontSize="11px"
+                  color={active ? 'textMain' : 'textSub'}
+                  whiteSpace="nowrap"
+                >
+                  {route.name}
+                </Text>
+                <MonoText fontSize="9px" color={active ? 'gold' : 'textFaint'}>
+                  {route.progress}
+                </MonoText>
+              </Flex>
+              {index < routeRows.length - 1 ? (
+                <Text fontSize="10px" color="line" fontFamily="mono">
+                  →
+                </Text>
+              ) : null}
+            </Fragment>
+          );
+        })}
         <RotateCw size={11} color="var(--chakra-colors-line)" />
         <Box flex="1" />
+        <Text fontSize="9px" color="amber" whiteSpace="nowrap">
+          急停 {EMERGENCY_HOTKEY_LABEL}
+        </Text>
         <Text fontSize="9px" color="textFaint" whiteSpace="nowrap">
-          {modeHint[mode].label}
+          {view ? view.status.rotationLabel : modeHint[mode].label}
         </Text>
       </Flex>
     </Panel>
   );
 }
 
-function StepTable({ settled = false }: { settled?: boolean }) {
-  const { data: stepRows = [] } = useQuery(stepsQuery);
+function StepTable({
+  settled = false,
+  view,
+  onOpenPlan,
+}: {
+  settled?: boolean;
+  view?: RuntimeWorkbenchView;
+  onOpenPlan?: () => void;
+}) {
+  const { data: queriedSteps = [] } = useQuery({
+    ...stepsQuery,
+    enabled: !view,
+  });
+  const stepRows = view ? view.steps : queriedSteps;
   const displaySteps = settled
     ? stepRows.map((step) => ({ ...step, status: 'done' as StepStatus }))
     : stepRows;
@@ -508,11 +584,17 @@ function StepTable({ settled = false }: { settled?: boolean }) {
             本线步骤
           </Text>
           <Text fontSize="9px" color="textFaint" whiteSpace="nowrap">
-            {settled ? '20 / 20 步' : '06 / 12 步'}
+            {settled
+              ? '20 / 20 步'
+              : view
+                ? view.status.stepsLabel
+                : '06 / 12 步'}
           </Text>
           <Box flex="1" />
           <Text fontSize="9px" color="textFaint" whiteSpace="nowrap">
-            路线 01 · 环节 {settled ? '04/04' : '02/04'}
+            {view
+              ? view.status.routeStagesLabel
+              : `路线 01 · 环节 ${settled ? '04/04' : '02/04'}`}
           </Text>
         </Flex>
         <Flex
@@ -545,11 +627,18 @@ function StepTable({ settled = false }: { settled?: boolean }) {
           ))}
         </Flex>
         <Box flex="1" minH="0">
+          {displaySteps.length === 0 ? (
+            <Flex align="center" justify="center" height="100%" px="18px">
+              <Text fontSize="11px" color="textFaint">
+                当前环节暂无可执行步骤
+              </Text>
+            </Flex>
+          ) : null}
           {displaySteps.map((step) => {
             const active = step.status === 'active';
             return (
               <Flex
-                key={step.index}
+                key={`${step.index}-${step.name}`}
                 align="center"
                 gap="8px"
                 height="37px"
@@ -638,10 +727,17 @@ function StepTable({ settled = false }: { settled?: boolean }) {
           <Text fontSize="9.5px" color="textFaint">
             {settled
               ? '本轮执行记录只读 · 下一轮将按环节 01 重新开始'
-              : '步骤由环节 F2 定义，实例中只读展示当前执行位置'}
+              : view
+                ? view.status.stepFootnote
+                : '步骤由环节 F2 定义，实例中只读展示当前执行位置'}
           </Text>
           <Box flex="1" />
-          <Text fontSize="9.5px" color="gold" cursor="pointer">
+          <Text
+            fontSize="9.5px"
+            color="gold"
+            cursor="pointer"
+            onClick={onOpenPlan}
+          >
             前往方案设置 →
           </Text>
         </Flex>
@@ -650,9 +746,15 @@ function StepTable({ settled = false }: { settled?: boolean }) {
   );
 }
 
-function HudPanel() {
-  const { data: hud } = useQuery(hudQuery);
+function HudPanel({ view }: { view?: RuntimeWorkbenchView }) {
+  const { data: queriedHud } = useQuery({
+    ...hudQuery,
+    enabled: !view,
+  });
+  const hud = view ? view.hud : queriedHud;
   const rows = hud?.rows ?? [];
+  const hpPercent = view ? view.hud.hpPercent : 100;
+  const mpPercent = view ? view.hud.mpPercent : 100;
   return (
     <Panel height="221px" flexShrink={0}>
       <SectionHeader
@@ -665,8 +767,8 @@ function HudPanel() {
       />
       <Flex direction="column" gap="9px" px="14px" py="10px">
         {[
-          ['HP', rows[0]?.value ?? '—', 'red', 100],
-          ['MP', rows[1]?.value ?? '—', 'jade', 100],
+          ['HP', rows[0]?.value ?? '—', 'red', hpPercent],
+          ['MP', rows[1]?.value ?? '—', 'jade', mpPercent],
         ].map(([label, value, tone, percent]) => (
           <Box key={label}>
             <Flex align="center" gap="8px">
@@ -717,7 +819,7 @@ function HudPanel() {
           </Text>
           <Box flex="1" />
           <Text fontSize="10px" color="textSub" whiteSpace="nowrap">
-            {hud?.map ?? '—'}
+            {view ? view.hud.map : (hud?.map ?? '—')}
           </Text>
         </Flex>
       </Flex>
@@ -725,21 +827,49 @@ function HudPanel() {
   );
 }
 
-function EventPanel({ settled = false }: { settled?: boolean }) {
-  const { data: eventRows = [] } = useQuery(eventsQuery);
+function EventPanel({
+  settled = false,
+  view,
+}: {
+  settled?: boolean;
+  view?: RuntimeWorkbenchView;
+}) {
+  const { data: queriedEvents = [] } = useQuery({
+    ...eventsQuery,
+    enabled: !view,
+  });
+  const eventRows = view ? view.events : queriedEvents;
   return (
-    <Panel height="273px" flexShrink={0} overflow="hidden">
+    <Panel
+      id="runtime-event-panel"
+      height="273px"
+      flexShrink={0}
+      overflow="hidden"
+    >
       <SectionHeader
         title="事件流"
         action={
           <Text fontSize="8.5px" color="textFaint">
-            {settled ? '50 条 · 已结束' : '50 条 · 自动滚动'}
+            {view
+              ? `${view.events.length} 条 · ${settled ? '已结束' : '实时'}`
+              : settled
+                ? '50 条 · 已结束'
+                : '50 条 · 自动滚动'}
           </Text>
         }
       />
       <Flex direction="column" gap="6px" px="14px" py="10px" overflowY="auto">
-        {eventRows.map((event) => (
-          <Flex key={`${event.time}-${event.text}`} gap="8px" minH="13px">
+        {eventRows.length === 0 ? (
+          <Text fontSize="9.5px" color="textFaint">
+            暂无运行时事件
+          </Text>
+        ) : null}
+        {eventRows.map((event, index) => (
+          <Flex
+            key={`${event.time}-${index}-${event.text}`}
+            gap="8px"
+            minH="13px"
+          >
             <MonoText
               width="46px"
               flexShrink={0}
@@ -761,9 +891,21 @@ function EventPanel({ settled = false }: { settled?: boolean }) {
 function RoundBanner({
   mode,
   settled = false,
+  view,
+  frozen = false,
+  onNextPlan,
+  onFreeze,
+  onResume,
+  onViewLogs,
 }: {
   mode?: WorkbenchMode;
   settled?: boolean;
+  view?: RuntimeWorkbenchView;
+  frozen?: boolean;
+  onNextPlan?: () => void;
+  onFreeze?: () => void;
+  onResume?: () => void;
+  onViewLogs?: () => void;
 }) {
   const hint = mode ? modeHint[mode].next : undefined;
   return (
@@ -781,7 +923,9 @@ function RoundBanner({
       <Text fontSize="11.5px" color="gold" whiteSpace="nowrap">
         {settled
           ? '第 03 轮完成 · 路线 01 白天刷图 · 00:42 后切到路线 02 回城补给'
-          : '第 06 轮 · 路线 01 白天刷图 · 环节 02/04 · 步骤 06/12 · 预计剩余 6 分'}
+          : view
+            ? view.status.roundText
+            : '第 06 轮 · 路线 01 白天刷图 · 环节 02/04 · 步骤 06/12 · 预计剩余 6 分'}
       </Text>
       {hint ? (
         <Text fontSize="9px" color="goldDim" whiteSpace="nowrap">
@@ -804,6 +948,7 @@ function RoundBanner({
         color="gold"
         cursor="pointer"
         _hover={{ bg: 'goldWash' }}
+        onClick={onNextPlan}
       >
         下一方案 ›
       </chakra.button>
@@ -821,8 +966,9 @@ function RoundBanner({
         color="gold"
         cursor="pointer"
         _hover={{ bg: 'goldWash' }}
+        onClick={frozen ? onResume : onFreeze}
       >
-        暂停本轮
+        {frozen ? '继续运行' : '暂停本轮'}
       </chakra.button>
       <chakra.button
         type="button"
@@ -838,6 +984,7 @@ function RoundBanner({
         color="gold"
         cursor="pointer"
         _hover={{ bg: 'goldWash' }}
+        onClick={onViewLogs}
       >
         查看日志
       </chakra.button>
@@ -848,9 +995,11 @@ function RoundBanner({
 function LiveWorkbench({
   serviceRunning,
   mode,
+  onToggleService,
 }: {
   serviceRunning: boolean;
   mode: WorkbenchMode;
+  onToggleService?: () => void;
 }) {
   const { data: instanceRows = [] } = useQuery(instancesQuery);
   const [selectedId, setSelectedId] = useState(instanceRows[0]?.id ?? '01');
@@ -892,6 +1041,7 @@ function LiveWorkbench({
                     ? { borderColor: 'red', color: 'red', bg: 'redWash' }
                     : undefined
                 }
+                onClick={onToggleService}
               >
                 {serviceRunning ? <Pause size={12} /> : <Play size={12} />}
                 {serviceRunning ? '暂停全部' : '继续全部'}
@@ -1262,6 +1412,500 @@ function SettledWorkbench() {
   );
 }
 
+function RuntimeLiveWorkbench({ data }: { data: RuntimeWorkbenchData }) {
+  const view = buildRuntimeWorkbenchView(data);
+  const { pushToast } = useToast();
+  const navigate = useNavigate();
+  const selected =
+    view.instances.find((instance) => instance.id === data.selectedId) ??
+    view.instances[0];
+  if (!selected) return null;
+  const meta = view.runtimeMeta[selected.id];
+  const planId = meta?.planId ?? data.plans[0]?.id ?? '01';
+  const selectedRuntime = data.status.instances.find(
+    (instance) => instance.id === selected.id,
+  );
+  const frozen = selectedRuntime?.frozen ?? false;
+
+  const applyCommandStatus = (
+    result: RuntimeStatus | null,
+    failure: string,
+  ): RuntimeStatus | null => {
+    if (!result) {
+      pushToast(failure, { tone: 'red' });
+      return null;
+    }
+    data.applyStatus?.(result);
+    return result;
+  };
+
+  const runInstanceCommand = (
+    command: Promise<RuntimeStatus | null>,
+    success: string,
+    failure: string,
+    tone: 'jade' | 'amber' = 'jade',
+  ) => {
+    void (async () => {
+      const result = applyCommandStatus(await command, failure);
+      if (!result) return;
+      pushToast(success, { tone });
+    })();
+  };
+
+  const toggleService = () => {
+    const next = !view.serviceRunning;
+    void (async () => {
+      const result = applyCommandStatus(
+        await runtimeSetMasterSwitch(next),
+        next ? '继续全部失败：运行时未响应' : '暂停全部失败：运行时未响应',
+      );
+      if (!result) return;
+      if (next) {
+        pushToast('已继续全部自动化', {
+          tone: 'jade',
+          description: '实例按检查点恢复执行',
+        });
+      } else {
+        pushToast('已暂停全部自动化', {
+          tone: 'amber',
+          description: `恢复前请确认桌面安全；急停热键 ${EMERGENCY_HOTKEY_LABEL}`,
+        });
+      }
+    })();
+  };
+
+  const handleInstanceAction = (
+    action: InstanceAction,
+    instance: InstanceSummary,
+  ) => {
+    if (action === 'details') {
+      data.selectInstance(instance.id);
+      pushToast(`已定位实例 ${instance.id}`, {
+        tone: 'blue',
+        description: `${instance.name} · ${instance.route}`,
+      });
+      return;
+    }
+    if (action === 'exclude') {
+      const itemMeta = view.runtimeMeta[instance.id];
+      if (!itemMeta) {
+        pushToast('加入排除名单失败：缺少窗口指纹', { tone: 'red' });
+        return;
+      }
+      void (async () => {
+        try {
+          const plan = await planApi.loadPlan(itemMeta.planId);
+          if (!plan) {
+            pushToast('加入排除名单失败：方案不存在', { tone: 'red' });
+            return;
+          }
+          const excluded = plan.windowBinding.excludedWindowFingerprints ?? [];
+          if (excluded.includes(itemMeta.fingerprint)) {
+            pushToast('该窗口已在排除名单中', { tone: 'blue' });
+            return;
+          }
+          await planApi.saveWindowBinding(plan.id, {
+            ...plan.windowBinding,
+            excludedWindowFingerprints: [...excluded, itemMeta.fingerprint],
+          });
+          pushToast('已加入排除名单', {
+            tone: 'jade',
+            description: `${instance.name} · ${itemMeta.fingerprint.slice(0, 8)}`,
+          });
+          data.refresh?.();
+        } catch {
+          pushToast('加入排除名单失败', { tone: 'red' });
+        }
+      })();
+      return;
+    }
+    if (action === 'start') {
+      runInstanceCommand(
+        runtimeStartInstance(instance.id),
+        `已启动实例 ${instance.id} 运行`,
+        '启动实例失败：运行时未响应',
+      );
+    } else if (action === 'pause') {
+      runInstanceCommand(
+        runtimeFreezeInstance(instance.id),
+        `已暂停实例 ${instance.id}`,
+        '暂停实例失败：运行时未响应',
+        'amber',
+      );
+    } else if (action === 'stop') {
+      runInstanceCommand(
+        runtimeStopInstance(instance.id),
+        `已停止实例 ${instance.id}`,
+        '停止实例失败：运行时未响应',
+        'amber',
+      );
+    }
+  };
+
+  const handleFreeze = () => {
+    if (frozen) {
+      runInstanceCommand(
+        runtimeStartInstance(selected.id),
+        `已继续实例 ${selected.id} 运行`,
+        '继续运行失败：运行时未响应',
+      );
+      return;
+    }
+    runInstanceCommand(
+      runtimeFreezeInstance(selected.id),
+      `已暂停实例 ${selected.id} 本轮执行`,
+      '暂停本轮失败：运行时未响应',
+      'amber',
+    );
+  };
+
+  const handleNextPlan = () => {
+    pushToast('路线切换由运行时轮转策略自动执行', {
+      tone: 'blue',
+      description: view.status.rotationLabel,
+    });
+  };
+
+  const handleViewLogs = () => {
+    const latest = view.events[view.events.length - 1];
+    pushToast(`事件流 · ${view.events.length} 条`, {
+      tone: 'blue',
+      description: latest ? `${latest.time} ${latest.text}` : '暂无运行时事件',
+    });
+    document
+      .getElementById('runtime-event-panel')
+      ?.scrollIntoView({ block: 'nearest' });
+  };
+
+  const openPlan = () => navigate({ to: `/plans/${planId}/binding` });
+
+  return (
+    <Flex flex="1" minW="0" minH="0">
+      <InstanceSidebar
+        selectedId={selected.id}
+        onSelect={data.selectInstance}
+        items={view.instances}
+        countLabel={`${view.instances.length} 个实例`}
+        footer={view.status.sidebarFooter}
+        onInstanceAction={handleInstanceAction}
+      />
+      <Flex
+        direction="column"
+        flex="1"
+        minW="0"
+        minH="0"
+        p="30px 40px"
+        gap="20px"
+      >
+        <PageHeader
+          path={`工作台 · 实例 ${selected.id} / RUNTIME ${view.status.liveLabel}`}
+          title={`${selected.name} · ${selected.account}`}
+          note={`窗口 ${selected.server}`}
+          subtitle={`${view.status.subtitle} · 急停 ${EMERGENCY_HOTKEY_LABEL}`}
+          actions={
+            <>
+              <KButton size="lg" onClick={openPlan}>
+                编辑绑定
+              </KButton>
+              <KButton
+                size="lg"
+                variant={view.serviceRunning ? 'secondary' : 'primary'}
+                borderColor={view.serviceRunning ? 'red' : undefined}
+                color={view.serviceRunning ? 'red' : undefined}
+                _hover={
+                  view.serviceRunning
+                    ? { borderColor: 'red', color: 'red', bg: 'redWash' }
+                    : undefined
+                }
+                onClick={toggleService}
+              >
+                {view.serviceRunning ? <Pause size={12} /> : <Play size={12} />}
+                {view.serviceRunning ? '暂停全部' : '继续全部'}
+              </KButton>
+            </>
+          }
+        />
+        <Flex direction="column" gap="16px" flex="1" minH="0">
+          <StatusPanel mode="live" view={view} />
+          <Flex gap="16px" height="510px" flexShrink={0}>
+            <StepTable view={view} onOpenPlan={openPlan} />
+            <Flex direction="column" gap="16px" width="344px" flexShrink={0}>
+              <HudPanel view={view} />
+              <EventPanel view={view} />
+            </Flex>
+          </Flex>
+          <RoundBanner
+            view={view}
+            frozen={frozen}
+            onNextPlan={handleNextPlan}
+            onFreeze={handleFreeze}
+            onResume={handleFreeze}
+            onViewLogs={handleViewLogs}
+          />
+        </Flex>
+      </Flex>
+    </Flex>
+  );
+}
+
+function RuntimeUnboundWorkbench({ data }: { data: RuntimeWorkbenchData }) {
+  const { pushToast } = useToast();
+  const navigate = useNavigate();
+  const serviceRunning = data.serviceRunning;
+
+  const handleRescan = () => {
+    if (!serviceRunning) {
+      pushToast('服务未运行，先开启自动接管', {
+        tone: 'amber',
+        description: `点击「开始运行」启用窗口扫描；急停热键 ${EMERGENCY_HOTKEY_LABEL}`,
+      });
+      return;
+    }
+    void (async () => {
+      const result = await runtimeRescan();
+      if (!result) {
+        pushToast('重新扫描失败：运行时未响应', { tone: 'red' });
+        return;
+      }
+      data.applyStatus?.(result);
+      data.refresh?.();
+      pushToast('已重新扫描窗口', {
+        tone: 'jade',
+        description: `${result.instances.length} 个实例 · ${data.plans.length} 个方案`,
+      });
+    })();
+  };
+
+  const handleStart = () => {
+    void (async () => {
+      const result = await runtimeSetMasterSwitch(true);
+      if (!result) {
+        pushToast('开启自动接管失败：运行时未响应', { tone: 'red' });
+        return;
+      }
+      data.applyStatus?.(result);
+      data.refresh?.();
+      pushToast('已开启自动接管与窗口扫描', {
+        tone: 'jade',
+        description: '命中窗口后自动分配方案',
+      });
+    })();
+  };
+
+  const openPlan = () =>
+    navigate({ to: `/plans/${data.plans[0]?.id ?? '01'}/binding` });
+
+  return (
+    <Flex flex="1" minW="0" minH="0">
+      <InstanceSidebar
+        empty
+        items={[]}
+        countLabel="0 个实例"
+        footer={`INSTANCES ${data.status.state.toUpperCase()} · ${
+          data.status.masterSwitch ? '自动扫描已开启' : '未开启扫描'
+        }`}
+      />
+      <Flex
+        direction="column"
+        flex="1"
+        minW="0"
+        minH="0"
+        p="30px 40px"
+        gap="20px"
+      >
+        <Text
+          as="h1"
+          position="absolute"
+          width="1px"
+          height="1px"
+          overflow="hidden"
+          clipPath="inset(50%)"
+        >
+          还没有实例
+        </Text>
+        <Flex
+          minH="92px"
+          justify="space-between"
+          align="flex-end"
+          flexShrink={0}
+        >
+          <Box>
+            <Eyebrow>工作台 / 首页 · OVERVIEW</Eyebrow>
+            <Flex align="flex-end" gap="12px" mt="9px">
+              <Text
+                fontFamily="heading"
+                fontSize="30px"
+                fontWeight="600"
+                color="textMain"
+                lineHeight="43px"
+              >
+                还没有分配方案
+              </Text>
+            </Flex>
+            <Text fontSize="12px" color="textSub" mt="9px">
+              {data.plans.length} 个方案已加载 ·{' '}
+              {serviceRunning
+                ? '自动扫描中 · 命中后自动接管窗口'
+                : '服务未运行 · 开启自动接管后开始扫描'}{' '}
+              · 急停 {EMERGENCY_HOTKEY_LABEL}
+            </Text>
+          </Box>
+          <Flex gap="9px" pb="3px">
+            <KButton size="lg" onClick={handleRescan}>
+              重新扫描
+            </KButton>
+            <KButton
+              size="lg"
+              variant={serviceRunning ? 'secondary' : 'primary'}
+              disabled={serviceRunning}
+              onClick={handleStart}
+            >
+              开始运行
+            </KButton>
+          </Flex>
+        </Flex>
+
+        <Panel
+          height="616px"
+          flexShrink={0}
+          display="flex"
+          flexDirection="column"
+          alignItems="center"
+        >
+          <Box flex="1" />
+          <Flex
+            boxSize="72px"
+            borderWidth="1px"
+            borderColor="goldDim"
+            align="center"
+            justify="center"
+          >
+            <Text
+              fontFamily="heading"
+              fontSize="32px"
+              fontWeight="600"
+              color="goldDim"
+            >
+              未
+            </Text>
+          </Flex>
+          <Text
+            mt="18px"
+            fontFamily="mono"
+            fontSize="9.5px"
+            color="gold"
+            letterSpacing="1px"
+          >
+            NO INSTANCE · {data.status.state.toUpperCase()}
+          </Text>
+          <Text
+            mt="18px"
+            fontFamily="heading"
+            fontSize="26px"
+            fontWeight="600"
+            color="textMain"
+            lineHeight="37px"
+          >
+            还没有分配方案或者匹配不到窗口
+          </Text>
+          <Text
+            mt="18px"
+            width="420px"
+            fontSize="12.5px"
+            color="textSub"
+            textAlign="center"
+            lineHeight="1.7"
+          >
+            已加载 {data.plans.length}{' '}
+            个方案；先新建方案并配置匹配规则，再启动游戏，命中的窗口会自动接管并分配到方案。
+          </Text>
+          <Flex gap="10px" mt="18px">
+            {[
+              ['01', '新建方案', '配置路线与规则'],
+              ['02', '启动游戏客户端', 'game.exe 运行中'],
+              ['03', '命中规则并接管', '自动分配方案'],
+            ].map(([index, title, desc]) => (
+              <Flex
+                key={index}
+                direction="column"
+                gap="6px"
+                width="196px"
+                height="79px"
+                bg="ink"
+                borderWidth="1px"
+                borderColor="lineSoft"
+                px="14px"
+                py="12px"
+              >
+                <MonoText fontSize="9px" color="goldDim">
+                  {index}
+                </MonoText>
+                <Text fontSize="11.5px" color="textMain">
+                  {title}
+                </Text>
+                <Text fontSize="9.5px" color="textFaint">
+                  {desc}
+                </Text>
+              </Flex>
+            ))}
+          </Flex>
+          <KButton
+            variant="primary"
+            size="xl"
+            mt="18px"
+            px="18px"
+            onClick={openPlan}
+          >
+            新建方案
+          </KButton>
+          <Flex align="center" gap="8px" mt="12px">
+            <Dot tone={serviceRunning ? 'jade' : 'amber'} />
+            <Text fontSize="9.5px" color="textFaint">
+              {serviceRunning ? 'AUTO-BIND 扫描中' : 'AUTO-BIND 待启用'} ·{' '}
+              {data.plans.length} 个方案 · 急停 {EMERGENCY_HOTKEY_LABEL}
+            </Text>
+          </Flex>
+          <Box flex="1" />
+        </Panel>
+
+        <Flex gap="16px" height="78px" flexShrink={0}>
+          {[
+            [
+              '授权额度',
+              'QUOTA',
+              `${data.status.instances.length} / 5 实例`,
+              'PRO · 365 天',
+            ],
+            [
+              '环境状态',
+              'ENV',
+              `运行时 ${data.status.state.toUpperCase()}`,
+              `方案 ${data.plans.length} 个 · 急停 ${EMERGENCY_HOTKEY_LABEL}`,
+            ],
+          ].map(([title, en, value, note]) => (
+            <Panel key={title} flex="1" px="16px" py="12px">
+              <Flex justify="space-between" align="center">
+                <Text fontSize="10px" color="textFaint">
+                  {title}
+                </Text>
+                <MonoText fontSize="8.5px" color="goldDim">
+                  {en}
+                </MonoText>
+              </Flex>
+              <Text fontSize="12px" color="textMain" mt="5px">
+                {value}
+              </Text>
+              <Text fontSize="9px" color="textFaint" mt="3px">
+                {note}
+              </Text>
+            </Panel>
+          ))}
+        </Flex>
+      </Flex>
+    </Flex>
+  );
+}
+
 export function WorkbenchPage({
   serviceRunning,
   mode = 'live',
@@ -1269,11 +1913,25 @@ export function WorkbenchPage({
   serviceRunning: boolean;
   mode?: WorkbenchMode;
 }) {
+  const runtime = useRuntimeWorkbench();
+  const { toggleService } = useAppState();
+  if (runtime) {
+    if (runtime.status.instances.length === 0) {
+      return <RuntimeUnboundWorkbench data={runtime} />;
+    }
+    return <RuntimeLiveWorkbench data={runtime} />;
+  }
   if (mode === 'unbound') {
     return <UnboundWorkbench />;
   }
   if (mode === 'settled') {
     return <SettledWorkbench />;
   }
-  return <LiveWorkbench serviceRunning={serviceRunning} mode={mode} />;
+  return (
+    <LiveWorkbench
+      serviceRunning={serviceRunning}
+      mode={mode}
+      onToggleService={toggleService}
+    />
+  );
 }

@@ -13,13 +13,13 @@ use thiserror::Error;
 use crate::entity::{
     map_template, plan as plan_entity, plan_settings, route, runtime_checkpoint, stage, step,
 };
-use crate::runtime::{CheckpointKey, RuntimeCheckpoint};
 use crate::plan::{
     InputEvent, MAX_PLANS, MapTemplate, Plan, PlanError, PlanId, PlanLibrary, Point,
     RecognitionItemConfig, RecognitionItemId, RotationStrategy, Route, RouteId, RoutePlan,
     RouteRotationMode, Stage, StageId, StageKind, Step, StepId, TemplateId, TimeOfDay, TimeWindow,
     WindowBinding, validate_plan_name,
 };
+use crate::runtime::{CheckpointKey, RuntimeCheckpoint};
 
 /// 方案存储错误。
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -1255,12 +1255,14 @@ impl Database {
         checkpoint: &RuntimeCheckpoint,
     ) -> Result<(), StoreError> {
         if key.plan_id != checkpoint.plan_id {
-            return Err(StoreError::InvalidData(
-                "检查点方案 ID 与键不一致".into(),
-            ));
+            return Err(StoreError::InvalidData("检查点方案 ID 与键不一致".into()));
         }
         let existing = runtime_checkpoint::Entity::find()
-            .filter(runtime_checkpoint::COLUMN.fingerprint.eq(key.fingerprint.clone()))
+            .filter(
+                runtime_checkpoint::COLUMN
+                    .fingerprint
+                    .eq(key.fingerprint.clone()),
+            )
             .filter(runtime_checkpoint::COLUMN.plan_id.eq(key.plan_id.0.clone()))
             .one(&self.db)
             .await?;
@@ -1297,7 +1299,11 @@ impl Database {
         key: &CheckpointKey,
     ) -> Result<Option<RuntimeCheckpoint>, StoreError> {
         let row = runtime_checkpoint::Entity::find()
-            .filter(runtime_checkpoint::COLUMN.fingerprint.eq(key.fingerprint.clone()))
+            .filter(
+                runtime_checkpoint::COLUMN
+                    .fingerprint
+                    .eq(key.fingerprint.clone()),
+            )
             .filter(runtime_checkpoint::COLUMN.plan_id.eq(key.plan_id.0.clone()))
             .one(&self.db)
             .await?;
@@ -1307,7 +1313,11 @@ impl Database {
     /// 删除指定窗口指纹 + 方案的检查点；返回是否真的删除了。
     pub async fn delete_checkpoint(&self, key: &CheckpointKey) -> Result<bool, StoreError> {
         let result = runtime_checkpoint::Entity::delete_many()
-            .filter(runtime_checkpoint::COLUMN.fingerprint.eq(key.fingerprint.clone()))
+            .filter(
+                runtime_checkpoint::COLUMN
+                    .fingerprint
+                    .eq(key.fingerprint.clone()),
+            )
             .filter(runtime_checkpoint::COLUMN.plan_id.eq(key.plan_id.0.clone()))
             .exec(&self.db)
             .await?;
@@ -1997,10 +2007,7 @@ mod tests {
             saved_at: 1_000,
         };
         db.save_checkpoint(&key, &first).await.unwrap();
-        assert_eq!(
-            db.load_checkpoint(&key).await.unwrap(),
-            Some(first.clone())
-        );
+        assert_eq!(db.load_checkpoint(&key).await.unwrap(), Some(first.clone()));
 
         let updated = RuntimeCheckpoint {
             plan_id: "plan-1".into(),
@@ -2025,7 +2032,9 @@ mod tests {
             round: 2,
             saved_at: 3_000,
         };
-        db.save_checkpoint(&other_fingerprint, &other).await.unwrap();
+        db.save_checkpoint(&other_fingerprint, &other)
+            .await
+            .unwrap();
         assert_eq!(
             db.load_checkpoint(&other_fingerprint).await.unwrap(),
             Some(other.clone())
@@ -2083,8 +2092,12 @@ mod tests {
     #[tokio::test]
     async fn deleting_a_plan_deletes_its_checkpoints_only() {
         let db = open().await;
-        db.save_plan(&sample_plan("plan-1", "方案一")).await.unwrap();
-        db.save_plan(&sample_plan("plan-2", "方案二")).await.unwrap();
+        db.save_plan(&sample_plan("plan-1", "方案一"))
+            .await
+            .unwrap();
+        db.save_plan(&sample_plan("plan-2", "方案二"))
+            .await
+            .unwrap();
         let key_1 = CheckpointKey {
             fingerprint: "fp-1".into(),
             plan_id: "plan-1".into(),
@@ -2138,10 +2151,7 @@ mod tests {
         };
 
         let database = Database::open(&path).await.unwrap();
-        database
-            .save_checkpoint(&key, &checkpoint)
-            .await
-            .unwrap();
+        database.save_checkpoint(&key, &checkpoint).await.unwrap();
         drop(database);
 
         let reopened = Database::open(&path).await.unwrap();
@@ -2186,9 +2196,6 @@ mod tests {
 
         let mut loaded = db.load_checkpoints().await.unwrap();
         loaded.sort_by(|left, right| left.0.fingerprint.cmp(&right.0.fingerprint));
-        assert_eq!(
-            loaded,
-            vec![(key_1, checkpoint_1), (key_2, checkpoint_2)]
-        );
+        assert_eq!(loaded, vec![(key_1, checkpoint_1), (key_2, checkpoint_2)]);
     }
 }

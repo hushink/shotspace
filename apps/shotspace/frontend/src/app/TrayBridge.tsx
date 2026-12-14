@@ -1,11 +1,15 @@
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useToast } from '../components/ui/Toast';
 import { useAppState } from './appState';
 import { instancesQuery } from './queries';
 import {
+  EMERGENCY_HOTKEY_LABEL,
   isRuntimeRunning,
+  type RuntimeServiceState,
   type RuntimeStatus,
+  runtimeResume,
   runtimeStatus,
   runtimeTrayCounts,
   subscribeRuntimeStatus,
@@ -20,9 +24,11 @@ import { isTauriWindow } from './windowControls';
 
 export function TrayBridge() {
   const navigate = useNavigate();
+  const { pushToast } = useToast();
   const { activated, serviceRunning, setServiceRunning } = useAppState();
   const { data: instances = [] } = useQuery(instancesQuery);
   const [runtime, setRuntime] = useState<RuntimeStatus | null>(null);
+  const previousRuntimeState = useRef<RuntimeServiceState | null>(null);
 
   useEffect(() => {
     if (!isTauriWindow()) return;
@@ -49,6 +55,25 @@ export function TrayBridge() {
       setServiceRunning(running);
     }
   }, [runtime, serviceRunning, setServiceRunning]);
+
+  useEffect(() => {
+    if (!runtime) return;
+    const previous = previousRuntimeState.current;
+    previousRuntimeState.current = runtime.state;
+    if (!previous) return;
+    const wasActive = previous === 'running' || previous === 'starting';
+    const nowPaused = runtime.state === 'paused' || runtime.state === 'pausing';
+    if (wasActive && nowPaused) {
+      pushToast(`已暂停全部自动化 · 急停 ${EMERGENCY_HOTKEY_LABEL}`, {
+        tone: 'amber',
+        description: `按下 ${EMERGENCY_HOTKEY_LABEL} 或检测到真实键鼠操作时自动暂停并释放按键；确认安全后点击「继续全部」恢复。`,
+        action: '继续全部',
+        onAction: () => {
+          void runtimeResume();
+        },
+      });
+    }
+  }, [runtime, pushToast]);
 
   useEffect(() => {
     if (!isTauriWindow()) return;

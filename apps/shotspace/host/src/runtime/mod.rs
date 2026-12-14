@@ -167,7 +167,10 @@ impl AppRuntime {
 
     /// 按 ID 移除实例。
     pub fn remove_instance(&mut self, id: &InstanceId) -> Option<Instance> {
-        let index = self.instances.iter().position(|instance| &instance.id == id)?;
+        let index = self
+            .instances
+            .iter()
+            .position(|instance| &instance.id == id)?;
         Some(self.instances.remove(index))
     }
 

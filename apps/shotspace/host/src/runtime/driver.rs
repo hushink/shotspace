@@ -246,11 +246,9 @@ impl ExecutionDriver {
             }
         }
 
-        let foreground = self
-            .services
-            .foreground
-            .as_ref()
-            .map_or(Ok(()), |guard| guard.ensure_foreground(&world.window_handle));
+        let foreground = self.services.foreground.as_ref().map_or(Ok(()), |guard| {
+            guard.ensure_foreground(&world.window_handle)
+        });
         let result = match foreground {
             Ok(()) => inject_input(self.services.input.as_ref(), click, &pending.events),
             Err(reason) => Err(reason),

@@ -123,11 +123,7 @@ impl ForegroundScheduler {
         }
 
         if self.watchdog.active().is_none() {
-            let lease = ForegroundLease::new(
-                request.instance_id,
-                now_ms,
-                request.max_duration_ms,
-            )?;
+            let lease = ForegroundLease::new(request.instance_id, now_ms, request.max_duration_ms)?;
             self.watchdog.grant(lease.clone())?;
             return Ok(LeaseDecision::Granted(lease));
         }
@@ -162,7 +158,11 @@ impl ForegroundScheduler {
 
     /// 取消实例的排队或持有租约（停止 / 冻结时调用）。
     pub fn cancel(&mut self, instance_id: &InstanceId, now_ms: i64) -> LeaseStep {
-        if self.queue.iter().any(|request| &request.instance_id == instance_id) {
+        if self
+            .queue
+            .iter()
+            .any(|request| &request.instance_id == instance_id)
+        {
             self.queue
                 .retain(|request| &request.instance_id != instance_id);
             return LeaseStep::default();
@@ -192,12 +192,8 @@ impl ForegroundScheduler {
     /// 把租约交给等待队列的队首。
     fn hand_off(&mut self, now_ms: i64) -> Option<ForegroundLease> {
         let request = self.queue.pop_front()?;
-        let lease = ForegroundLease::new(
-            request.instance_id,
-            now_ms,
-            request.max_duration_ms,
-        )
-        .ok()?;
+        let lease =
+            ForegroundLease::new(request.instance_id, now_ms, request.max_duration_ms).ok()?;
         self.watchdog.grant(lease.clone()).ok()?;
         Some(lease)
     }

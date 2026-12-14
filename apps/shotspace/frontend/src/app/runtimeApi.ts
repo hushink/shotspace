@@ -30,6 +30,7 @@ export interface RuntimeInstanceStatus {
   id: string;
   fingerprint: string;
   planId: string;
+  windowTitle?: string;
   frozen: boolean;
   state: RuntimeInstanceState;
   progress: RuntimeCheckpoint | null;
@@ -45,6 +46,18 @@ export interface RuntimeEvent {
   atMs: number;
   instanceId?: string;
   kind: { type: string; [key: string]: unknown };
+}
+
+export type RecognitionValue =
+  | { kind: 'number'; value: number }
+  | { kind: 'text'; value: string }
+  | { kind: 'boolean'; value: string }
+  | { kind: 'unknown' };
+
+export interface RuntimeSnapshot {
+  windowFingerprint: string;
+  capturedAtMs: number;
+  values: Record<string, RecognitionValue>;
 }
 
 async function invokeRuntime<T>(
@@ -68,10 +81,18 @@ export function runtimeEvents(): Promise<RuntimeEvent[] | null> {
   return invokeRuntime<RuntimeEvent[]>('runtime_events');
 }
 
+export function runtimeSnapshot(id: string): Promise<RuntimeSnapshot | null> {
+  return invokeRuntime<RuntimeSnapshot>('runtime_snapshot', { id });
+}
+
 export function runtimeSetMasterSwitch(
   on: boolean,
 ): Promise<RuntimeStatus | null> {
   return invokeRuntime<RuntimeStatus>('runtime_set_master_switch', { on });
+}
+
+export function runtimeRescan(): Promise<RuntimeStatus | null> {
+  return invokeRuntime<RuntimeStatus>('runtime_rescan');
 }
 
 export function runtimePause(): Promise<RuntimeStatus | null> {
@@ -86,6 +107,12 @@ export function runtimeFreezeInstance(
   id: string,
 ): Promise<RuntimeStatus | null> {
   return invokeRuntime<RuntimeStatus>('runtime_freeze_instance', { id });
+}
+
+export function runtimeStartInstance(
+  id: string,
+): Promise<RuntimeStatus | null> {
+  return invokeRuntime<RuntimeStatus>('runtime_start_instance', { id });
 }
 
 export function runtimeUnfreezeInstance(

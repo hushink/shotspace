@@ -102,13 +102,7 @@ impl InstanceExecutor {
             seed,
         } = config;
         let tree = compile_plan(&plan)?;
-        let world = ExecutionWorld::new(
-            instance_id,
-            window_handle,
-            window_fingerprint,
-            view,
-            plan,
-        );
+        let world = ExecutionWorld::new(instance_id, window_handle, window_fingerprint, view, plan);
         let driver = ExecutionDriver::new(services);
         let rng = if seed == 0 {
             0x9E37_79B9_7F4A_7C15
@@ -188,6 +182,11 @@ impl InstanceExecutor {
     /// 当前进度检查点。
     pub fn progress(&self) -> Option<&RuntimeCheckpoint> {
         self.world.progress.as_ref()
+    }
+
+    /// 最近一次决策点识别快照。
+    pub fn snapshot(&self) -> Option<&super::recognition::Snapshot> {
+        self.world.snapshot.as_ref()
     }
 
     /// 更新窗口句柄与视图（同一指纹的窗口重启或移动后由扫描同步）。
@@ -361,8 +360,8 @@ mod tests {
         InputEvent, MouseButton, Plan, Point, Route, Stage, StageKind, Step, TimeOfDay, TimeWindow,
     };
     use crate::runtime::{
-        InputDriver, InstanceId, RecognitionHistory, RecognitionResult,
-        RuntimeEventKind, Snapshot, SnapshotRecognizer,
+        InputDriver, InstanceId, RecognitionHistory, RecognitionResult, RuntimeEventKind, Snapshot,
+        SnapshotRecognizer,
     };
 
     use super::*;
@@ -676,6 +675,29 @@ mod tests {
     }
 
     #[test]
+    fn executor_exposes_the_latest_snapshot() {
+        let input = RecordingInput::new();
+        let snapshot = TestSnapshot::with_player(100, 100);
+        let services = services(&input, &snapshot);
+        let plan = plan_with(vec![route(
+            "r1",
+            vec![stage("s1", vec![coordinate_step("st1", 102, 101)])],
+        )]);
+        let mut executor = executor_with(plan, services);
+        assert!(executor.snapshot().is_none());
+
+        executor.tick(0, noon());
+
+        let latest = executor.snapshot().expect("步骤开始后应有快照");
+        assert_eq!(
+            latest.get(crate::plan::RecognitionItemId::CharacterPosition),
+            Some(&RecognitionResult::Text {
+                value: "100:100".into()
+            })
+        );
+    }
+
+    #[test]
     fn input_events_are_replayed_in_recorded_order() {
         let input = RecordingInput::new();
         let snapshot = TestSnapshot::with_player(100, 100);
@@ -774,7 +796,12 @@ mod tests {
         ));
         assert_eq!(input.calls().len(), 1, "输入只注入一次");
         assert!(
-            services.scheduler.lock().expect("锁可用").active().is_none(),
+            services
+                .scheduler
+                .lock()
+                .expect("锁可用")
+                .active()
+                .is_none(),
             "等待延迟期间不应持有租约"
         );
 
@@ -868,7 +895,14 @@ mod tests {
                 reason,
             } if stage_id == &crate::plan::StageId::from("s1") && reason.contains("输入注入失败")
         ));
-        assert!(services.scheduler.lock().expect("锁可用").active().is_none());
+        assert!(
+            services
+                .scheduler
+                .lock()
+                .expect("锁可用")
+                .active()
+                .is_none()
+        );
         assert_eq!(input.calls().len(), 1);
 
         assert_eq!(executor.tick(100, noon()), ExecutorTick::Running);
@@ -911,7 +945,14 @@ mod tests {
         );
         assert_eq!(input.calls().len(), 3);
         assert_eq!(snapshot.calls().len(), 3, "每次重试都重新取决策点快照");
-        assert!(services.scheduler.lock().expect("锁可用").active().is_none());
+        assert!(
+            services
+                .scheduler
+                .lock()
+                .expect("锁可用")
+                .active()
+                .is_none()
+        );
         assert_eq!(executor.progress().expect("进度").step_index, 0);
     }
 
@@ -1259,7 +1300,14 @@ mod tests {
             } if reason.contains("超出可视区域")
         ));
         assert!(input.calls().is_empty());
-        assert!(services.scheduler.lock().expect("锁可用").active().is_none());
+        assert!(
+            services
+                .scheduler
+                .lock()
+                .expect("锁可用")
+                .active()
+                .is_none()
+        );
     }
 
     struct FixedForeground(bool);
@@ -1342,7 +1390,14 @@ mod tests {
             RuntimeEventKind::StepFailed { reason, .. } if reason.contains("目标窗口不在前台")
         ));
         assert!(input.calls().is_empty(), "前台不匹配时不得注入任何输入");
-        assert!(services.scheduler.lock().expect("锁可用").active().is_none());
+        assert!(
+            services
+                .scheduler
+                .lock()
+                .expect("锁可用")
+                .active()
+                .is_none()
+        );
 
         let services = Arc::new(
             ExecutionServices::new(
@@ -1368,7 +1423,8 @@ mod tests {
     }
 
     #[test]
-    fn step_fails_when_player_anchor_is_unknown() {        let input = RecordingInput::new();
+    fn step_fails_when_player_anchor_is_unknown() {
+        let input = RecordingInput::new();
         let snapshot = TestSnapshot::empty();
         let services = services(&input, &snapshot);
         let mut plan = plan_with(vec![route(
@@ -1407,10 +1463,7 @@ mod tests {
         {
             let mut scheduler = services.scheduler.lock().expect("锁可用");
             assert!(matches!(
-                scheduler.request(
-                    crate::runtime::LeaseRequest::normal("other", 10_000),
-                    0
-                ),
+                scheduler.request(crate::runtime::LeaseRequest::normal("other", 10_000), 0),
                 Ok(crate::runtime::LeaseDecision::Granted(_))
             ));
         }
@@ -1448,7 +1501,14 @@ mod tests {
             vec![InputCall::Click(ScreenPoint::new(629, 334))]
         );
         assert_eq!(snapshot.calls().len(), 1);
-        assert!(services.scheduler.lock().expect("锁可用").active().is_none());
+        assert!(
+            services
+                .scheduler
+                .lock()
+                .expect("锁可用")
+                .active()
+                .is_none()
+        );
         let events = executor.take_events();
         assert_eq!(events.len(), 2);
         assert!(matches!(
@@ -1474,10 +1534,7 @@ mod tests {
         {
             let mut scheduler = services.scheduler.lock().expect("锁可用");
             assert!(matches!(
-                scheduler.request(
-                    crate::runtime::LeaseRequest::normal("other", 100),
-                    0
-                ),
+                scheduler.request(crate::runtime::LeaseRequest::normal("other", 100), 0),
                 Ok(crate::runtime::LeaseDecision::Granted(_))
             ));
         }
@@ -1492,7 +1549,14 @@ mod tests {
             }
         );
         assert_eq!(input.calls().len(), 1);
-        assert!(services.scheduler.lock().expect("锁可用").active().is_none());
+        assert!(
+            services
+                .scheduler
+                .lock()
+                .expect("锁可用")
+                .active()
+                .is_none()
+        );
     }
 
     #[test]
@@ -1687,10 +1751,7 @@ mod tests {
         {
             let mut scheduler = services.scheduler.lock().expect("锁可用");
             assert!(matches!(
-                scheduler.request(
-                    crate::runtime::LeaseRequest::normal("other", 10_000),
-                    0
-                ),
+                scheduler.request(crate::runtime::LeaseRequest::normal("other", 10_000), 0),
                 Ok(crate::runtime::LeaseDecision::Granted(_))
             ));
         }
