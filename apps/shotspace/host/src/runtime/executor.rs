@@ -1270,6 +1270,46 @@ mod tests {
         }
     }
 
+    struct ActivatingForeground;
+
+    impl crate::runtime::ForegroundGuard for ActivatingForeground {
+        fn is_foreground(&self, _window_handle: &str) -> bool {
+            false
+        }
+
+        fn ensure_foreground(&self, _window_handle: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn driver_activates_foreground_before_injecting_input() {
+        let input = RecordingInput::new();
+        let snapshot = TestSnapshot::with_player(100, 100);
+        let services = Arc::new(
+            ExecutionServices::new(
+                input.clone(),
+                snapshot,
+                super::super::driver::DEFAULT_LEASE_DURATION_MS,
+            )
+            .with_foreground_guard(ActivatingForeground),
+        );
+        let plan = plan_with(vec![route(
+            "r1",
+            vec![stage("s1", vec![coordinate_step("st1", 102, 101)])],
+        )]);
+        let mut executor = executor_with(plan, services);
+
+        assert_eq!(
+            executor.tick(0, noon()),
+            ExecutorTick::RoundCompleted {
+                route_id: RouteId::from("r1"),
+                round: 1
+            }
+        );
+        assert_eq!(input.calls().len(), 1);
+    }
+
     #[test]
     fn step_fails_without_injecting_when_target_window_is_not_foreground() {
         let input = RecordingInput::new();

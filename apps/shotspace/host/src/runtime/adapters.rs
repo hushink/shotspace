@@ -81,6 +81,64 @@ impl ForegroundGuard for WindowsForegroundGuard {
     fn is_foreground(&self, window_handle: &str) -> bool {
         window_scan::is_foreground(window_handle)
     }
+
+    fn ensure_foreground(&self, window_handle: &str) -> Result<(), String> {
+        if window_scan::is_foreground(window_handle) {
+            return Ok(());
+        }
+        #[cfg(target_os = "windows")]
+        {
+            use std::ffi::c_void;
+            use std::time::Duration;
+            use windows::Win32::Foundation::HWND;
+            use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+            use windows::Win32::UI::WindowsAndMessaging::{
+                BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
+                SetForegroundWindow, ShowWindow, SW_RESTORE,
+            };
+
+            let address = usize::from_str_radix(window_handle.trim_start_matches("0x"), 16)
+                .map_err(|_| "窗口句柄无效".to_string())?;
+            if address == 0 {
+                return Err("窗口句柄无效".to_string());
+            }
+            let target = HWND(address as *mut c_void);
+
+            // 软件自身界面处于前台时不抢焦点，保证用户始终能操作系统界面。
+            let foreground = unsafe { GetForegroundWindow() };
+            let mut foreground_pid = 0u32;
+            unsafe { GetWindowThreadProcessId(foreground, Some(&mut foreground_pid)) };
+            if foreground_pid == std::process::id() {
+                return Err("软件界面处于前台，暂不抢占焦点".to_string());
+            }
+
+            for _ in 0..3 {
+                unsafe {
+                    if IsIconic(target).as_bool() {
+                        let _ = ShowWindow(target, SW_RESTORE);
+                    }
+                    let _ = BringWindowToTop(target);
+                    let _ = SetForegroundWindow(target);
+                    if !window_scan::is_foreground(window_handle) {
+                        let current_thread = GetCurrentThreadId();
+                        let target_thread = GetWindowThreadProcessId(target, None);
+                        let _ = AttachThreadInput(current_thread, target_thread, true);
+                        let _ = SetForegroundWindow(target);
+                        let _ = AttachThreadInput(current_thread, target_thread, false);
+                    }
+                }
+                if window_scan::is_foreground(window_handle) {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            Err("无法将目标窗口切到前台".to_string())
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Err("目标窗口不在前台".to_string())
+        }
+    }
 }
 
 /// 生产输入注入：基于 enigo（SendInput），并跟踪按下未抬起的按键以便急停释放。
@@ -311,5 +369,14 @@ mod tests {
     #[test]
     fn capture_frame_source_rejects_an_invalid_handle() {
         assert!(CaptureFrameSource.capture_frame("not-a-handle").is_err());
+    }
+
+    #[test]
+    fn foreground_guard_rejects_an_invalid_handle() {
+        assert!(
+            WindowsForegroundGuard
+                .ensure_foreground("not-a-handle")
+                .is_err()
+        );
     }
 }

@@ -40,6 +40,15 @@ pub trait InputDriver: Send + Sync {
 pub trait ForegroundGuard: Send + Sync {
     /// 指定窗口句柄是否当前处于前台。
     fn is_foreground(&self, window_handle: &str) -> bool;
+
+    /// 注入前确保目标窗口处于前台；必要时激活并复核活动窗口。
+    fn ensure_foreground(&self, window_handle: &str) -> Result<(), String> {
+        if self.is_foreground(window_handle) {
+            Ok(())
+        } else {
+            Err("目标窗口不在前台".to_string())
+        }
+    }
 }
 
 /// 同一引擎下实例共享的执行资源：前台调度、输入注入与识别来源。
@@ -237,15 +246,14 @@ impl ExecutionDriver {
             }
         }
 
-        let result = if self
+        let foreground = self
             .services
             .foreground
             .as_ref()
-            .is_none_or(|guard| guard.is_foreground(&world.window_handle))
-        {
-            inject_input(self.services.input.as_ref(), click, &pending.events)
-        } else {
-            Err("目标窗口不在前台".to_string())
+            .map_or(Ok(()), |guard| guard.ensure_foreground(&world.window_handle));
+        let result = match foreground {
+            Ok(()) => inject_input(self.services.input.as_ref(), click, &pending.events),
+            Err(reason) => Err(reason),
         };
         if let Ok(mut scheduler) = self.services.scheduler.lock() {
             let _ = scheduler.release(&world.instance_id, now_ms);

@@ -27,6 +27,10 @@ pub struct RuntimeManagerConfig {
     pub default_scan_interval_ms: i64,
     /// 随机轮转种子。
     pub random_seed: u64,
+    /// 实例执行异常后的重试退避（毫秒）。
+    pub instance_restart_backoff_ms: i64,
+    /// 实例执行异常后的最大重试次数；超过后冻结该实例。
+    pub max_instance_restarts: u32,
 }
 
 impl Default for RuntimeManagerConfig {
@@ -35,6 +39,8 @@ impl Default for RuntimeManagerConfig {
             window_limit: 5,
             default_scan_interval_ms: 60_000,
             random_seed: 0x5EED,
+            instance_restart_backoff_ms: 3_000,
+            max_instance_restarts: 3,
         }
     }
 }
@@ -49,10 +55,17 @@ pub struct RuntimeManager {
     checkpoints: Arc<dyn CheckpointStore>,
     last_saved_progress: HashMap<InstanceId, RuntimeCheckpoint>,
     bindings: HashMap<InstanceId, WindowAssignment>,
+    failures: HashMap<InstanceId, InstanceFailure>,
     events: EventBuffer,
     last_scan_ms: Option<i64>,
     next_instance_seq: u64,
     config: RuntimeManagerConfig,
+}
+
+/// 异常实例的退避重试记录。
+struct InstanceFailure {
+    attempts: u32,
+    retry_at_ms: i64,
 }
 
 impl RuntimeManager {
@@ -77,6 +90,7 @@ impl RuntimeManager {
             checkpoints: Arc::new(MemoryCheckpointStore::new()),
             last_saved_progress: HashMap::new(),
             bindings: HashMap::new(),
+            failures: HashMap::new(),
             events: EventBuffer::default(),
             last_scan_ms: None,
             next_instance_seq: 1,
@@ -141,12 +155,19 @@ impl RuntimeManager {
         };
         self.checkpoints.remove(&key);
         self.last_saved_progress.remove(id);
+        self.failures.remove(id);
         if let Some(mut executor) = self.executors.remove(id) {
             executor.abort(now_ms);
         }
         self.cancel_lease(id, now_ms);
         if let Some(instance) = self.runtime.instance_mut(id) {
             instance.progress = None;
+            instance.frozen = false;
+        }
+        let state = self.runtime.instance(id).map(|instance| instance.state);
+        if state == Some(InstanceState::Abnormal) {
+            let _ = self.transition_instance(id, InstanceState::Starting, now_ms);
+            let _ = self.transition_instance(id, InstanceState::Running, now_ms);
         }
         let Some(binding) = self.bindings.get(id).cloned() else {
             return Ok(());
@@ -292,6 +313,7 @@ impl RuntimeManager {
             executor.abort(now_ms);
         }
         self.cancel_lease(id, now_ms);
+        self.failures.remove(id);
         match state {
             InstanceState::Running | InstanceState::Frozen => {
                 self.transition_instance(id, InstanceState::Stopping, now_ms)?;
@@ -317,6 +339,7 @@ impl RuntimeManager {
             return;
         }
         self.maybe_scan(now_ms);
+        self.retry_abnormal_instances(now_ms);
         self.tick_instances(now_ms, time_of_day);
     }
 
@@ -389,6 +412,7 @@ impl RuntimeManager {
             self.executors.remove(&id);
             self.bindings.remove(&id);
             self.last_saved_progress.remove(&id);
+            self.failures.remove(&id);
             self.runtime.remove_instance(&id);
             self.push_event(
                 now_ms,
@@ -568,6 +592,7 @@ impl RuntimeManager {
             if let Some(instance) = self.runtime.instance_mut(&id) {
                 instance.frozen = false;
             }
+            self.failures.remove(&id);
         }
         let _ = self.services.input.release_all();
     }
@@ -581,30 +606,170 @@ impl RuntimeManager {
             .map(|instance| instance.id.clone())
             .collect();
         for id in ids {
-            let Some(executor) = self.executors.get_mut(&id) else {
+            match self.tick_one_instance(&id, now_ms, time_of_day) {
+                Ok(()) => {
+                    self.failures.remove(&id);
+                }
+                Err(reason) => self.handle_instance_failure(&id, reason, now_ms),
+            }
+        }
+    }
+
+    fn tick_one_instance(
+        &mut self,
+        id: &InstanceId,
+        now_ms: i64,
+        time_of_day: TimeOfDay,
+    ) -> Result<(), String> {
+        let (events, progress) = {
+            let Some(executor) = self.executors.get_mut(id) else {
+                return Ok(());
+            };
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = executor.tick(now_ms, time_of_day);
+                (executor.take_events(), executor.progress().cloned())
+            })) {
+                Ok(output) => output,
+                Err(payload) => return Err(panic_message(payload.as_ref())),
+            }
+        };
+        for event in events {
+            self.events.push(event);
+        }
+        if let Some(progress) = progress {
+            let key = if let Some(instance) = self.runtime.instance_mut(id) {
+                instance.progress = Some(progress.clone());
+                Some(CheckpointKey {
+                    fingerprint: instance.fingerprint.clone(),
+                    plan_id: instance.plan_id.clone(),
+                })
+            } else {
+                None
+            };
+            if let Some(key) = key
+                && self.last_saved_progress.get(id) != Some(&progress)
+            {
+                self.checkpoints.save(&key, &progress);
+                self.last_saved_progress.insert(id.clone(), progress);
+            }
+        }
+        Ok(())
+    }
+
+    /// 处理单实例执行 panic：隔离故障（卸载执行器、释放租约与按键），
+    /// 置 `Abnormal` 并按退避安排重试；超过上限后冻结该实例。
+    fn handle_instance_failure(&mut self, id: &InstanceId, reason: String, now_ms: i64) {
+        self.executors.remove(id);
+        self.cancel_lease(id, now_ms);
+        let _ = self.services.input.release_all();
+        let Some(state) = self.runtime.instance(id).map(|instance| instance.state) else {
+            self.failures.remove(id);
+            return;
+        };
+        if state == InstanceState::Running {
+            let _ = self.transition_instance(id, InstanceState::Abnormal, now_ms);
+        }
+        let attempts = self
+            .failures
+            .get(id)
+            .map_or(0, |failure| failure.attempts)
+            .saturating_add(1);
+        if attempts > self.config.max_instance_restarts {
+            if let Some(instance) = self.runtime.instance_mut(id) {
+                instance.frozen = true;
+            }
+            self.failures.remove(id);
+            self.push_event(
+                now_ms,
+                Some(id.clone()),
+                RuntimeEventKind::Notification {
+                    level: EventLevel::Error,
+                    message: format!("实例执行连续异常，已冻结：{reason}"),
+                },
+            );
+        } else {
+            self.failures.insert(
+                id.clone(),
+                InstanceFailure {
+                    attempts,
+                    retry_at_ms: now_ms.saturating_add(self.config.instance_restart_backoff_ms),
+                },
+            );
+            self.push_event(
+                now_ms,
+                Some(id.clone()),
+                RuntimeEventKind::Notification {
+                    level: EventLevel::Error,
+                    message: format!("实例执行异常，将重试（第 {attempts} 次）：{reason}"),
+                },
+            );
+        }
+    }
+
+    /// 重试已到退避时间的异常实例：重建执行器并走 `Abnormal → Starting → Running`。
+    fn retry_abnormal_instances(&mut self, now_ms: i64) {
+        let due: Vec<InstanceId> = self
+            .failures
+            .iter()
+            .filter(|(_, failure)| failure.retry_at_ms <= now_ms)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in due {
+            let Some(instance) = self.runtime.instance(&id) else {
+                self.failures.remove(&id);
                 continue;
             };
-            let _ = executor.tick(now_ms, time_of_day);
-            let events = executor.take_events();
-            let progress = executor.progress().cloned();
-            for event in events {
-                self.events.push(event);
+            if instance.state != InstanceState::Abnormal || instance.frozen {
+                self.failures.remove(&id);
+                continue;
             }
-            if let Some(progress) = progress {
-                let key = if let Some(instance) = self.runtime.instance_mut(&id) {
-                    instance.progress = Some(progress.clone());
-                    Some(CheckpointKey {
-                        fingerprint: instance.fingerprint.clone(),
-                        plan_id: instance.plan_id.clone(),
-                    })
-                } else {
-                    None
-                };
-                if let Some(key) = key
-                    && self.last_saved_progress.get(&id) != Some(&progress)
-                {
-                    self.checkpoints.save(&key, &progress);
-                    self.last_saved_progress.insert(id, progress);
+            let Some(binding) = self.bindings.get(&id).cloned() else {
+                self.failures.remove(&id);
+                continue;
+            };
+            let Some(plan) = self
+                .plans
+                .iter()
+                .find(|plan| plan.id == binding.plan_id)
+                .cloned()
+            else {
+                continue;
+            };
+            let key = CheckpointKey {
+                fingerprint: binding.fingerprint.clone(),
+                plan_id: binding.plan_id.clone(),
+            };
+            let resume = self.checkpoints.load(&key);
+            let config = InstanceConfig {
+                instance_id: id.clone(),
+                plan: Arc::new(plan),
+                window_handle: binding.handle,
+                window_fingerprint: binding.fingerprint,
+                view: binding.view,
+                seed: self
+                    .config
+                    .random_seed
+                    .wrapping_add(self.next_instance_seq),
+            };
+            match InstanceExecutor::new_with_checkpoint(config, Arc::clone(&self.services), resume) {
+                Ok(executor) => {
+                    self.executors.insert(id.clone(), executor);
+                    let _ = self.transition_instance(&id, InstanceState::Starting, now_ms);
+                    let _ = self.transition_instance(&id, InstanceState::Running, now_ms);
+                }
+                Err(error) => {
+                    if let Some(instance) = self.runtime.instance_mut(&id) {
+                        instance.frozen = true;
+                    }
+                    self.failures.remove(&id);
+                    self.push_event(
+                        now_ms,
+                        Some(id.clone()),
+                        RuntimeEventKind::Notification {
+                            level: EventLevel::Error,
+                            message: format!("实例重启失败：{error}"),
+                        },
+                    );
                 }
             }
         }
@@ -643,6 +808,16 @@ impl RuntimeManager {
 
     fn push_event(&mut self, at_ms: i64, instance_id: Option<InstanceId>, kind: RuntimeEventKind) {
         self.events.push(RuntimeEvent::new(at_ms, instance_id, kind));
+    }
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(message) = payload.downcast_ref::<&str>() {
+        (*message).to_string()
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message.clone()
+    } else {
+        "未知 panic".to_string()
     }
 }
 
@@ -1535,6 +1710,185 @@ mod tests {
         harness.manager.tick(200, noon());
         assert_eq!(harness.manager.status().instances.len(), 1);
         assert_eq!(harness.manager.status().instances[0].fingerprint, "A");
+    }
+
+    struct PanicOnceSnapshot {
+        calls: AtomicUsize,
+    }
+
+    impl PanicOnceSnapshot {
+        fn new() -> Self {
+            Self {
+                calls: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl SnapshotRecognizer for PanicOnceSnapshot {
+        fn snapshot(
+            &self,
+            _plan: &Plan,
+            _template_id: &crate::plan::TemplateId,
+            _items: &[crate::plan::RecognitionItemId],
+            window_handle: &str,
+            window_fingerprint: &str,
+            history: &mut RecognitionHistory,
+            now_ms: i64,
+        ) -> Snapshot {
+            if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("模拟识别崩溃");
+            }
+            let mut snapshot = Snapshot::new(window_fingerprint, now_ms);
+            let value = RecognitionResult::Text {
+                value: "100:100".into(),
+            };
+            snapshot.insert(crate::plan::RecognitionItemId::CharacterPosition, value.clone());
+            let _ = history.resolve(
+                crate::plan::RecognitionItemId::CharacterPosition,
+                Some(value),
+                Default::default(),
+            );
+            snapshot
+        }
+    }
+
+    struct AlwaysPanicSnapshot;
+
+    impl SnapshotRecognizer for AlwaysPanicSnapshot {
+        fn snapshot(
+            &self,
+            _plan: &Plan,
+            _template_id: &crate::plan::TemplateId,
+            _items: &[crate::plan::RecognitionItemId],
+            _window_handle: &str,
+            _window_fingerprint: &str,
+            _history: &mut RecognitionHistory,
+            _now_ms: i64,
+        ) -> Snapshot {
+            panic!("持续崩溃");
+        }
+    }
+
+    #[test]
+    fn manager_isolates_instance_panics_and_retries_with_backoff() {
+        let input = RecordingInput::new();
+        let services = Arc::new(ExecutionServices::new(
+            input.clone(),
+            PanicOnceSnapshot::new(),
+            crate::runtime::DEFAULT_LEASE_DURATION_MS,
+        ));
+        let windows = TestWindows::new(vec![
+            runtime_window("A", "Mir2.exe", "0x1"),
+            runtime_window("B", "Mir2.exe", "0x2"),
+        ]);
+        let config = RuntimeManagerConfig {
+            instance_restart_backoff_ms: 1_000,
+            max_instance_restarts: 2,
+            ..RuntimeManagerConfig::default()
+        };
+        let mut manager = RuntimeManager::new(
+            config,
+            vec![plan_with("Mir2", click_step(None))],
+            services.clone(),
+            Box::new(windows),
+            true,
+        );
+
+        manager.tick(0, noon());
+        let status = manager.status();
+        assert_eq!(status.instances.len(), 2);
+        assert_eq!(status.instances[0].state, InstanceState::Abnormal);
+        assert_eq!(status.instances[1].state, InstanceState::Running);
+        assert_eq!(input.calls().len(), 1, "其他实例不受影响继续执行");
+        let events = kinds(&manager);
+        assert!(events.iter().any(|kind| matches!(
+            kind,
+            RuntimeEventKind::InstanceStateChanged {
+                from: InstanceState::Running,
+                to: InstanceState::Abnormal,
+            }
+        )));
+        assert!(events.iter().any(|kind| matches!(
+            kind,
+            RuntimeEventKind::Notification { message, .. } if message.contains("将重试")
+        )));
+
+        manager.tick(500, noon());
+        assert_eq!(manager.status().instances[0].state, InstanceState::Abnormal);
+        assert_eq!(input.calls().len(), 2, "退避期内不重试异常实例");
+
+        manager.tick(1_000, noon());
+        let status = manager.status();
+        assert_eq!(status.instances[0].state, InstanceState::Running);
+        assert_eq!(input.calls().len(), 4, "重试实例恢复执行");
+        let events = kinds(&manager);
+        assert!(events.iter().any(|kind| matches!(
+            kind,
+            RuntimeEventKind::InstanceStateChanged {
+                from: InstanceState::Abnormal,
+                to: InstanceState::Starting,
+            }
+        )));
+        assert!(events.iter().any(|kind| matches!(
+            kind,
+            RuntimeEventKind::InstanceStateChanged {
+                from: InstanceState::Starting,
+                to: InstanceState::Running,
+            }
+        )));
+    }
+
+    #[test]
+    fn manager_freezes_an_instance_after_repeated_panics() {
+        let input = RecordingInput::new();
+        let services = Arc::new(ExecutionServices::new(
+            input.clone(),
+            AlwaysPanicSnapshot,
+            crate::runtime::DEFAULT_LEASE_DURATION_MS,
+        ));
+        let windows = TestWindows::new(vec![runtime_window("A", "Mir2.exe", "0x1")]);
+        let config = RuntimeManagerConfig {
+            instance_restart_backoff_ms: 100,
+            max_instance_restarts: 1,
+            ..RuntimeManagerConfig::default()
+        };
+        let mut manager = RuntimeManager::new(
+            config,
+            vec![plan_with("Mir2", click_step(None))],
+            services,
+            Box::new(windows),
+            true,
+        );
+
+        manager.tick(0, noon());
+        assert_eq!(manager.status().instances[0].state, InstanceState::Abnormal);
+        assert!(!manager.status().instances[0].frozen);
+
+        manager.tick(100, noon());
+        let status = manager.status();
+        assert_eq!(status.instances[0].state, InstanceState::Abnormal);
+        assert!(status.instances[0].frozen, "超过重试次数后冻结该实例");
+        let events = kinds(&manager);
+        assert!(events.iter().any(|kind| matches!(
+            kind,
+            RuntimeEventKind::Notification { message, .. } if message.contains("已冻结")
+        )));
+        let notifications = events
+            .iter()
+            .filter(|kind| matches!(kind, RuntimeEventKind::Notification { .. }))
+            .count();
+        assert_eq!(notifications, 2, "一次重试通知 + 一次冻结通知");
+
+        manager.tick(1_000, noon());
+        assert_eq!(manager.status().instances[0].state, InstanceState::Abnormal);
+        assert!(manager.status().instances[0].frozen);
+        assert!(input.calls().is_empty());
+        let events = kinds(&manager);
+        let notifications_after = events
+            .iter()
+            .filter(|kind| matches!(kind, RuntimeEventKind::Notification { .. }))
+            .count();
+        assert_eq!(notifications_after, 2, "冻结后不再重试");
     }
 
     #[test]
