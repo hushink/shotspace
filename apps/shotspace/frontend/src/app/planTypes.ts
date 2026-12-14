@@ -285,6 +285,7 @@ export interface Point {
 export interface Step {
   id: StepId;
   name: string;
+  isUiOperation?: boolean;
   coordinate?: Point | null;
   delayMs?: number | null;
   input?: InputEvent[] | null;

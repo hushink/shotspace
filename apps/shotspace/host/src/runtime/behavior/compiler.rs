@@ -78,7 +78,6 @@ fn compile_route_branch(
             .map(|(index, step)| {
                 let node = StepNode::new(
                     stage.id.clone(),
-                    stage.kind,
                     stage.template_id.clone(),
                     u32::try_from(index).unwrap_or(u32::MAX),
                     step.clone(),
@@ -118,6 +117,7 @@ mod tests {
         Step {
             id: id.into(),
             name: id.into(),
+            is_ui_operation: false,
             coordinate: None,
             delay_ms: Some(delay_ms),
             input: None,

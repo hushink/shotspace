@@ -49,6 +49,8 @@ pub enum PlanError {
     EmptyStage(String),
     #[error("步骤 {0} 缺少坐标或键鼠动作")]
     StepWithoutAction(String),
+    #[error("步骤 {0} 的 UI 操作必须包含坐标")]
+    UiOperationRequiresCoordinate(String),
     #[error("路线 {route} 中环节 ID {stage} 重复")]
     DuplicateStageId { route: String, stage: String },
     #[error("环节 {stage} 引用了不存在的模板 {template}")]

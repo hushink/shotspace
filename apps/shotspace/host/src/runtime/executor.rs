@@ -848,6 +848,7 @@ mod tests {
         Step {
             id: id.into(),
             name: id.into(),
+            is_ui_operation: false,
             coordinate: Some(Point { x, y }),
             delay_ms: None,
             input: None,
@@ -858,6 +859,7 @@ mod tests {
         Step {
             id: id.into(),
             name: id.into(),
+            is_ui_operation: false,
             coordinate: None,
             delay_ms,
             input: Some(events),
@@ -1284,6 +1286,7 @@ mod tests {
         let step = Step {
             id: "st1".into(),
             name: "st1".into(),
+            is_ui_operation: false,
             coordinate: None,
             delay_ms: Some(200),
             input: None,
@@ -1716,7 +1719,13 @@ mod tests {
         let services = services(&input, &snapshot);
         let mut plan = plan_with(vec![route(
             "r1",
-            vec![stage("s1", vec![coordinate_step("st1", 300, 100)])],
+            vec![stage(
+                "s1",
+                vec![Step {
+                    is_ui_operation: true,
+                    ..coordinate_step("st1", 300, 100)
+                }],
+            )],
         )]);
         plan.route_plan.rotation.retries = 0;
         let mut executor = executor_with(plan, services.clone());

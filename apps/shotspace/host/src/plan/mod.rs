@@ -569,6 +569,7 @@ mod tests {
                             Step {
                                 id: StepId::from("step-1"),
                                 name: "点击「传送员」".into(),
+                                is_ui_operation: true,
                                 coordinate: Some(Point { x: 311, y: 340 }),
                                 delay_ms: Some(500),
                                 input: None,
@@ -576,6 +577,7 @@ mod tests {
                             Step {
                                 id: StepId::from("step-2"),
                                 name: "按 F2 打开背包".into(),
+                                is_ui_operation: false,
                                 coordinate: None,
                                 delay_ms: None,
                                 input: Some(vec![
@@ -703,6 +705,7 @@ mod tests {
         plan.route_plan.routes[0].stages[0].steps.push(Step {
             id: StepId::from("step-both"),
             name: "先点坐标再用快捷键".into(),
+            is_ui_operation: false,
             coordinate: Some(Point { x: 128, y: 96 }),
             delay_ms: Some(300),
             input: Some(vec![InputEvent::Key {
@@ -725,6 +728,7 @@ mod tests {
         plan.route_plan.routes[0].stages[0].steps.push(Step {
             id: StepId::from("step-delay"),
             name: "等待 1200 ms 后继续".into(),
+            is_ui_operation: false,
             coordinate: None,
             delay_ms: Some(1200),
             input: None,
@@ -743,6 +747,7 @@ mod tests {
         plan.route_plan.routes[0].stages[0].steps.push(Step {
             id: StepId::from("step-zero-delay"),
             name: "零延迟".into(),
+            is_ui_operation: false,
             coordinate: None,
             delay_ms: Some(0),
             input: None,
@@ -781,11 +786,61 @@ mod tests {
     }
 
     #[test]
+    fn step_ui_operation_serializes_and_defaults_to_false() {
+        let legacy: Step = serde_json::from_value(serde_json::json!({
+            "id": "step-legacy",
+            "name": "旧步骤",
+            "coordinate": { "x": 1, "y": 2 },
+            "delayMs": null,
+            "input": null
+        }))
+        .expect("缺少 isUiOperation 的旧步骤应可反序列化");
+        assert!(!legacy.is_ui_operation);
+
+        let mut plan = sample_plan();
+        plan.route_plan.routes[0].stages[0].steps.push(Step {
+            id: StepId::from("step-ui"),
+            name: "UI 点击".into(),
+            is_ui_operation: true,
+            coordinate: Some(Point { x: 10, y: 20 }),
+            delay_ms: None,
+            input: None,
+        });
+        let json = serde_json::to_value(&plan).expect("方案应能序列化");
+        let steps = &json["routePlan"]["routes"][0]["stages"][0]["steps"];
+        assert_eq!(steps[0]["isUiOperation"], true);
+        assert_eq!(steps[1]["isUiOperation"], false);
+        assert_eq!(steps[2]["isUiOperation"], true);
+        let decoded: Plan = serde_json::from_value(json).expect("方案应能反序列化");
+        assert_eq!(decoded, plan);
+    }
+
+    #[test]
+    fn ui_operation_step_requires_coordinate() {
+        let mut plan = sample_plan();
+        plan.route_plan.routes[0].stages[0].steps.push(Step {
+            id: StepId::from("step-ui-no-coordinate"),
+            name: "无坐标 UI".into(),
+            is_ui_operation: true,
+            coordinate: None,
+            delay_ms: Some(300),
+            input: None,
+        });
+
+        assert!(matches!(
+            plan.validate(),
+            Err(PlanError::UiOperationRequiresCoordinate(id))
+                if id == "step-ui-no-coordinate"
+        ));
+    }
+
+    #[test]
     fn step_requires_at_least_one_recording() {
         let mut plan = sample_plan();
         plan.route_plan.routes[0].stages[0].steps.push(Step {
             id: StepId::from("step-empty"),
             name: "空步骤".into(),
+            is_ui_operation: false,
             coordinate: None,
             delay_ms: None,
             input: None,
@@ -803,6 +858,7 @@ mod tests {
         plan.route_plan.routes[0].stages[0].steps.push(Step {
             id: StepId::from("step-empty-input"),
             name: "空键鼠".into(),
+            is_ui_operation: false,
             coordinate: None,
             delay_ms: None,
             input: Some(Vec::new()),

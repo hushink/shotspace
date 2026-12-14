@@ -681,6 +681,176 @@ describe('stage recording', () => {
     );
   });
 
+  test('shows per-step UI operation toggles with coordinate requirement', async () => {
+    render(
+      <ChakraProvider value={system}>
+        <ToastProvider>
+          <StageDialog
+            mode="edit"
+            templates={makePlanFixture().mapTemplates}
+            stage={{
+              id: 'stage-1',
+              name: '测试环节',
+              kind: 'transfer',
+              mapName: '比奇省',
+              templateId: null,
+              steps: [
+                {
+                  id: 'step-1',
+                  name: '点击「传送员」',
+                  isUiOperation: true,
+                  coordinate: { x: 311, y: 340 },
+                  input: null,
+                },
+                {
+                  id: 'step-2',
+                  name: '移动到目标',
+                  isUiOperation: false,
+                  coordinate: { x: 128, y: 96 },
+                  input: null,
+                },
+                {
+                  id: 'step-3',
+                  name: '按 F2 打开背包',
+                  coordinate: null,
+                  input: [{ kind: 'key', key: 'F2', pressed: true }],
+                },
+              ],
+            }}
+            onClose={() => undefined}
+            onConfirm={() => undefined}
+          />
+        </ToastProvider>
+      </ChakraProvider>,
+    );
+
+    expect(screen.getByTestId('stage-step-summary')).toHaveTextContent(
+      '3 步 · 坐标 2 · 键鼠 1 · 延迟 0 · UI 操作 1',
+    );
+    const first = screen.getByTestId('stage-step-1');
+    const second = screen.getByTestId('stage-step-2');
+    const third = screen.getByTestId('stage-step-3');
+    expect(within(first).getByRole('checkbox')).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
+    expect(within(second).getByRole('checkbox')).toHaveAttribute(
+      'aria-checked',
+      'false',
+    );
+    const unavailable = within(third).getByRole('checkbox');
+    expect(unavailable).toBeDisabled();
+    expect(unavailable).toHaveAttribute('aria-checked', 'false');
+    expect(within(third).getByText('UI 操作 · 需坐标')).toBeInTheDocument();
+  });
+
+  test('toggles UI operation and submits the flag with the step', async () => {
+    let confirmed: { steps: Step[] } | null = null;
+    render(
+      <ChakraProvider value={system}>
+        <ToastProvider>
+          <StageDialog
+            mode="edit"
+            templates={makePlanFixture().mapTemplates}
+            stage={{
+              id: 'stage-1',
+              name: '测试环节',
+              kind: 'transfer',
+              mapName: '比奇省',
+              templateId: null,
+              steps: [
+                {
+                  id: 'step-1',
+                  name: '点击「传送员」',
+                  isUiOperation: false,
+                  coordinate: { x: 311, y: 340 },
+                  input: null,
+                },
+              ],
+            }}
+            onClose={() => undefined}
+            onConfirm={(value) => {
+              confirmed = value;
+            }}
+          />
+        </ToastProvider>
+      </ChakraProvider>,
+    );
+
+    const toggle = within(screen.getByTestId('stage-step-1')).getByRole(
+      'checkbox',
+    );
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByTestId('stage-step-summary')).toHaveTextContent(
+      'UI 操作 1',
+    );
+
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByTestId('stage-step-summary')).toHaveTextContent(
+      'UI 操作 0',
+    );
+
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    expect(confirmed?.steps[0].isUiOperation).toBe(true);
+  });
+
+  test('removing coordinate clears and disables UI operation', async () => {
+    let confirmed: { steps: Step[] } | null = null;
+    render(
+      <ChakraProvider value={system}>
+        <ToastProvider>
+          <StageDialog
+            mode="edit"
+            templates={makePlanFixture().mapTemplates}
+            stage={{
+              id: 'stage-1',
+              name: '测试环节',
+              kind: 'transfer',
+              mapName: '比奇省',
+              templateId: null,
+              steps: [
+                {
+                  id: 'step-1',
+                  name: '组合步骤',
+                  isUiOperation: true,
+                  coordinate: { x: 311, y: 340 },
+                  input: [
+                    { kind: 'key', key: 'F2', pressed: true },
+                    { kind: 'key', key: 'F2', pressed: false },
+                  ],
+                },
+              ],
+            }}
+            onClose={() => undefined}
+            onConfirm={(value) => {
+              confirmed = value;
+            }}
+          />
+        </ToastProvider>
+      </ChakraProvider>,
+    );
+
+    fireEvent.doubleClick(screen.getByText('311'));
+    const toggle = within(screen.getByTestId('stage-step-1')).getByRole(
+      'checkbox',
+    );
+    expect(toggle).toBeDisabled();
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByText('UI 操作 · 需坐标')).toBeInTheDocument();
+    expect(screen.getByTestId('stage-step-summary')).toHaveTextContent(
+      'UI 操作 0',
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    expect(confirmed?.steps[0].coordinate ?? null).toBeNull();
+    expect(confirmed?.steps[0].isUiOperation).toBe(false);
+  });
+
   test('opens a styled template menu and applies the selection', async () => {
     render(
       <ChakraProvider value={system}>

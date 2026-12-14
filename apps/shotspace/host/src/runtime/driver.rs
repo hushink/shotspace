@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use legend_coords::{CoordinateMapper, MapPoint, ScreenPoint, ViewContext};
 
-use crate::plan::{InputEvent, RecognitionItemId, StageKind, TemplateId};
+use crate::plan::{InputEvent, RecognitionItemId, TemplateId};
 
 use super::command::{ExecutionFeedback, RuntimeCommand};
 use super::instance::InstanceId;
@@ -138,8 +138,7 @@ impl ExecutionServices {
 struct PendingInput {
     click: Option<MapPoint>,
     events: Vec<InputEvent>,
-    stage_kind: StageKind,
-    transfer_pathfind: bool,
+    is_ui_operation: bool,
     last_move_at_ms: Option<i64>,
     settle_last_position: Option<MapPoint>,
     settle_next_poll_ms: Option<i64>,
@@ -232,14 +231,12 @@ impl ExecutionDriver {
                 RuntimeCommand::InjectInput {
                     click,
                     events,
-                    stage_kind,
-                    transfer_pathfind,
+                    is_ui_operation,
                 } => {
                     self.pending_input = Some(PendingInput {
                         click,
                         events,
-                        stage_kind,
-                        transfer_pathfind,
+                        is_ui_operation,
                         last_move_at_ms: None,
                         settle_last_position: None,
                         settle_next_poll_ms: None,
@@ -441,8 +438,7 @@ impl ExecutionDriver {
         world: &mut ExecutionWorld,
         now_ms: i64,
     ) -> Result<ActionPlan, String> {
-        if pending.stage_kind == StageKind::Transfer
-            && pending.transfer_pathfind
+        if !pending.is_ui_operation
             && let Some(target) = pending.click
         {
             if let Some(last_move_at) = pending.last_move_at_ms {

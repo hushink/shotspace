@@ -16,6 +16,9 @@ pub struct Model {
     pub step_id: String,
     /// 步骤说明。
     pub name: String,
+    /// 是否为 UI 操作（直接换算屏幕坐标执行，不寻路）。
+    #[sea_orm(default_value = false)]
+    pub is_ui_operation: bool,
     /// 步骤顺序。
     pub position: i64,
     /// 点击坐标 X。

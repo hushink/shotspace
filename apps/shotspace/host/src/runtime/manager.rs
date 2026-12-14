@@ -1209,6 +1209,7 @@ mod tests {
         Step {
             id: "st1".into(),
             name: "点击".into(),
+            is_ui_operation: false,
             coordinate: Some(Point { x: 102, y: 101 }),
             delay_ms,
             input: None,
@@ -1257,6 +1258,7 @@ mod tests {
             steps: vec![Step {
                 id: format!("{id}-step").into(),
                 name: format!("{id}-step").into(),
+                is_ui_operation: false,
                 coordinate: None,
                 delay_ms,
                 input: Some(vec![
@@ -2303,6 +2305,7 @@ mod tests {
             steps: vec![Step {
                 id: format!("{id}-step").into(),
                 name: format!("{id}-step").into(),
+                is_ui_operation: false,
                 coordinate: None,
                 delay_ms,
                 input: Some(vec![

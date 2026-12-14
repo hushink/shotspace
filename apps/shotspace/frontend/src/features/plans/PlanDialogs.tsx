@@ -790,6 +790,58 @@ function StepActionChip({
   );
 }
 
+function StepUiToggle({
+  checked,
+  requiresCoordinate,
+  disabled,
+  onToggle,
+}: {
+  checked: boolean;
+  requiresCoordinate: boolean;
+  disabled: boolean;
+  onToggle: () => void;
+}) {
+  const muted = requiresCoordinate || disabled;
+  return (
+    <chakra.button
+      type="button"
+      role="checkbox"
+      aria-checked={checked && !requiresCoordinate}
+      aria-label={
+        requiresCoordinate ? 'UI 操作 · 需坐标' : 'UI 操作'
+      }
+      disabled={disabled || requiresCoordinate}
+      title={
+        requiresCoordinate
+          ? '需先录制坐标才能勾选 UI 操作'
+          : 'UI 操作：直接换算屏幕坐标执行键鼠，不向目标附近移动'
+      }
+      onClick={(event) => {
+        event.stopPropagation();
+        if (!disabled && !requiresCoordinate) onToggle();
+      }}
+      display="flex"
+      alignItems="center"
+      gap="4px"
+      height="18px"
+      px="6px"
+      bg={checked && !requiresCoordinate ? 'goldWash' : 'transparent'}
+      borderWidth="1px"
+      borderColor={checked && !requiresCoordinate ? 'goldDim' : 'lineSoft'}
+      borderRadius="2px"
+      color={muted ? 'textFaint' : checked ? 'gold' : 'textSub'}
+      cursor={muted ? 'not-allowed' : 'pointer'}
+      opacity={disabled && !requiresCoordinate ? 0.45 : 1}
+      flexShrink={0}
+    >
+      <Check size={9} />
+      <Text fontSize="9px" whiteSpace="nowrap">
+        {requiresCoordinate ? 'UI 操作 · 需坐标' : 'UI 操作'}
+      </Text>
+    </chakra.button>
+  );
+}
+
 export function StageDialog({
   mode,
   stage,
@@ -844,6 +896,9 @@ export function StageDialog({
     hasKeyMouseInput(step.input),
   ).length;
   const delayCount = steps.filter((step) => (step.delayMs ?? 0) > 0).length;
+  const uiOperationCount = steps.filter((step) =>
+    Boolean(step.isUiOperation),
+  ).length;
   const readyStepCount = steps.filter(
     (step) =>
       Boolean(step.coordinate) ||
@@ -860,6 +915,16 @@ export function StageDialog({
     setSteps((current) =>
       current.map((step) =>
         step.id === stepId ? { ...step, name: nextName } : step,
+      ),
+    );
+  };
+
+  const toggleUiOperation = (stepId: string) => {
+    setSteps((current) =>
+      current.map((step) =>
+        step.id === stepId && step.coordinate
+          ? { ...step, isUiOperation: !step.isUiOperation }
+          : step,
       ),
     );
   };
@@ -886,6 +951,7 @@ export function StageDialog({
             coordinate,
             input: rawInput,
             delayMs,
+            isUiOperation: coordinate ? Boolean(step.isUiOperation) : false,
             name:
               part === 'delay' && isAutoDelayName(step.name)
                 ? rawInput
@@ -944,6 +1010,7 @@ export function StageDialog({
         {
           id,
           name: `等待 ${milliseconds} ms 后继续`,
+          isUiOperation: false,
           coordinate: null,
           delayMs: milliseconds,
           input: null,
@@ -1043,6 +1110,7 @@ export function StageDialog({
             {
               id: newStepId,
               name: summarizeInput(recorded),
+              isUiOperation: false,
               coordinate: null,
               delayMs: measuredDelay > 0 ? measuredDelay : null,
               input: recorded,
@@ -1198,6 +1266,7 @@ export function StageDialog({
                     {
                       id: newStepId,
                       name: '点击地图坐标',
+                      isUiOperation: false,
                       coordinate: { x: map.x, y: map.y },
                       input: null,
                     },
@@ -1540,7 +1609,7 @@ export function StageDialog({
                 color="textFaint"
               >
                 {steps.length} 步 · 坐标 {coordinateCount} · 键鼠 {inputCount} ·
-                延迟 {delayCount}
+                延迟 {delayCount} · UI 操作 {uiOperationCount}
               </Text>
               <Box flex="1" />
               <Text fontSize="8.5px" color="goldDim">
@@ -1643,9 +1712,9 @@ export function StageDialog({
                     data-testid={`stage-step-${index + 1}`}
                     position="relative"
                     align="center"
-                    gap="8px"
-                    height="38px"
-                    px="12px"
+                    gap="6px"
+                    height="33px"
+                    px="10px"
                     bg="ink"
                     borderWidth="1px"
                     borderColor={selected ? 'gold' : 'line'}
@@ -1658,17 +1727,23 @@ export function StageDialog({
                         left="0"
                         top="1px"
                         width="2px"
-                        height="36px"
+                        height="31px"
                         bg="gold"
                       />
                     ) : null}
                     <MonoText
-                      width="20px"
+                      width="16px"
                       fontSize="9px"
                       color={selected ? 'gold' : 'goldDim'}
                     >
                       {String(index + 1).padStart(2, '0')}
                     </MonoText>
+                    <StepUiToggle
+                      checked={Boolean(step.isUiOperation)}
+                      requiresCoordinate={!hasCoordinate}
+                      disabled={Boolean(inputRecording)}
+                      onToggle={() => toggleUiOperation(step.id)}
+                    />
                     {selected ? (
                       <chakra.input
                         aria-label={`步骤 ${index + 1} 动作`}
@@ -1815,7 +1890,9 @@ export function StageDialog({
             点「录制坐标」「录制键鼠」开始录制，结束后自动新增一条步骤并填入数据；录制中
             ESC
             与鼠标右键会作为普通输入记录，点「取消录制」放弃本次录制。一个步骤可同时有坐标、键鼠与
-            延迟，三者至少留一项；「设置延迟」给当前步骤加时间，「重录…」「改延迟」覆盖已有值，在标签上双击即移除该项。
+            延迟，三者至少留一项；「设置延迟」给当前步骤加时间，「重录…」「改延迟」覆盖已有值，在标签上双击即移除该项。「UI
+            操作」为确认项，不参与录制；勾选表示该步骤作用于游戏界面控件（按钮 /
+            对话框 / 选项），运行时直接换算屏幕坐标执行键鼠，不向目标附近移动；未勾选的步骤必须先向目标附近移动。无坐标的步骤不可勾选。
           </Text>
         </Flex>
       </Modal>

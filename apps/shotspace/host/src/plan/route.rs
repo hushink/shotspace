@@ -187,9 +187,7 @@ impl Stage {
             if !step_ids.insert(&step.id) {
                 return Err(PlanError::DuplicateStepId(step.id.0.clone()));
             }
-            if !step.has_recording() {
-                return Err(PlanError::StepWithoutAction(step.id.0.clone()));
-            }
+            step.validate_action()?;
         }
 
         if let Some(template_id) = &self.template_id
@@ -213,6 +211,9 @@ pub struct Step {
     pub id: StepId,
     /// 步骤说明（如「点击传送员」）。
     pub name: String,
+    /// 是否为 UI 操作：直接换算屏幕坐标后执行键鼠，不寻路靠近。
+    #[serde(default)]
+    pub is_ui_operation: bool,
     /// 叠层圈选经人物坐标锚点换算后的地图格坐标。
     pub coordinate: Option<Point>,
     /// 执行后等待的毫秒数；与坐标、键鼠平级。
@@ -233,6 +234,19 @@ impl Step {
         self.coordinate.is_some()
             || self.has_delay()
             || self.input.as_ref().is_some_and(|events| !events.is_empty())
+    }
+
+    /// 校验步骤动作：至少一项录制；UI 操作必须已录制坐标。
+    pub fn validate_action(&self) -> Result<(), PlanError> {
+        if !self.has_recording() {
+            return Err(PlanError::StepWithoutAction(self.id.0.clone()));
+        }
+        if self.is_ui_operation && self.coordinate.is_none() {
+            return Err(PlanError::UiOperationRequiresCoordinate(
+                self.id.0.clone(),
+            ));
+        }
+        Ok(())
     }
 }
 

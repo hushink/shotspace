@@ -121,9 +121,17 @@ fn coordinate_step(id: &str, x: u32, y: u32) -> Step {
     Step {
         id: id.into(),
         name: id.into(),
+        is_ui_operation: false,
         coordinate: Some(Point { x, y }),
         delay_ms: None,
         input: None,
+    }
+}
+
+fn ui_coordinate_step(id: &str, x: u32, y: u32) -> Step {
+    Step {
+        is_ui_operation: true,
+        ..coordinate_step(id, x, y)
     }
 }
 
@@ -407,7 +415,7 @@ fn transfer_stage_uses_dead_reckoning_when_recognition_stops_returning_coordinat
 }
 
 #[test]
-fn grind_stage_ignores_distance_threshold_and_clicks_visible_target_directly() {
+fn ui_operation_step_clicks_visible_target_directly_regardless_of_stage_kind() {
     let input = RecordingInput::new();
     let snapshot = ScriptedSnapshot::new(vec![Some((100, 100))]);
     let plan = plan_with(vec![route(
@@ -415,7 +423,7 @@ fn grind_stage_ignores_distance_threshold_and_clicks_visible_target_directly() {
         vec![stage(
             "s1",
             StageKind::Grind,
-            vec![coordinate_step("step-1", 108, 101)],
+            vec![ui_coordinate_step("step-1", 108, 101)],
         )],
     )]);
     let mut executor = executor_with(plan, &input, snapshot);
@@ -437,7 +445,7 @@ fn grind_stage_ignores_distance_threshold_and_clicks_visible_target_directly() {
 }
 
 #[test]
-fn loot_stage_ignores_distance_threshold_and_clicks_visible_target_directly() {
+fn loot_stage_ui_operation_step_clicks_visible_target_directly() {
     let input = RecordingInput::new();
     let snapshot = ScriptedSnapshot::new(vec![Some((100, 100))]);
     let plan = plan_with(vec![route(
@@ -445,7 +453,7 @@ fn loot_stage_ignores_distance_threshold_and_clicks_visible_target_directly() {
         vec![stage(
             "s1",
             StageKind::Loot,
-            vec![coordinate_step("step-1", 108, 101)],
+            vec![ui_coordinate_step("step-1", 108, 101)],
         )],
     )]);
     let mut executor = executor_with(plan, &input, snapshot);
@@ -463,6 +471,154 @@ fn loot_stage_ignores_distance_threshold_and_clicks_visible_target_directly() {
             MapPoint::new(100, 100),
             MapPoint::new(108, 101)
         ))]
+    );
+}
+
+#[test]
+fn ui_operation_step_in_transfer_stage_clicks_directly_without_pathfinding() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![Some((100, 100))]);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![ui_coordinate_step("step-1", 108, 100)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::RoundCompleted {
+            route_id: "r1".into(),
+            round: 1,
+        }
+    );
+    assert_eq!(
+        input.calls(),
+        vec![InputCall::Left(screen_for(
+            MapPoint::new(100, 100),
+            MapPoint::new(108, 100)
+        ))],
+        "UI 操作步骤应直接换算屏幕坐标并左键，不因环节类型是传送而寻路"
+    );
+}
+
+#[test]
+fn non_ui_operation_step_pathfinds_before_acting_even_in_grind_stage() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![Some((100, 100))]);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Grind,
+            vec![coordinate_step("step-1", 114, 100)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        input.calls(),
+        vec![InputCall::Right(screen_for(
+            MapPoint::new(100, 100),
+            MapPoint::new(102, 100)
+        ))],
+        "非 UI 操作步骤必须先向目标附近移动，与环节类型无关"
+    );
+}
+
+#[test]
+fn non_ui_operation_step_with_recorded_input_approaches_target_before_replaying() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![Some((100, 100))]);
+    let step = Step {
+        id: "step-1".into(),
+        name: "靠近后按键".into(),
+        is_ui_operation: false,
+        coordinate: Some(Point { x: 108, y: 100 }),
+        delay_ms: None,
+        input: Some(vec![
+            InputEvent::Key {
+                key: "F2".into(),
+                pressed: true,
+            },
+            InputEvent::Key {
+                key: "F2".into(),
+                pressed: false,
+            },
+        ]),
+    };
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage("s1", StageKind::Other, vec![step])],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        input.calls(),
+        vec![InputCall::Right(screen_for(
+            MapPoint::new(100, 100),
+            MapPoint::new(102, 100)
+        ))],
+        "非 UI 操作步骤即使录入了键鼠，也应先向目标附近移动"
+    );
+}
+
+#[test]
+fn ui_operation_step_with_recorded_keyboard_moves_and_replays_at_target() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![Some((100, 100))]);
+    let step = Step {
+        id: "step-1".into(),
+        name: "UI 按键".into(),
+        is_ui_operation: true,
+        coordinate: Some(Point { x: 108, y: 100 }),
+        delay_ms: None,
+        input: Some(vec![
+            InputEvent::Key {
+                key: "F2".into(),
+                pressed: true,
+            },
+            InputEvent::Key {
+                key: "F2".into(),
+                pressed: false,
+            },
+        ]),
+    };
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage("s1", StageKind::Transfer, vec![step])],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::RoundCompleted {
+            route_id: "r1".into(),
+            round: 1,
+        }
+    );
+    assert_eq!(
+        input.calls(),
+        vec![
+            InputCall::Move(screen_for(
+                MapPoint::new(100, 100),
+                MapPoint::new(108, 100)
+            )),
+            InputCall::Key("F2".into(), true),
+            InputCall::Key("F2".into(), false),
+        ],
+        "UI 操作步骤应直接移动到换算后的屏幕坐标并回放录制键鼠"
     );
 }
 
@@ -949,6 +1105,7 @@ fn coordinate_with_recorded_keyboard_moves_pointer_and_replays_keys_without_defa
     let step = Step {
         id: "step-1".into(),
         name: "点击并按键".into(),
+        is_ui_operation: false,
         coordinate: Some(Point { x: 102, y: 100 }),
         delay_ms: None,
         input: Some(vec![
@@ -993,6 +1150,7 @@ fn coordinate_with_recorded_mouse_uses_recorded_buttons_at_that_point() {
     let step = Step {
         id: "step-1".into(),
         name: "右键动作".into(),
+        is_ui_operation: false,
         coordinate: Some(Point { x: 102, y: 100 }),
         delay_ms: None,
         input: Some(vec![
@@ -1037,6 +1195,7 @@ fn recorded_delay_waits_before_next_step_operation() {
     let delayed = Step {
         id: "step-1".into(),
         name: "带延迟步骤".into(),
+        is_ui_operation: false,
         coordinate: Some(Point { x: 102, y: 100 }),
         delay_ms: Some(500),
         input: Some(vec![
@@ -1392,6 +1551,7 @@ fn transfer_dialog_step_clicks_directly_without_pathfinding_or_movement() {
     let dialog_step = Step {
         id: "step-2".into(),
         name: "点击弹窗-第二大陆".into(),
+        is_ui_operation: true,
         coordinate: Some(Point { x: 108, y: 100 }),
         delay_ms: None,
         input: None,
