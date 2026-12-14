@@ -126,6 +126,13 @@ impl ExecutionDriver {
         }
     }
 
+    /// 暂停执行：取消实例的排队 / 持有租约，但保留挂起输入批次供解冻后继续。
+    pub fn suspend(&mut self, instance_id: &InstanceId, now_ms: i64) {
+        if let Ok(mut scheduler) = self.services.scheduler.lock() {
+            scheduler.cancel(instance_id, now_ms);
+        }
+    }
+
     /// 执行识别命令：按模板批量识别并把快照写入执行世界。
     fn execute_recognize(
         &self,

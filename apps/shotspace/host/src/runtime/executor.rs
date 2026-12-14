@@ -179,6 +179,18 @@ impl InstanceExecutor {
         self.world.progress.as_ref()
     }
 
+    /// 更新窗口句柄与视图（同一指纹的窗口重启或移动后由扫描同步）。
+    pub fn update_window(&mut self, window_handle: String, view: WindowView) {
+        self.world.window_handle = window_handle;
+        self.world.view = view;
+    }
+
+    /// 冻结时暂停：取消排队 / 持有租约，保留行为树与挂起输入。
+    pub fn suspend(&mut self, now_ms: i64) {
+        let instance_id = self.world.instance_id.clone();
+        self.driver.suspend(&instance_id, now_ms);
+    }
+
     /// 中止当前轮次：abort 行为树、清理挂起输入 / 租约并清空当前轮。
     pub fn abort(&mut self, now_ms: i64) {
         if self.active_round.take().is_none() {

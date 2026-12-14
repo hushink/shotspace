@@ -10,8 +10,10 @@ mod event;
 mod executor;
 mod instance;
 mod lease;
+mod manager;
 mod recognition;
 mod recognizer;
+mod scanner;
 mod scheduler;
 mod state;
 mod world;
@@ -24,8 +26,10 @@ pub use event::*;
 pub use executor::*;
 pub use instance::*;
 pub use lease::*;
+pub use manager::*;
 pub use recognition::*;
 pub use recognizer::*;
+pub use scanner::*;
 pub use scheduler::*;
 pub use state::*;
 pub use world::*;
@@ -149,6 +153,12 @@ impl AppRuntime {
     /// 加入一个实例。
     pub fn add_instance(&mut self, instance: Instance) {
         self.instances.push(instance);
+    }
+
+    /// 按 ID 移除实例。
+    pub fn remove_instance(&mut self, id: &InstanceId) -> Option<Instance> {
+        let index = self.instances.iter().position(|instance| &instance.id == id)?;
+        Some(self.instances.remove(index))
     }
 
     /// 按 ID 查找实例。
@@ -766,6 +776,21 @@ mod tests {
             history.last_valid(RecognitionItemId::AutoGrind),
             Some(&enabled)
         );
+    }
+
+    #[test]
+    fn runtime_removes_an_instance_by_id() {
+        let mut runtime = AppRuntime::new(true);
+        runtime.add_instance(Instance::new("i-1", "fp1", "p1"));
+        runtime.add_instance(Instance::new("i-2", "fp2", "p1"));
+
+        let removed = runtime
+            .remove_instance(&InstanceId::from("i-1"))
+            .expect("应移除 i-1");
+        assert_eq!(removed.fingerprint, "fp1");
+        assert_eq!(runtime.instances().len(), 1);
+        assert!(runtime.instance(&InstanceId::from("i-1")).is_none());
+        assert!(runtime.remove_instance(&InstanceId::from("i-1")).is_none());
     }
 
     #[test]
