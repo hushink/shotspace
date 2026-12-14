@@ -85,12 +85,41 @@ impl StepNode {
         };
         let world = ctx.world();
         world.feedback = None;
+        world.progress = Some(RuntimeCheckpoint {
+            plan_id: world.plan.id.clone(),
+            route_id: world.route.id.clone(),
+            stage_id: self.stage_id.clone(),
+            step_index: self.step_index,
+            round: world.round,
+            saved_at: now_ms,
+        });
         world.commands.push(RuntimeCommand::Recognize {
             template_id,
             items: RECOGNITION_ITEMS.to_vec(),
         });
         self.phase = StepPhase::WaitingSnapshot;
         Status::Running
+    }
+
+    /// 续跑时位于起点环节之前的环节直接跳过（不识别、不输入、不发事件）。
+    fn skipped(&self, world: &ExecutionWorld) -> bool {
+        let Some(resume_stage) = &world.resume_stage else {
+            return false;
+        };
+        let Some(resume_index) = world
+            .route
+            .stages
+            .iter()
+            .position(|stage| &stage.id == resume_stage)
+        else {
+            return false;
+        };
+        world
+            .route
+            .stages
+            .iter()
+            .position(|stage| stage.id == self.stage_id)
+            .is_some_and(|index| index < resume_index)
     }
 
     fn after_snapshot(&mut self, ctx: &mut Context<'_, ExecutionWorld>, now_ms: i64) -> Status {
@@ -202,7 +231,13 @@ impl Node<ExecutionWorld> for StepNode {
     fn tick(&mut self, ctx: &mut Context<'_, ExecutionWorld>) -> Status {
         let now_ms = ctx.time().now.as_millis() as i64;
         match self.phase {
-            StepPhase::Idle => self.start(ctx, now_ms),
+            StepPhase::Idle => {
+                if self.skipped(ctx.world_ref()) {
+                    Status::Success
+                } else {
+                    self.start(ctx, now_ms)
+                }
+            }
             StepPhase::WaitingSnapshot => self.after_snapshot(ctx, now_ms),
             StepPhase::WaitingInput => self.after_input_command(ctx, now_ms),
             StepPhase::WaitingDelay { until_ms } => {

@@ -9,11 +9,12 @@ use std::sync::Arc;
 use crate::plan::{Plan, TimeOfDay};
 
 use super::AppRuntime;
+use super::checkpoint::{CheckpointStore, MemoryCheckpointStore};
 use super::driver::ExecutionServices;
 use super::error::RuntimeError;
 use super::event::{EventBuffer, EventLevel, RuntimeEvent, RuntimeEventKind};
 use super::executor::{InstanceConfig, InstanceExecutor};
-use super::instance::{Instance, InstanceId, RuntimeStatus};
+use super::instance::{CheckpointKey, Instance, InstanceId, RuntimeCheckpoint, RuntimeStatus};
 use super::scanner::{WindowAssignment, WindowSource, assign_windows};
 use super::state::{InstanceState, RuntimeState};
 
@@ -45,6 +46,9 @@ pub struct RuntimeManager {
     services: Arc<ExecutionServices>,
     windows: Box<dyn WindowSource>,
     executors: HashMap<InstanceId, InstanceExecutor>,
+    checkpoints: Arc<dyn CheckpointStore>,
+    last_saved_progress: HashMap<InstanceId, RuntimeCheckpoint>,
+    bindings: HashMap<InstanceId, WindowAssignment>,
     events: EventBuffer,
     last_scan_ms: Option<i64>,
     next_instance_seq: u64,
@@ -70,11 +74,78 @@ impl RuntimeManager {
             services,
             windows,
             executors: HashMap::new(),
+            checkpoints: Arc::new(MemoryCheckpointStore::new()),
+            last_saved_progress: HashMap::new(),
+            bindings: HashMap::new(),
             events: EventBuffer::default(),
             last_scan_ms: None,
             next_instance_seq: 1,
             config,
         }
+    }
+
+    /// 使用指定检查点存储（默认内存存储）。
+    pub fn with_checkpoint_store(mut self, store: Arc<dyn CheckpointStore>) -> Self {
+        self.checkpoints = store;
+        self
+    }
+
+    /// 重新开始指定实例：清除检查点并从路线起点重建执行器。
+    pub fn restart_instance(&mut self, id: &InstanceId, now_ms: i64) -> Result<(), RuntimeError> {
+        let Some(instance) = self.runtime.instance(id) else {
+            return Err(RuntimeError::InstanceNotFound(id.clone()));
+        };
+        let key = CheckpointKey {
+            fingerprint: instance.fingerprint.clone(),
+            plan_id: instance.plan_id.clone(),
+        };
+        self.checkpoints.remove(&key);
+        self.last_saved_progress.remove(id);
+        if let Some(mut executor) = self.executors.remove(id) {
+            executor.abort(now_ms);
+        }
+        self.cancel_lease(id, now_ms);
+        if let Some(instance) = self.runtime.instance_mut(id) {
+            instance.progress = None;
+        }
+        let Some(binding) = self.bindings.get(id).cloned() else {
+            return Ok(());
+        };
+        let Some(plan) = self
+            .plans
+            .iter()
+            .find(|plan| plan.id == binding.plan_id)
+            .cloned()
+        else {
+            return Ok(());
+        };
+        let config = InstanceConfig {
+            instance_id: id.clone(),
+            plan: Arc::new(plan),
+            window_handle: binding.handle,
+            window_fingerprint: binding.fingerprint,
+            view: binding.view,
+            seed: self
+                .config
+                .random_seed
+                .wrapping_add(self.next_instance_seq),
+        };
+        match InstanceExecutor::new_with_checkpoint(config, Arc::clone(&self.services), None) {
+            Ok(executor) => {
+                self.executors.insert(id.clone(), executor);
+            }
+            Err(error) => {
+                self.push_event(
+                    now_ms,
+                    Some(id.clone()),
+                    RuntimeEventKind::Notification {
+                        level: EventLevel::Error,
+                        message: format!("实例重启失败：{error}"),
+                    },
+                );
+            }
+        }
+        Ok(())
     }
 
     /// 设置总开关：开 = 恢复已有实例并重新扫描；关 = 停止扫描与全部实例。
@@ -264,6 +335,8 @@ impl RuntimeManager {
             }
             self.cancel_lease(&id, now_ms);
             self.executors.remove(&id);
+            self.bindings.remove(&id);
+            self.last_saved_progress.remove(&id);
             self.runtime.remove_instance(&id);
             self.push_event(
                 now_ms,
@@ -286,6 +359,7 @@ impl RuntimeManager {
                 })
                 .map(|instance| instance.id.clone());
             if let Some(id) = existing {
+                self.bindings.insert(id.clone(), assignment.clone());
                 if let Some(executor) = self.executors.get_mut(&id) {
                     executor.update_window(assignment.handle.clone(), assignment.view);
                 }
@@ -306,6 +380,11 @@ impl RuntimeManager {
         };
         let id = InstanceId::from(format!("i-{}", self.next_instance_seq));
         self.next_instance_seq = self.next_instance_seq.saturating_add(1);
+        let key = CheckpointKey {
+            fingerprint: assignment.fingerprint.clone(),
+            plan_id: assignment.plan_id.clone(),
+        };
+        let resume = self.checkpoints.load(&key);
         let config = InstanceConfig {
             instance_id: id.clone(),
             plan: Arc::new(plan),
@@ -317,7 +396,7 @@ impl RuntimeManager {
                 .random_seed
                 .wrapping_add(self.next_instance_seq),
         };
-        match InstanceExecutor::new(config, Arc::clone(&self.services)) {
+        match InstanceExecutor::new_with_checkpoint(config, Arc::clone(&self.services), resume) {
             Ok(executor) => {
                 let mut instance = Instance::new(
                     id.clone(),
@@ -358,6 +437,7 @@ impl RuntimeManager {
                     });
                 if transitioned.is_ok() {
                     self.runtime.add_instance(instance);
+                    self.bindings.insert(id.clone(), assignment.clone());
                     self.executors.insert(id, executor);
                 }
             }
@@ -457,10 +537,22 @@ impl RuntimeManager {
             for event in events {
                 self.events.push(event);
             }
-            if let Some(progress) = progress
-                && let Some(instance) = self.runtime.instance_mut(&id)
-            {
-                instance.progress = Some(progress);
+            if let Some(progress) = progress {
+                let key = if let Some(instance) = self.runtime.instance_mut(&id) {
+                    instance.progress = Some(progress.clone());
+                    Some(CheckpointKey {
+                        fingerprint: instance.fingerprint.clone(),
+                        plan_id: instance.plan_id.clone(),
+                    })
+                } else {
+                    None
+                };
+                if let Some(key) = key
+                    && self.last_saved_progress.get(&id) != Some(&progress)
+                {
+                    self.checkpoints.save(&key, &progress);
+                    self.last_saved_progress.insert(id, progress);
+                }
             }
         }
     }
@@ -509,12 +601,13 @@ mod tests {
     use legend_coords::ScreenPoint;
 
     use crate::plan::{
-        MatchCondition, MatchField, MatchOperator, MouseButton, Plan, Point, Route, RuleGroup,
-        RuleLogic, Stage, StageKind, Step, TimeOfDay, WindowBinding,
+        InputEvent, MatchCondition, MatchField, MatchOperator, MouseButton, Plan, Point, Route,
+        RouteId, RuleGroup, RuleLogic, Stage, StageId, StageKind, Step, TimeOfDay, WindowBinding,
     };
     use crate::runtime::{
-        ExecutionServices, InstanceState, RecognitionHistory, RecognitionResult,
-        RuntimeEventKind, RuntimeState, Snapshot, SnapshotRecognizer,
+        CheckpointKey, ExecutionServices, InstanceState, MemoryCheckpointStore,
+        RecognitionHistory, RecognitionResult, RuntimeEventKind, RuntimeState, Snapshot,
+        SnapshotRecognizer,
     };
     use crate::window_scan::ScannedWindow;
 
@@ -525,17 +618,23 @@ mod tests {
     #[derive(Clone)]
     struct RecordingInput {
         calls: Arc<Mutex<Vec<ScreenPoint>>>,
+        keys: Arc<Mutex<Vec<(String, bool)>>>,
     }
 
     impl RecordingInput {
         fn new() -> Self {
             Self {
                 calls: Arc::new(Mutex::new(Vec::new())),
+                keys: Arc::new(Mutex::new(Vec::new())),
             }
         }
 
         fn calls(&self) -> Vec<ScreenPoint> {
             self.calls.lock().expect("锁可用").clone()
+        }
+
+        fn keys(&self) -> Vec<(String, bool)> {
+            self.keys.lock().expect("锁可用").clone()
         }
     }
 
@@ -545,7 +644,11 @@ mod tests {
             Ok(())
         }
 
-        fn key(&self, _key: &str, _pressed: bool) -> Result<(), String> {
+        fn key(&self, key: &str, pressed: bool) -> Result<(), String> {
+            self.keys
+                .lock()
+                .expect("锁可用")
+                .push((key.to_string(), pressed));
             Ok(())
         }
 
@@ -709,6 +812,44 @@ mod tests {
                 origin_y: 50,
             },
         }
+    }
+
+    fn key_stage(id: &str, key: &str, delay_ms: Option<u64>) -> Stage {
+        Stage {
+            id: id.into(),
+            name: id.into(),
+            kind: StageKind::Other,
+            map_name: "测试地图".into(),
+            template_id: None,
+            steps: vec![Step {
+                id: format!("{id}-step").into(),
+                name: format!("{id}-step").into(),
+                coordinate: None,
+                delay_ms,
+                input: Some(vec![
+                    InputEvent::Key {
+                        key: key.into(),
+                        pressed: true,
+                    },
+                    InputEvent::Key {
+                        key: key.into(),
+                        pressed: false,
+                    },
+                ]),
+            }],
+        }
+    }
+
+    fn plan_with_stages(process: &str, stages: Vec<Stage>) -> Plan {
+        let mut plan = plan_with(process, click_step(None));
+        plan.route_plan.routes = vec![Route {
+            id: "r1".into(),
+            name: "路线".into(),
+            enabled: true,
+            time_window: None,
+            stages,
+        }];
+        plan
     }
 
     fn noon() -> TimeOfDay {
@@ -1046,6 +1187,135 @@ mod tests {
             kind,
             RuntimeEventKind::RoundStarted { round: 2, .. }
         )));
+    }
+
+    #[test]
+    fn manager_persists_progress_and_resumes_after_restart() {
+        let plan = plan_with_stages(
+            "Mir2",
+            vec![
+                key_stage("s1", "A", None),
+                key_stage("s2", "B", Some(500)),
+            ],
+        );
+        let store = Arc::new(MemoryCheckpointStore::new());
+        let mut first = harness(
+            vec![plan.clone()],
+            vec![runtime_window("A", "Mir2.exe", "0x1")],
+            true,
+        );
+        first.manager = first.manager.with_checkpoint_store(store.clone());
+
+        first.manager.tick(0, noon());
+        assert_eq!(
+            first.input.keys(),
+            vec![
+                ("A".to_string(), true),
+                ("A".to_string(), false),
+                ("B".to_string(), true),
+                ("B".to_string(), false),
+            ]
+        );
+        let key = CheckpointKey {
+            fingerprint: "A".into(),
+            plan_id: "p1".into(),
+        };
+        let saved = store.load(&key).expect("应保存检查点");
+        assert_eq!(saved.plan_id, "p1".into());
+        assert_eq!(saved.route_id, RouteId::from("r1"));
+        assert_eq!(saved.stage_id, StageId::from("s2"));
+        assert_eq!(saved.step_index, 0);
+        assert_eq!(saved.round, 1);
+        assert_eq!(saved.saved_at, 0);
+
+        // 模拟重启：新管理器共享同一检查点存储。
+        let mut second = harness(
+            vec![plan],
+            vec![runtime_window("A", "Mir2.exe", "0x1")],
+            true,
+        );
+        second.manager = second.manager.with_checkpoint_store(store.clone());
+        second.manager.tick(1_000, noon());
+        assert_eq!(
+            second.input.keys(),
+            vec![
+                ("B".to_string(), true),
+                ("B".to_string(), false),
+            ],
+            "重启后从 s2 开头续跑，跳过 s1"
+        );
+        second.manager.tick(1_500, noon());
+        let events = kinds(&second.manager);
+        assert!(events.iter().any(|kind| matches!(
+            kind,
+            RuntimeEventKind::RoundStarted { round: 1, .. }
+        )));
+        assert!(events.iter().any(|kind| matches!(
+            kind,
+            RuntimeEventKind::RoundSettled {
+                round: 1,
+                steps_completed: 2,
+                ..
+            }
+        )));
+        let updated = store.load(&key).expect("续跑后更新检查点");
+        assert_eq!(updated.stage_id, StageId::from("s2"));
+        assert_eq!(updated.step_index, 1);
+        assert_eq!(updated.saved_at, 1_500);
+    }
+
+    #[test]
+    fn manager_restart_instance_clears_checkpoint_and_restarts_route() {
+        let plan = plan_with_stages(
+            "Mir2",
+            vec![
+                key_stage("s1", "A", None),
+                key_stage("s2", "B", Some(500)),
+            ],
+        );
+        let store = Arc::new(MemoryCheckpointStore::new());
+        let mut harness = harness(
+            vec![plan],
+            vec![runtime_window("A", "Mir2.exe", "0x1")],
+            true,
+        );
+        harness.manager = harness.manager.with_checkpoint_store(store.clone());
+        harness.manager.tick(0, noon());
+        let key = CheckpointKey {
+            fingerprint: "A".into(),
+            plan_id: "p1".into(),
+        };
+        assert_eq!(
+            store.load(&key).expect("检查点").stage_id,
+            StageId::from("s2")
+        );
+
+        let id = InstanceId::from("i-1");
+        harness.manager.restart_instance(&id, 100).expect("重新开始");
+        assert_eq!(store.load(&key), None, "重新开始应清除检查点");
+        assert!(harness.manager.status().instances[0].progress.is_none());
+        assert!(matches!(
+            harness
+                .manager
+                .restart_instance(&InstanceId::from("missing"), 100),
+            Err(RuntimeError::InstanceNotFound(_))
+        ));
+
+        harness.manager.tick(100, noon());
+        let keys = harness.input.keys();
+        assert_eq!(keys.len(), 8);
+        assert_eq!(keys[4], ("A".to_string(), true), "重新开始从路线起点执行");
+        assert_eq!(keys[5], ("A".to_string(), false));
+        let events = kinds(&harness.manager);
+        assert!(events.iter().any(|kind| matches!(
+            kind,
+            RuntimeEventKind::RoundStarted { route_id, round: 1 }
+                if route_id == &RouteId::from("r1")
+        )));
+        let fresh = store.load(&key).expect("新一轮保存检查点");
+        assert_eq!(fresh.stage_id, StageId::from("s2"));
+        assert_eq!(fresh.round, 1);
+        assert_eq!(fresh.saved_at, 100);
     }
 
     #[test]

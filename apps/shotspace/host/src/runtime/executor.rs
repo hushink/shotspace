@@ -69,6 +69,7 @@ pub struct InstanceExecutor {
     round: u32,
     active_round: Option<ActiveRound>,
     last_tick_ms: Option<i64>,
+    pending_resume: Option<RuntimeCheckpoint>,
 }
 
 struct ActiveRound {
@@ -82,6 +83,15 @@ impl InstanceExecutor {
     pub fn new(
         config: InstanceConfig,
         services: Arc<ExecutionServices>,
+    ) -> Result<Self, CompileError> {
+        Self::new_with_checkpoint(config, services, None)
+    }
+
+    /// 带检查点构造执行器：第一轮从检查点的路线与环节开头续跑。
+    pub fn new_with_checkpoint(
+        config: InstanceConfig,
+        services: Arc<ExecutionServices>,
+        checkpoint: Option<RuntimeCheckpoint>,
     ) -> Result<Self, CompileError> {
         let InstanceConfig {
             instance_id,
@@ -115,6 +125,7 @@ impl InstanceExecutor {
             round: 0,
             active_round: None,
             last_tick_ms: None,
+            pending_resume: checkpoint,
         })
     }
 
@@ -208,6 +219,18 @@ impl InstanceExecutor {
     /// 按轮转模式与生效时段选择下一条路线；没有可执行路线时返回 `None`。
     fn select_route(&mut self, time_of_day: TimeOfDay) -> Option<usize> {
         let plan = Arc::clone(&self.world.plan);
+        if let Some(checkpoint) = &self.pending_resume
+            && let Some(index) = plan.route_plan.routes.iter().position(|route| {
+                route.id == checkpoint.route_id
+                    && route.enabled
+                    && !route.stages.is_empty()
+                    && route
+                        .time_window
+                        .is_none_or(|window| window.contains(time_of_day))
+            })
+        {
+            return Some(index);
+        }
         let routes = &plan.route_plan.routes;
         let loop_forever = plan.route_plan.rotation.loop_forever;
         let candidates: Vec<usize> = routes
@@ -247,16 +270,35 @@ impl InstanceExecutor {
     fn start_round(&mut self, index: usize, now_ms: i64) {
         let plan = Arc::clone(&self.world.plan);
         let route = plan.route_plan.routes[index].clone();
+        let mut resume_stage = None;
+        let mut next_round = self.round.saturating_add(1);
+        if let Some(checkpoint) = self.pending_resume.take()
+            && checkpoint.route_id == route.id
+        {
+            next_round = checkpoint.round.max(1);
+            if route
+                .stages
+                .iter()
+                .any(|stage| stage.id == checkpoint.stage_id)
+            {
+                resume_stage = Some(checkpoint.stage_id);
+            }
+        }
         self.world.route = Arc::new(route.clone());
-        self.world.round = self.round.saturating_add(1);
-        self.round = self.world.round;
+        self.world.round = next_round;
+        self.round = next_round;
         self.world.selected_route = Some(route.id.clone());
+        self.world.resume_stage = resume_stage.clone();
         self.world.snapshot = None;
         self.world.steps_completed = 0;
         self.world.commands.clear();
         self.world.feedback = None;
         self.tree.reset();
-        if let Some(stage) = route.stages.first() {
+        let initial_stage = resume_stage
+            .as_ref()
+            .and_then(|stage_id| route.stages.iter().find(|stage| &stage.id == stage_id))
+            .or_else(|| route.stages.first());
+        if let Some(stage) = initial_stage {
             self.world.progress = Some(RuntimeCheckpoint {
                 plan_id: plan.id.clone(),
                 route_id: route.id.clone(),
@@ -1347,6 +1389,185 @@ mod tests {
         );
         assert_eq!(input.calls().len(), 1);
         assert!(services.scheduler.lock().expect("锁可用").active().is_none());
+    }
+
+    #[test]
+    fn executor_resumes_from_the_checkpoint_stage_and_round() {
+        let input = RecordingInput::new();
+        let snapshot = TestSnapshot::with_player(100, 100);
+        let services = services(&input, &snapshot);
+        let plan = plan_with(vec![route(
+            "r1",
+            vec![
+                stage("s1", vec![input_step("st-a", key_events("A"), None)]),
+                stage("s2", vec![input_step("st-b", key_events("B"), None)]),
+            ],
+        )]);
+        let checkpoint = crate::runtime::RuntimeCheckpoint {
+            plan_id: "p1".into(),
+            route_id: "r1".into(),
+            stage_id: "s2".into(),
+            step_index: 0,
+            round: 3,
+            saved_at: 50,
+        };
+        let mut executor = InstanceExecutor::new_with_checkpoint(
+            InstanceConfig {
+                instance_id: InstanceId::from("i-1"),
+                plan: Arc::new(plan),
+                window_handle: "0x1234".into(),
+                window_fingerprint: "fp-1".into(),
+                view: view(),
+                seed: 42,
+            },
+            services,
+            Some(checkpoint),
+        )
+        .expect("编译方案");
+
+        assert_eq!(
+            executor.tick(1_000, noon()),
+            ExecutorTick::RoundCompleted {
+                route_id: RouteId::from("r1"),
+                round: 3
+            }
+        );
+        assert_eq!(
+            input.calls(),
+            vec![
+                InputCall::Key("B".into(), true),
+                InputCall::Key("B".into(), false),
+            ],
+            "只执行检查点所在环节，前面的环节被跳过"
+        );
+        assert_eq!(snapshot.calls().len(), 1);
+        let events = executor.take_events();
+        assert_eq!(events.len(), 3);
+        assert_eq!(
+            events[0].kind,
+            RuntimeEventKind::RoundStarted {
+                route_id: RouteId::from("r1"),
+                round: 3,
+            }
+        );
+        assert_eq!(
+            events[1].kind,
+            RuntimeEventKind::StepSucceeded {
+                stage_id: "s2".into(),
+                step_index: 0,
+            }
+        );
+        assert_eq!(
+            events[2].kind,
+            RuntimeEventKind::RoundSettled {
+                route_id: RouteId::from("r1"),
+                round: 3,
+                steps_completed: 2,
+                duration_ms: 0,
+            }
+        );
+        let progress = executor.progress().expect("进度检查点");
+        assert_eq!(progress.stage_id, "s2".into());
+        assert_eq!(progress.step_index, 1);
+        assert_eq!(progress.round, 3);
+
+        // 续跑后的下一轮恢复完整路线与后续轮次。
+        assert_eq!(
+            executor.tick(1_100, noon()),
+            ExecutorTick::RoundCompleted {
+                route_id: RouteId::from("r1"),
+                round: 4
+            }
+        );
+        assert_eq!(input.calls().len(), 6);
+    }
+
+    #[test]
+    fn executor_falls_back_to_route_start_when_checkpoint_stage_is_missing() {
+        let input = RecordingInput::new();
+        let snapshot = TestSnapshot::with_player(100, 100);
+        let services = services(&input, &snapshot);
+        let plan = plan_with(vec![route(
+            "r1",
+            vec![
+                stage("s1", vec![input_step("st-a", key_events("A"), None)]),
+                stage("s2", vec![input_step("st-b", key_events("B"), None)]),
+            ],
+        )]);
+        let checkpoint = crate::runtime::RuntimeCheckpoint {
+            plan_id: "p1".into(),
+            route_id: "r1".into(),
+            stage_id: "gone".into(),
+            step_index: 0,
+            round: 5,
+            saved_at: 50,
+        };
+        let mut executor = InstanceExecutor::new_with_checkpoint(
+            InstanceConfig {
+                instance_id: InstanceId::from("i-1"),
+                plan: Arc::new(plan),
+                window_handle: "0x1234".into(),
+                window_fingerprint: "fp-1".into(),
+                view: view(),
+                seed: 42,
+            },
+            services,
+            Some(checkpoint),
+        )
+        .expect("编译方案");
+
+        assert_eq!(
+            executor.tick(0, noon()),
+            ExecutorTick::RoundCompleted {
+                route_id: RouteId::from("r1"),
+                round: 5
+            }
+        );
+        assert_eq!(input.calls().len(), 4, "从路线起点执行全部环节");
+    }
+
+    #[test]
+    fn executor_falls_back_to_normal_rotation_when_checkpoint_route_is_missing() {
+        let input = RecordingInput::new();
+        let snapshot = TestSnapshot::with_player(100, 100);
+        let services = services(&input, &snapshot);
+        let plan = plan_with(vec![route(
+            "r1",
+            vec![
+                stage("s1", vec![input_step("st-a", key_events("A"), None)]),
+                stage("s2", vec![input_step("st-b", key_events("B"), None)]),
+            ],
+        )]);
+        let checkpoint = crate::runtime::RuntimeCheckpoint {
+            plan_id: "p1".into(),
+            route_id: "missing".into(),
+            stage_id: "s2".into(),
+            step_index: 0,
+            round: 7,
+            saved_at: 50,
+        };
+        let mut executor = InstanceExecutor::new_with_checkpoint(
+            InstanceConfig {
+                instance_id: InstanceId::from("i-1"),
+                plan: Arc::new(plan),
+                window_handle: "0x1234".into(),
+                window_fingerprint: "fp-1".into(),
+                view: view(),
+                seed: 42,
+            },
+            services,
+            Some(checkpoint),
+        )
+        .expect("编译方案");
+
+        assert_eq!(
+            executor.tick(0, noon()),
+            ExecutorTick::RoundCompleted {
+                route_id: RouteId::from("r1"),
+                round: 1
+            }
+        );
+        assert_eq!(input.calls().len(), 4);
     }
 
     #[test]

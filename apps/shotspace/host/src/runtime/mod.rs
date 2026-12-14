@@ -3,6 +3,7 @@
 //! 本模块只定义数据与状态迁移规则；窗口扫描、前台租约、识别与执行由后续运行时模块实现。
 
 mod behavior;
+mod checkpoint;
 mod command;
 mod driver;
 mod error;
@@ -19,6 +20,7 @@ mod state;
 mod world;
 
 pub use behavior::*;
+pub use checkpoint::*;
 pub use command::*;
 pub use driver::*;
 pub use error::RuntimeError;

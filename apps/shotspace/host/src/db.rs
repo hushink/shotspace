@@ -10,7 +10,10 @@ use sea_orm::{
 };
 use thiserror::Error;
 
-use crate::entity::{map_template, plan as plan_entity, plan_settings, route, stage, step};
+use crate::entity::{
+    map_template, plan as plan_entity, plan_settings, route, runtime_checkpoint, stage, step,
+};
+use crate::runtime::{CheckpointKey, RuntimeCheckpoint};
 use crate::plan::{
     InputEvent, MAX_PLANS, MapTemplate, Plan, PlanError, PlanId, PlanLibrary, Point,
     RecognitionItemConfig, RecognitionItemId, RotationStrategy, Route, RouteId, RoutePlan,
@@ -81,6 +84,7 @@ async fn ensure_schema(db: &DatabaseConnection) -> Result<(), DbErr> {
         .register(route::Entity)
         .register(stage::Entity)
         .register(step::Entity)
+        .register(runtime_checkpoint::Entity)
         .sync(db)
         .await?;
     remove_retired_schema(db).await?;
@@ -1229,6 +1233,10 @@ impl Database {
             return Ok(false);
         };
         delete_plan_children(&transaction, &row.id).await?;
+        runtime_checkpoint::Entity::delete_many()
+            .filter(runtime_checkpoint::COLUMN.plan_id.eq(row.id.clone()))
+            .exec(&transaction)
+            .await?;
         plan_settings::Entity::delete_by_id(row.id.clone())
             .exec(&transaction)
             .await?;
@@ -1238,6 +1246,83 @@ impl Database {
         transaction.commit().await?;
         Ok(true)
     }
+
+    /// 保存（覆盖）指定窗口指纹 + 方案的运行时检查点。
+    pub async fn save_checkpoint(
+        &self,
+        key: &CheckpointKey,
+        checkpoint: &RuntimeCheckpoint,
+    ) -> Result<(), StoreError> {
+        if key.plan_id != checkpoint.plan_id {
+            return Err(StoreError::InvalidData(
+                "检查点方案 ID 与键不一致".into(),
+            ));
+        }
+        let existing = runtime_checkpoint::Entity::find()
+            .filter(runtime_checkpoint::COLUMN.fingerprint.eq(key.fingerprint.clone()))
+            .filter(runtime_checkpoint::COLUMN.plan_id.eq(key.plan_id.0.clone()))
+            .one(&self.db)
+            .await?;
+        match existing {
+            Some(row) => {
+                let mut active: runtime_checkpoint::ActiveModel = row.into();
+                active.route_id = Set(checkpoint.route_id.0.clone());
+                active.stage_id = Set(checkpoint.stage_id.0.clone());
+                active.step_index = Set(i64::from(checkpoint.step_index));
+                active.round = Set(i64::from(checkpoint.round));
+                active.saved_at = Set(checkpoint.saved_at);
+                active.update(&self.db).await?;
+            }
+            None => {
+                runtime_checkpoint::ActiveModel {
+                    fingerprint: Set(key.fingerprint.clone()),
+                    plan_id: Set(key.plan_id.0.clone()),
+                    route_id: Set(checkpoint.route_id.0.clone()),
+                    stage_id: Set(checkpoint.stage_id.0.clone()),
+                    step_index: Set(i64::from(checkpoint.step_index)),
+                    round: Set(i64::from(checkpoint.round)),
+                    saved_at: Set(checkpoint.saved_at),
+                }
+                .insert(&self.db)
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// 读取指定窗口指纹 + 方案的检查点。
+    pub async fn load_checkpoint(
+        &self,
+        key: &CheckpointKey,
+    ) -> Result<Option<RuntimeCheckpoint>, StoreError> {
+        let row = runtime_checkpoint::Entity::find()
+            .filter(runtime_checkpoint::COLUMN.fingerprint.eq(key.fingerprint.clone()))
+            .filter(runtime_checkpoint::COLUMN.plan_id.eq(key.plan_id.0.clone()))
+            .one(&self.db)
+            .await?;
+        row.map(checkpoint_from_row).transpose()
+    }
+
+    /// 删除指定窗口指纹 + 方案的检查点；返回是否真的删除了。
+    pub async fn delete_checkpoint(&self, key: &CheckpointKey) -> Result<bool, StoreError> {
+        let result = runtime_checkpoint::Entity::delete_many()
+            .filter(runtime_checkpoint::COLUMN.fingerprint.eq(key.fingerprint.clone()))
+            .filter(runtime_checkpoint::COLUMN.plan_id.eq(key.plan_id.0.clone()))
+            .exec(&self.db)
+            .await?;
+        Ok(result.rows_affected > 0)
+    }
+}
+
+fn checkpoint_from_row(row: runtime_checkpoint::Model) -> Result<RuntimeCheckpoint, StoreError> {
+    Ok(RuntimeCheckpoint {
+        plan_id: PlanId::from(row.plan_id),
+        route_id: RouteId::from(row.route_id),
+        stage_id: StageId::from(row.stage_id),
+        step_index: to_u32(row.step_index, "步骤下标")?,
+        round: to_u32(row.round, "轮次")?,
+        saved_at: row.saved_at,
+    })
 }
 
 #[cfg(test)]
@@ -1876,6 +1961,177 @@ mod tests {
             Some(sample_plan("plan-1", "方案一"))
         );
 
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[tokio::test]
+    async fn saves_loads_overwrites_and_deletes_checkpoints_by_key() {
+        let db = open().await;
+        let key = CheckpointKey {
+            fingerprint: "fp-1".into(),
+            plan_id: "plan-1".into(),
+        };
+        let first = RuntimeCheckpoint {
+            plan_id: "plan-1".into(),
+            route_id: "route-1".into(),
+            stage_id: "stage-1".into(),
+            step_index: 0,
+            round: 1,
+            saved_at: 1_000,
+        };
+        db.save_checkpoint(&key, &first).await.unwrap();
+        assert_eq!(
+            db.load_checkpoint(&key).await.unwrap(),
+            Some(first.clone())
+        );
+
+        let updated = RuntimeCheckpoint {
+            plan_id: "plan-1".into(),
+            route_id: "route-1".into(),
+            stage_id: "stage-2".into(),
+            step_index: 2,
+            round: 3,
+            saved_at: 2_000,
+        };
+        db.save_checkpoint(&key, &updated).await.unwrap();
+        assert_eq!(db.load_checkpoint(&key).await.unwrap(), Some(updated));
+
+        let other_fingerprint = CheckpointKey {
+            fingerprint: "fp-2".into(),
+            plan_id: "plan-1".into(),
+        };
+        let other = RuntimeCheckpoint {
+            plan_id: "plan-1".into(),
+            route_id: "route-2".into(),
+            stage_id: "stage-9".into(),
+            step_index: 1,
+            round: 2,
+            saved_at: 3_000,
+        };
+        db.save_checkpoint(&other_fingerprint, &other).await.unwrap();
+        assert_eq!(
+            db.load_checkpoint(&other_fingerprint).await.unwrap(),
+            Some(other.clone())
+        );
+
+        let other_plan = CheckpointKey {
+            fingerprint: "fp-1".into(),
+            plan_id: "plan-2".into(),
+        };
+        let second_plan = RuntimeCheckpoint {
+            plan_id: "plan-2".into(),
+            route_id: "route-3".into(),
+            stage_id: "stage-5".into(),
+            step_index: 0,
+            round: 1,
+            saved_at: 4_000,
+        };
+        db.save_checkpoint(&other_plan, &second_plan).await.unwrap();
+
+        assert!(db.delete_checkpoint(&key).await.unwrap());
+        assert!(!db.delete_checkpoint(&key).await.unwrap());
+        assert_eq!(db.load_checkpoint(&key).await.unwrap(), None);
+        assert_eq!(
+            db.load_checkpoint(&other_fingerprint).await.unwrap(),
+            Some(other)
+        );
+        assert_eq!(
+            db.load_checkpoint(&other_plan).await.unwrap(),
+            Some(second_plan)
+        );
+    }
+
+    #[tokio::test]
+    async fn rejects_a_checkpoint_key_that_disagrees_with_the_plan() {
+        let db = open().await;
+        let key = CheckpointKey {
+            fingerprint: "fp-1".into(),
+            plan_id: "plan-1".into(),
+        };
+        let checkpoint = RuntimeCheckpoint {
+            plan_id: "plan-2".into(),
+            route_id: "route-1".into(),
+            stage_id: "stage-1".into(),
+            step_index: 0,
+            round: 1,
+            saved_at: 0,
+        };
+
+        assert!(matches!(
+            db.save_checkpoint(&key, &checkpoint).await,
+            Err(StoreError::InvalidData(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn deleting_a_plan_deletes_its_checkpoints_only() {
+        let db = open().await;
+        db.save_plan(&sample_plan("plan-1", "方案一")).await.unwrap();
+        db.save_plan(&sample_plan("plan-2", "方案二")).await.unwrap();
+        let key_1 = CheckpointKey {
+            fingerprint: "fp-1".into(),
+            plan_id: "plan-1".into(),
+        };
+        let key_2 = CheckpointKey {
+            fingerprint: "fp-1".into(),
+            plan_id: "plan-2".into(),
+        };
+        let checkpoint = RuntimeCheckpoint {
+            plan_id: "plan-1".into(),
+            route_id: "route-1".into(),
+            stage_id: "stage-1".into(),
+            step_index: 0,
+            round: 1,
+            saved_at: 0,
+        };
+        let checkpoint_2 = RuntimeCheckpoint {
+            plan_id: "plan-2".into(),
+            ..checkpoint.clone()
+        };
+        db.save_checkpoint(&key_1, &checkpoint).await.unwrap();
+        db.save_checkpoint(&key_2, &checkpoint_2).await.unwrap();
+
+        assert!(db.delete_plan("plan-1").await.unwrap());
+
+        assert_eq!(db.load_checkpoint(&key_1).await.unwrap(), None);
+        assert_eq!(
+            db.load_checkpoint(&key_2).await.unwrap(),
+            Some(checkpoint_2)
+        );
+    }
+
+    #[tokio::test]
+    async fn checkpoints_persist_across_database_reopen() {
+        let directory =
+            std::env::temp_dir().join(format!("shotspace-checkpoint-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("checkpoints.sqlite3");
+        let key = CheckpointKey {
+            fingerprint: "fp-1".into(),
+            plan_id: "plan-1".into(),
+        };
+        let checkpoint = RuntimeCheckpoint {
+            plan_id: "plan-1".into(),
+            route_id: "route-1".into(),
+            stage_id: "stage-2".into(),
+            step_index: 1,
+            round: 4,
+            saved_at: 9_000,
+        };
+
+        let database = Database::open(&path).await.unwrap();
+        database
+            .save_checkpoint(&key, &checkpoint)
+            .await
+            .unwrap();
+        drop(database);
+
+        let reopened = Database::open(&path).await.unwrap();
+        assert_eq!(
+            reopened.load_checkpoint(&key).await.unwrap(),
+            Some(checkpoint)
+        );
         let _ = std::fs::remove_dir_all(&directory);
     }
 }

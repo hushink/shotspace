@@ -8,7 +8,7 @@ use std::sync::Arc;
 use legend_coords::MapPoint;
 use serde::{Deserialize, Serialize};
 
-use crate::plan::{Plan, Route, RouteId};
+use crate::plan::{Plan, Route, RouteId, StageId};
 
 use super::command::{ExecutionFeedback, RuntimeCommand};
 use super::event::{RuntimeEvent, RuntimeEventKind};
@@ -47,6 +47,8 @@ pub struct ExecutionWorld {
     pub round: u32,
     /// 当前轮次选中的路线 ID；供路线分支守卫使用。
     pub selected_route: Option<RouteId>,
+    /// 续跑起点环节：本轮中位于它之前的环节直接跳过。
+    pub resume_stage: Option<StageId>,
     /// 最近一次决策点快照。
     pub snapshot: Option<Snapshot>,
     /// 每实例独立的识别历史。
@@ -87,6 +89,7 @@ impl ExecutionWorld {
             }),
             round: 0,
             selected_route: None,
+            resume_stage: None,
             snapshot: None,
             recognition: RecognitionHistory::default(),
             progress: None,
