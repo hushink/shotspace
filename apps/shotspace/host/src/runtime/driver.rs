@@ -29,6 +29,17 @@ pub trait InputDriver: Send + Sync {
     fn key(&self, key: &str, pressed: bool) -> Result<(), String>;
     /// 注入鼠标按钮事件。
     fn mouse_button(&self, button: crate::plan::MouseButton, pressed: bool) -> Result<(), String>;
+    /// 释放程序此前按下但尚未抬起的键鼠按键（暂停 / 急停时调用）。
+    fn release_all(&self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// 前台窗口保护：注入输入前确认目标游戏窗口处于前台，
+/// 避免把键鼠事件打到桌面或软件自身界面。
+pub trait ForegroundGuard: Send + Sync {
+    /// 指定窗口句柄是否当前处于前台。
+    fn is_foreground(&self, window_handle: &str) -> bool;
 }
 
 /// 同一引擎下实例共享的执行资源：前台调度、输入注入与识别来源。
@@ -41,6 +52,8 @@ pub struct ExecutionServices {
     pub recognizer: Box<dyn SnapshotRecognizer>,
     /// 步骤级租约上限（毫秒）。
     pub lease_duration_ms: i64,
+    /// 可选的前台窗口保护。
+    pub foreground: Option<Box<dyn ForegroundGuard>>,
 }
 
 impl ExecutionServices {
@@ -55,7 +68,14 @@ impl ExecutionServices {
             input: Box::new(input),
             recognizer: Box::new(recognizer),
             lease_duration_ms,
+            foreground: None,
         }
+    }
+
+    /// 挂载前台窗口保护。
+    pub fn with_foreground_guard(mut self, guard: impl ForegroundGuard + 'static) -> Self {
+        self.foreground = Some(Box::new(guard));
+        self
     }
 }
 
@@ -217,7 +237,16 @@ impl ExecutionDriver {
             }
         }
 
-        let result = inject_input(self.services.input.as_ref(), click, &pending.events);
+        let result = if self
+            .services
+            .foreground
+            .as_ref()
+            .is_none_or(|guard| guard.is_foreground(&world.window_handle))
+        {
+            inject_input(self.services.input.as_ref(), click, &pending.events)
+        } else {
+            Err("目标窗口不在前台".to_string())
+        };
         if let Ok(mut scheduler) = self.services.scheduler.lock() {
             let _ = scheduler.release(&world.instance_id, now_ms);
         }

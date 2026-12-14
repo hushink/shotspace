@@ -59,6 +59,75 @@ impl CheckpointStore for MemoryCheckpointStore {
     }
 }
 
+/// 待落库的检查点写操作。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckpointOp {
+    /// 保存（覆盖）检查点。
+    Save {
+        /// 检查点键。
+        key: CheckpointKey,
+        /// 检查点。
+        checkpoint: RuntimeCheckpoint,
+    },
+    /// 删除检查点。
+    Remove {
+        /// 检查点键。
+        key: CheckpointKey,
+    },
+}
+
+/// 内存镜像 + 待落库队列：同步读写，由后台任务按序落库。
+#[derive(Default)]
+pub struct SyncedCheckpointStore {
+    memory: MemoryCheckpointStore,
+    ops: Mutex<Vec<CheckpointOp>>,
+}
+
+impl SyncedCheckpointStore {
+    /// 用启动时装载的检查点构造。
+    pub fn new(initial: Vec<(CheckpointKey, RuntimeCheckpoint)>) -> Self {
+        let store = Self::default();
+        for (key, checkpoint) in initial {
+            store.memory.save(&key, &checkpoint);
+        }
+        store
+    }
+
+    /// 取走待落库操作。
+    pub fn drain_ops(&self) -> Vec<CheckpointOp> {
+        self.ops
+            .lock()
+            .map(|mut ops| std::mem::take(&mut *ops))
+            .unwrap_or_default()
+    }
+}
+
+impl CheckpointStore for SyncedCheckpointStore {
+    fn load(&self, key: &CheckpointKey) -> Option<RuntimeCheckpoint> {
+        self.memory.load(key)
+    }
+
+    fn save(&self, key: &CheckpointKey, checkpoint: &RuntimeCheckpoint) {
+        self.memory.save(key, checkpoint);
+        if let Ok(mut ops) = self.ops.lock() {
+            ops.push(CheckpointOp::Save {
+                key: key.clone(),
+                checkpoint: checkpoint.clone(),
+            });
+        }
+    }
+
+    fn remove(&self, key: &CheckpointKey) -> bool {
+        let removed = self.memory.remove(key);
+        if removed
+            && let Ok(mut ops) = self.ops.lock()
+        {
+            ops.push(CheckpointOp::Remove { key: key.clone() });
+        }
+        removed
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,5 +174,41 @@ mod tests {
         assert!(!store.remove(&key));
         assert_eq!(store.load(&key), None);
         assert_eq!(store.load(&other), Some(first));
+    }
+
+    #[test]
+    fn synced_store_loads_initial_checkpoints_and_queues_operations() {
+        let key = checkpoint_key("fp-1", "p1");
+        let other = checkpoint_key("fp-2", "p1");
+        let initial = checkpoint("s1", 1);
+        let store = SyncedCheckpointStore::new(vec![(key.clone(), initial.clone())]);
+
+        assert_eq!(store.load(&key), Some(initial.clone()));
+        assert!(store.drain_ops().is_empty());
+
+        let updated = checkpoint("s2", 2);
+        store.save(&key, &updated);
+        assert_eq!(store.load(&key), Some(updated.clone()));
+        assert_eq!(
+            store.drain_ops(),
+            vec![CheckpointOp::Save {
+                key: key.clone(),
+                checkpoint: updated,
+            }]
+        );
+        assert!(store.drain_ops().is_empty());
+
+        assert!(store.remove(&key));
+        assert_eq!(store.load(&key), None);
+        assert_eq!(
+            store.drain_ops(),
+            vec![CheckpointOp::Remove { key: key.clone() }]
+        );
+        assert!(!store.remove(&key));
+        assert!(store.drain_ops().is_empty());
+
+        store.save(&other, &initial);
+        assert!(store.load(&other).is_some());
+        assert_eq!(store.drain_ops().len(), 1);
     }
 }

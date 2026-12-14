@@ -2,13 +2,16 @@
 //!
 //! 本模块只定义数据与状态迁移规则；窗口扫描、前台租约、识别与执行由后续运行时模块实现。
 
+mod adapters;
 mod behavior;
 mod checkpoint;
+mod clock;
 mod command;
 mod driver;
 mod error;
 mod event;
 mod executor;
+mod guard;
 mod instance;
 mod lease;
 mod manager;
@@ -16,16 +19,20 @@ mod recognition;
 mod recognizer;
 mod scanner;
 mod scheduler;
+mod service;
 mod state;
 mod world;
 
+pub use adapters::*;
 pub use behavior::*;
 pub use checkpoint::*;
+pub use clock::*;
 pub use command::*;
 pub use driver::*;
 pub use error::RuntimeError;
 pub use event::*;
 pub use executor::*;
+pub use guard::*;
 pub use instance::*;
 pub use lease::*;
 pub use manager::*;
@@ -33,6 +40,7 @@ pub use recognition::*;
 pub use recognizer::*;
 pub use scanner::*;
 pub use scheduler::*;
+pub use service::{RUNTIME_STATUS_EVENT, SharedRuntime, start_runtime};
 pub use state::*;
 pub use world::*;
 

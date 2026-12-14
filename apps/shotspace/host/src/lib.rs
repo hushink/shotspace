@@ -37,11 +37,13 @@ pub fn run() {
                 .app_data_dir()
                 .map_err(|error| std::io::Error::other(error.to_string()))?;
             std::fs::create_dir_all(&data_dir)?;
+            let template_dir = data_dir.join("template-images");
+            std::fs::create_dir_all(&template_dir)?;
             let database = tauri::async_runtime::block_on(db::Database::open(
                 &data_dir.join("shotspace.sqlite3"),
             ))
             .map_err(std::io::Error::other)?;
-            app.manage(database);
+            app.manage(database.clone());
             let manifest_ocr = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("resources")
                 .join("ocr");
@@ -52,13 +54,24 @@ pub fn run() {
                 .map(|dir| dir.join("resources").join("ocr"))
                 .filter(|dir| dir.join("ppocrv6_tiny_det.rten").exists())
                 .unwrap_or(manifest_ocr);
-            app.manage(ocr::OcrPool::new(
+            let ocr_pool = ocr::OcrPool::new(
                 ocr_dir.join("ppocrv6_tiny_det.rten"),
                 ocr_dir.join("ppocrv6_tiny_rec.rten"),
                 ocr_dir.join("ppocrv6_dict.txt"),
                 ocr::DEFAULT_POOL_SIZE,
-            ));
-            app.manage(recognition_cache::RecognitionCache::default());
+            );
+            app.manage(ocr_pool.clone());
+            let cache = recognition_cache::RecognitionCache::default();
+            app.manage(cache.clone());
+            let runtime = runtime::start_runtime(
+                app.handle().clone(),
+                database,
+                ocr_pool,
+                cache,
+                &template_dir,
+            )
+            .map_err(std::io::Error::other)?;
+            app.manage(runtime);
             tray::create(app.handle())?;
             Ok(())
         })
@@ -108,7 +121,16 @@ pub fn run() {
             commands::plan::window::scan_plan_windows,
             commands::plan::window::focus_matched_window,
             commands::plan::window::read_player_anchor,
-            commands::plan::window::resolve_step_coordinate
+            commands::plan::window::resolve_step_coordinate,
+            commands::runtime::runtime_status,
+            commands::runtime::runtime_events,
+            commands::runtime::runtime_set_master_switch,
+            commands::runtime::runtime_pause,
+            commands::runtime::runtime_resume,
+            commands::runtime::runtime_freeze_instance,
+            commands::runtime::runtime_unfreeze_instance,
+            commands::runtime::runtime_stop_instance,
+            commands::runtime::runtime_restart_instance
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

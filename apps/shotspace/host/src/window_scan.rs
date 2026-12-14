@@ -177,6 +177,51 @@ unsafe fn activate_window(handle: &str) -> Option<(i32, i32, u32, u32)> {
     Some((origin.x, origin.y, width, height))
 }
 
+/// 供运行时扫描复用：枚举桌面窗口快照（包含隐藏与最小化）。
+pub(crate) fn runtime_scanned_windows() -> Vec<ScannedWindow> {
+    enumerate_windows()
+}
+
+/// 读取窗口客户区左上角的桌面屏幕坐标；窗口无效时返回 `None`。
+#[cfg(target_os = "windows")]
+pub(crate) fn client_origin(handle: &str) -> Option<(i32, i32)> {
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::{HWND, POINT};
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+
+    let address = usize::from_str_radix(handle.trim_start_matches("0x"), 16).ok()?;
+    let hwnd = HWND(address as *mut c_void);
+    let mut origin = POINT { x: 0, y: 0 };
+    if unsafe { ClientToScreen(hwnd, &mut origin) }.as_bool() {
+        Some((origin.x, origin.y))
+    } else {
+        None
+    }
+}
+
+/// 非 Windows 平台没有桌面窗口扫描。
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn client_origin(_handle: &str) -> Option<(i32, i32)> {
+    None
+}
+
+/// 指定窗口是否当前处于系统前台。
+#[cfg(target_os = "windows")]
+pub(crate) fn is_foreground(handle: &str) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
+
+    let Ok(address) = usize::from_str_radix(handle.trim_start_matches("0x"), 16) else {
+        return false;
+    };
+    let foreground = unsafe { GetForegroundWindow() };
+    foreground.0 as usize == address && address != 0
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn is_foreground(_handle: &str) -> bool {
+    false
+}
+
 /// 纯匹配函数；便于在不依赖桌面环境的情况下验证规则语义。
 pub fn match_windows(binding: &WindowBinding, windows: &[ScannedWindow]) -> Vec<WindowCandidate> {
     windows

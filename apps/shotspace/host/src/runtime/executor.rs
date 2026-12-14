@@ -1262,9 +1262,73 @@ mod tests {
         assert!(services.scheduler.lock().expect("锁可用").active().is_none());
     }
 
+    struct FixedForeground(bool);
+
+    impl crate::runtime::ForegroundGuard for FixedForeground {
+        fn is_foreground(&self, _window_handle: &str) -> bool {
+            self.0
+        }
+    }
+
     #[test]
-    fn step_fails_when_player_anchor_is_unknown() {
+    fn step_fails_without_injecting_when_target_window_is_not_foreground() {
         let input = RecordingInput::new();
+        let snapshot = TestSnapshot::with_player(100, 100);
+        let services = Arc::new(
+            ExecutionServices::new(
+                input.clone(),
+                snapshot.clone(),
+                super::super::driver::DEFAULT_LEASE_DURATION_MS,
+            )
+            .with_foreground_guard(FixedForeground(false)),
+        );
+        let mut plan = plan_with(vec![route(
+            "r1",
+            vec![stage("s1", vec![coordinate_step("st1", 102, 101)])],
+        )]);
+        plan.route_plan.rotation.retries = 0;
+        let mut executor = executor_with(plan, services.clone());
+
+        assert_eq!(
+            executor.tick(0, noon()),
+            ExecutorTick::RoundFailed {
+                route_id: RouteId::from("r1"),
+                round: 1
+            }
+        );
+        let events = executor.take_events();
+        assert!(matches!(
+            &events[1].kind,
+            RuntimeEventKind::StepFailed { reason, .. } if reason.contains("目标窗口不在前台")
+        ));
+        assert!(input.calls().is_empty(), "前台不匹配时不得注入任何输入");
+        assert!(services.scheduler.lock().expect("锁可用").active().is_none());
+
+        let services = Arc::new(
+            ExecutionServices::new(
+                input.clone(),
+                snapshot,
+                super::super::driver::DEFAULT_LEASE_DURATION_MS,
+            )
+            .with_foreground_guard(FixedForeground(true)),
+        );
+        let plan = plan_with(vec![route(
+            "r1",
+            vec![stage("s1", vec![coordinate_step("st1", 102, 101)])],
+        )]);
+        let mut executor = executor_with(plan, services);
+        assert_eq!(
+            executor.tick(0, noon()),
+            ExecutorTick::RoundCompleted {
+                route_id: RouteId::from("r1"),
+                round: 1
+            }
+        );
+        assert_eq!(input.calls().len(), 1);
+    }
+
+    #[test]
+    fn step_fails_when_player_anchor_is_unknown() {        let input = RecordingInput::new();
         let snapshot = TestSnapshot::empty();
         let services = services(&input, &snapshot);
         let mut plan = plan_with(vec![route(

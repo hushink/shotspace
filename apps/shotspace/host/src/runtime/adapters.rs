@@ -1,0 +1,315 @@
+//! 生产适配器：把核心运行时的可 mock 端口接到真实的窗口 / 截图 / 模板 / 输入。
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use enigo::{Button, Coordinate, Direction, Enigo, Key, Keyboard, Mouse, Settings};
+use image::RgbaImage;
+use legend_coords::ScreenPoint;
+
+use crate::plan::MouseButton;
+use crate::window_scan;
+
+use super::driver::{ForegroundGuard, InputDriver};
+use super::recognizer::{FrameSource, TemplateSource};
+use super::scanner::{RuntimeWindow, WindowSource};
+use super::world::WindowView;
+
+/// 生产帧来源：复用 `capture::capture_window`（持久 WGC 会话 + xcap 兜底）。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct CaptureFrameSource;
+
+impl FrameSource for CaptureFrameSource {
+    fn capture_frame(&self, handle: &str) -> Result<RgbaImage, String> {
+        crate::capture::capture_window(handle)
+    }
+}
+
+/// 生产模板图来源：从应用数据的 `template-images/` 目录按文件名读取。
+#[derive(Debug, Clone)]
+pub struct DirectoryTemplateSource {
+    dir: PathBuf,
+}
+
+impl DirectoryTemplateSource {
+    /// 绑定模板图目录。
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self { dir: dir.into() }
+    }
+
+    /// 模板图目录。
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+}
+
+impl TemplateSource for DirectoryTemplateSource {
+    fn load_template(&self, name: &str) -> Result<RgbaImage, String> {
+        crate::template_store::load_from(&self.dir, name)
+    }
+}
+
+/// 生产窗口来源：枚举桌面窗口并附带客户区屏幕原点。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DesktopWindowSource;
+
+impl WindowSource for DesktopWindowSource {
+    fn scan_windows(&self) -> Vec<RuntimeWindow> {
+        window_scan::runtime_scanned_windows()
+            .into_iter()
+            .filter_map(|scanned| {
+                let (origin_x, origin_y) = window_scan::client_origin(&scanned.handle)?;
+                Some(RuntimeWindow {
+                    view: WindowView {
+                        width: scanned.width,
+                        height: scanned.height,
+                        origin_x,
+                        origin_y,
+                    },
+                    scanned,
+                })
+            })
+            .collect()
+    }
+}
+
+/// 生产前台保护：目标窗口必须是系统当前前台窗口。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WindowsForegroundGuard;
+
+impl ForegroundGuard for WindowsForegroundGuard {
+    fn is_foreground(&self, window_handle: &str) -> bool {
+        window_scan::is_foreground(window_handle)
+    }
+}
+
+/// 生产输入注入：基于 enigo（SendInput），并跟踪按下未抬起的按键以便急停释放。
+pub struct EnigoInputDriver {
+    enigo: Mutex<Enigo>,
+    pressed_keys: Mutex<Vec<Key>>,
+    pressed_buttons: Mutex<Vec<Button>>,
+}
+
+impl EnigoInputDriver {
+    /// 构造输入驱动。
+    pub fn new() -> Result<Self, String> {
+        let enigo = Enigo::new(&Settings::default()).map_err(|error| error.to_string())?;
+        Ok(Self {
+            enigo: Mutex::new(enigo),
+            pressed_keys: Mutex::new(Vec::new()),
+            pressed_buttons: Mutex::new(Vec::new()),
+        })
+    }
+}
+
+impl InputDriver for EnigoInputDriver {
+    fn click(&self, point: ScreenPoint) -> Result<(), String> {
+        let mut enigo = self
+            .enigo
+            .lock()
+            .map_err(|_| "输入驱动锁不可用".to_string())?;
+        enigo
+            .move_mouse(point.x, point.y, Coordinate::Abs)
+            .map_err(|error| error.to_string())?;
+        enigo
+            .button(Button::Left, Direction::Click)
+            .map_err(|error| error.to_string())
+    }
+
+    fn key(&self, key: &str, pressed: bool) -> Result<(), String> {
+        let parsed = parse_key(key)?;
+        let direction = if pressed {
+            Direction::Press
+        } else {
+            Direction::Release
+        };
+        {
+            let mut enigo = self
+                .enigo
+                .lock()
+                .map_err(|_| "输入驱动锁不可用".to_string())?;
+            enigo
+                .key(parsed, direction)
+                .map_err(|error| error.to_string())?;
+        }
+        if let Ok(mut held) = self.pressed_keys.lock() {
+            if pressed {
+                if !held.contains(&parsed) {
+                    held.push(parsed);
+                }
+            } else {
+                held.retain(|held_key| held_key != &parsed);
+            }
+        }
+        Ok(())
+    }
+
+    fn mouse_button(&self, button: MouseButton, pressed: bool) -> Result<(), String> {
+        let button = match button {
+            MouseButton::Left => Button::Left,
+            MouseButton::Middle => Button::Middle,
+            MouseButton::Right => Button::Right,
+        };
+        let direction = if pressed {
+            Direction::Press
+        } else {
+            Direction::Release
+        };
+        {
+            let mut enigo = self
+                .enigo
+                .lock()
+                .map_err(|_| "输入驱动锁不可用".to_string())?;
+            enigo
+                .button(button, direction)
+                .map_err(|error| error.to_string())?;
+        }
+        if let Ok(mut held) = self.pressed_buttons.lock() {
+            if pressed {
+                if !held.contains(&button) {
+                    held.push(button);
+                }
+            } else {
+                held.retain(|held_button| held_button != &button);
+            }
+        }
+        Ok(())
+    }
+
+    fn release_all(&self) -> Result<(), String> {
+        let mut first_error = None;
+        if let Ok(mut enigo) = self.enigo.lock() {
+            if let Ok(mut keys) = self.pressed_keys.lock() {
+                for key in keys.drain(..) {
+                    if let Err(error) = enigo.key(key, Direction::Release) {
+                        first_error.get_or_insert(error.to_string());
+                    }
+                }
+            }
+            if let Ok(mut buttons) = self.pressed_buttons.lock() {
+                for button in buttons.drain(..) {
+                    if let Err(error) = enigo.button(button, Direction::Release) {
+                        first_error.get_or_insert(error.to_string());
+                    }
+                }
+            }
+        }
+        match first_error {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for EnigoInputDriver {
+    fn drop(&mut self) {
+        let _ = self.release_all();
+    }
+}
+
+/// 把录制保存的键名映射为 enigo 按键。
+pub fn parse_key(name: &str) -> Result<Key, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return if name == " " {
+            Ok(Key::Space)
+        } else {
+            Err("按键名为空".to_string())
+        };
+    }
+    let lower = trimmed.to_lowercase();
+    let key = match lower.as_str() {
+        "control" | "ctrl" => Key::Control,
+        "shift" => Key::Shift,
+        "alt" => Key::Alt,
+        "altgraph" | "altgr" => Key::Alt,
+        "meta" | "win" | "super" | "command" | "cmd" => Key::Meta,
+        "enter" | "return" => Key::Return,
+        "escape" | "esc" => Key::Escape,
+        "space" | " " => Key::Space,
+        "tab" => Key::Tab,
+        "backspace" => Key::Backspace,
+        "delete" | "del" => Key::Delete,
+        "insert" | "ins" => Key::Insert,
+        "home" => Key::Home,
+        "end" => Key::End,
+        "pageup" | "pgup" => Key::PageUp,
+        "pagedown" | "pgdn" => Key::PageDown,
+        "up" | "arrowup" => Key::UpArrow,
+        "down" | "arrowdown" => Key::DownArrow,
+        "left" | "arrowleft" => Key::LeftArrow,
+        "right" | "arrowright" => Key::RightArrow,
+        "f1" => Key::F1,
+        "f2" => Key::F2,
+        "f3" => Key::F3,
+        "f4" => Key::F4,
+        "f5" => Key::F5,
+        "f6" => Key::F6,
+        "f7" => Key::F7,
+        "f8" => Key::F8,
+        "f9" => Key::F9,
+        "f10" => Key::F10,
+        "f11" => Key::F11,
+        "f12" => Key::F12,
+        _ => {
+            let mut chars = trimmed.chars();
+            match (chars.next(), chars.next()) {
+                (Some(character), None) => Key::Unicode(character),
+                _ => return Err(format!("不支持的按键：{trimmed}")),
+            }
+        }
+    };
+    Ok(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use image::Rgba;
+
+    use super::*;
+
+    #[test]
+    fn parse_key_maps_recorded_key_names() {
+        assert_eq!(parse_key("F2"), Ok(Key::F2));
+        assert_eq!(parse_key(" f12 "), Ok(Key::F12));
+        assert_eq!(parse_key("Ctrl"), Ok(Key::Control));
+        assert_eq!(parse_key("Control"), Ok(Key::Control));
+        assert_eq!(parse_key("Shift"), Ok(Key::Shift));
+        assert_eq!(parse_key("Meta"), Ok(Key::Meta));
+        assert_eq!(parse_key("Enter"), Ok(Key::Return));
+        assert_eq!(parse_key("Esc"), Ok(Key::Escape));
+        assert_eq!(parse_key("ArrowUp"), Ok(Key::UpArrow));
+        assert_eq!(parse_key("a"), Ok(Key::Unicode('a')));
+        assert_eq!(parse_key("1"), Ok(Key::Unicode('1')));
+        assert_eq!(parse_key(" "), Ok(Key::Space));
+        assert!(parse_key("UnknownKey").is_err());
+        assert!(parse_key("").is_err());
+    }
+
+    #[test]
+    fn directory_template_source_loads_saved_images_and_reports_missing() {
+        let directory = std::env::temp_dir().join(format!(
+            "shotspace-template-source-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let source_path = directory.join("源图.png");
+        RgbaImage::from_pixel(2, 2, Rgba([10, 20, 30, 255]))
+            .save(&source_path)
+            .unwrap();
+        let imported = crate::template_store::import_into(&directory, &source_path).unwrap();
+        let source = DirectoryTemplateSource::new(&directory);
+
+        let image = source.load_template(&imported.name).expect("应加载模板图");
+        assert_eq!(image.dimensions(), (2, 2));
+        assert!(source.load_template("../missing.png").is_err());
+        assert!(source.load_template("missing.png").is_err());
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn capture_frame_source_rejects_an_invalid_handle() {
+        assert!(CaptureFrameSource.capture_frame("not-a-handle").is_err());
+    }
+}

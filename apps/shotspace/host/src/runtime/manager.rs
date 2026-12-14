@@ -90,6 +90,46 @@ impl RuntimeManager {
         self
     }
 
+    /// 更新运行时使用的方案快照；下一帧立即重新扫描。
+    pub fn update_plans(&mut self, plans: Vec<Plan>) {
+        self.plans = plans;
+        self.last_scan_ms = None;
+    }
+
+    /// 暂停服务：立即取消所有实例的排队/持有租约，停止扫描与执行（人为干预/急停）。
+    pub fn pause_runtime(&mut self, now_ms: i64) -> Result<(), RuntimeError> {
+        let from = self.runtime.state();
+        self.runtime.pause()?;
+        let to = self.runtime.state();
+        if from != to {
+            self.push_event(
+                now_ms,
+                None,
+                RuntimeEventKind::ServiceStateChanged { from, to },
+            );
+        }
+        for executor in self.executors.values_mut() {
+            executor.suspend(now_ms);
+        }
+        let _ = self.services.input.release_all();
+        Ok(())
+    }
+
+    /// 恢复服务：继续扫描与执行。
+    pub fn resume_runtime(&mut self, now_ms: i64) -> Result<(), RuntimeError> {
+        let from = self.runtime.state();
+        self.runtime.resume()?;
+        let to = self.runtime.state();
+        if from != to {
+            self.push_event(
+                now_ms,
+                None,
+                RuntimeEventKind::ServiceStateChanged { from, to },
+            );
+        }
+        Ok(())
+    }
+
     /// 重新开始指定实例：清除检查点并从路线起点重建执行器。
     pub fn restart_instance(&mut self, id: &InstanceId, now_ms: i64) -> Result<(), RuntimeError> {
         let Some(instance) = self.runtime.instance(id) else {
@@ -288,6 +328,18 @@ impl RuntimeManager {
     /// 当前事件缓冲中的最近事件。
     pub fn events(&self) -> Vec<RuntimeEvent> {
         self.events.recent().cloned().collect()
+    }
+
+    /// 追加一条通知事件。
+    pub fn notify(&mut self, at_ms: i64, level: EventLevel, message: impl Into<String>) {
+        self.push_event(
+            at_ms,
+            None,
+            RuntimeEventKind::Notification {
+                level,
+                message: message.into(),
+            },
+        );
     }
 
     /// 扫描周期：取启用方案绑定配置的最小非零间隔，否则用默认值。
@@ -517,6 +569,7 @@ impl RuntimeManager {
                 instance.frozen = false;
             }
         }
+        let _ = self.services.input.release_all();
     }
 
     fn tick_instances(&mut self, now_ms: i64, time_of_day: TimeOfDay) {
@@ -619,6 +672,7 @@ mod tests {
     struct RecordingInput {
         calls: Arc<Mutex<Vec<ScreenPoint>>>,
         keys: Arc<Mutex<Vec<(String, bool)>>>,
+        released: Arc<AtomicUsize>,
     }
 
     impl RecordingInput {
@@ -626,6 +680,7 @@ mod tests {
             Self {
                 calls: Arc::new(Mutex::new(Vec::new())),
                 keys: Arc::new(Mutex::new(Vec::new())),
+                released: Arc::new(AtomicUsize::new(0)),
             }
         }
 
@@ -635,6 +690,10 @@ mod tests {
 
         fn keys(&self) -> Vec<(String, bool)> {
             self.keys.lock().expect("锁可用").clone()
+        }
+
+        fn released(&self) -> usize {
+            self.released.load(Ordering::SeqCst)
         }
     }
 
@@ -653,6 +712,11 @@ mod tests {
         }
 
         fn mouse_button(&self, _button: MouseButton, _pressed: bool) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn release_all(&self) -> Result<(), String> {
+            self.released.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
     }
@@ -1316,6 +1380,188 @@ mod tests {
         assert_eq!(fresh.stage_id, StageId::from("s2"));
         assert_eq!(fresh.round, 1);
         assert_eq!(fresh.saved_at, 100);
+    }
+
+    #[test]
+    fn manager_pause_runtime_cancels_leases_and_stops_execution_until_resumed() {
+        let mut harness = harness(
+            vec![plan_with("Mir2", click_step(Some(500)))],
+            vec![runtime_window("A", "Mir2.exe", "0x1")],
+            true,
+        );
+        harness.manager.tick(0, noon());
+        assert_eq!(harness.input.calls().len(), 1);
+        assert_eq!(
+            harness.manager.status().state,
+            RuntimeState::Running
+        );
+
+        harness.manager.pause_runtime(100).expect("暂停服务");
+        assert_eq!(harness.manager.status().state, RuntimeState::Paused);
+        harness.manager.tick(1_000, noon());
+        assert_eq!(harness.input.calls().len(), 1, "暂停期间不执行步骤");
+        let events = kinds(&harness.manager);
+        assert!(events.iter().any(|kind| matches!(
+            kind,
+            RuntimeEventKind::ServiceStateChanged {
+                from: RuntimeState::Running,
+                to: RuntimeState::Paused,
+            }
+        )));
+
+        harness.manager.resume_runtime(1_100).expect("恢复服务");
+        assert_eq!(harness.manager.status().state, RuntimeState::Running);
+        harness.manager.tick(1_100, noon());
+        let events = kinds(&harness.manager);
+        assert!(events.iter().any(|kind| matches!(
+            kind,
+            RuntimeEventKind::RoundSettled { steps_completed: 1, .. }
+        )));
+
+        // 暂停与恢复的错误状态迁移。
+        assert!(harness.manager.pause_runtime(1_200).is_ok());
+        assert!(matches!(
+            harness.manager.pause_runtime(1_300),
+            Ok(())
+        ));
+        assert!(harness.manager.resume_runtime(1_400).is_ok());
+        assert!(matches!(
+            harness.manager.resume_runtime(1_500),
+            Err(RuntimeError::InvalidRuntimeTransition { .. })
+        ));
+    }
+
+    #[test]
+    fn manager_pause_and_master_off_release_pressed_inputs() {
+        let mut harness = harness(
+            vec![plan_with("Mir2", click_step(Some(500)))],
+            vec![runtime_window("A", "Mir2.exe", "0x1")],
+            true,
+        );
+        harness.manager.tick(0, noon());
+        assert_eq!(harness.input.released(), 0);
+
+        harness.manager.pause_runtime(10).expect("暂停");
+        assert_eq!(harness.input.released(), 1);
+        harness.manager.resume_runtime(20).expect("恢复");
+        harness.manager.set_master_switch(false, 30).expect("关闭");
+        assert_eq!(harness.input.released(), 2);
+    }
+
+    #[test]
+    fn manager_pause_runtime_cancels_queued_leases_and_resumes_them() {
+        let mut harness = harness(
+            vec![plan_with("Mir2", click_step(None))],
+            vec![runtime_window("A", "Mir2.exe", "0x1")],
+            true,
+        );
+        {
+            let mut scheduler = harness.services.scheduler.lock().expect("锁可用");
+            assert!(matches!(
+                scheduler.request(
+                    crate::runtime::LeaseRequest::normal("other", 10_000),
+                    0
+                ),
+                Ok(crate::runtime::LeaseDecision::Granted(_))
+            ));
+        }
+        harness.manager.tick(100, noon());
+        assert!(harness.input.calls().is_empty(), "等待租约时不注入输入");
+        assert!(
+            harness
+                .services
+                .scheduler
+                .lock()
+                .expect("锁可用")
+                .is_queued(&InstanceId::from("i-1"))
+        );
+
+        harness.manager.pause_runtime(150).expect("暂停");
+        assert!(
+            !harness
+                .services
+                .scheduler
+                .lock()
+                .expect("锁可用")
+                .is_queued(&InstanceId::from("i-1")),
+            "暂停应立即撤销排队中的租约请求"
+        );
+        assert!(harness.input.calls().is_empty());
+
+        harness.manager.resume_runtime(200).expect("恢复");
+        harness.manager.tick(200, noon());
+        assert!(
+            harness
+                .services
+                .scheduler
+                .lock()
+                .expect("锁可用")
+                .is_queued(&InstanceId::from("i-1")),
+            "恢复后重新排队"
+        );
+        harness
+            .services
+            .scheduler
+            .lock()
+            .expect("锁可用")
+            .release(&InstanceId::from("other"), 250)
+            .expect("释放他人的租约");
+        harness.manager.tick(300, noon());
+        assert_eq!(harness.input.calls().len(), 1, "获得租约后继续注入");
+    }
+
+    #[test]
+    fn manager_update_plans_rescans_and_drops_removed_plans() {
+        let plan = plan_with("Mir2", click_step(None));
+        let mut harness = harness(
+            vec![plan.clone()],
+            vec![runtime_window("A", "Mir2.exe", "0x1")],
+            true,
+        );
+        harness.manager.tick(100, noon());
+        assert_eq!(harness.manager.status().instances.len(), 1);
+
+        let mut disabled = plan.clone();
+        disabled.enabled = false;
+        harness.manager.update_plans(vec![disabled]);
+        harness.manager.tick(150, noon());
+        assert!(harness.manager.status().instances.is_empty());
+        assert!(kinds(&harness.manager).iter().any(|kind| matches!(
+            kind,
+            RuntimeEventKind::InstanceLost { fingerprint, .. } if fingerprint == "A"
+        )));
+
+        harness.manager.update_plans(vec![plan]);
+        harness.manager.tick(200, noon());
+        assert_eq!(harness.manager.status().instances.len(), 1);
+        assert_eq!(harness.manager.status().instances[0].fingerprint, "A");
+    }
+
+    #[test]
+    fn manager_records_notification_events() {
+        let mut manager = RuntimeManager::new(
+            RuntimeManagerConfig::default(),
+            Vec::new(),
+            Arc::new(ExecutionServices::new(
+                RecordingInput::new(),
+                PlayerSnapshot::new(),
+                crate::runtime::DEFAULT_LEASE_DURATION_MS,
+            )),
+            Box::new(TestWindows::new(Vec::new())),
+            false,
+        );
+
+        manager.notify(500, crate::runtime::EventLevel::Warn, "已暂停：全局急停热键");
+
+        let events = manager.events();
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].kind,
+            RuntimeEventKind::Notification {
+                level: crate::runtime::EventLevel::Warn,
+                message: "已暂停：全局急停热键".to_string(),
+            }
+        );
     }
 
     #[test]

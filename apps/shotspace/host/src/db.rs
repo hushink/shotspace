@@ -72,6 +72,7 @@ impl From<DbErr> for StoreError {
 }
 
 /// 方案库的 SQLite 存储。
+#[derive(Clone)]
 pub struct Database {
     db: DatabaseConnection,
 }
@@ -1312,6 +1313,22 @@ impl Database {
             .await?;
         Ok(result.rows_affected > 0)
     }
+
+    /// 读取全部检查点（启动时装载到运行时存储）。
+    pub async fn load_checkpoints(
+        &self,
+    ) -> Result<Vec<(CheckpointKey, RuntimeCheckpoint)>, StoreError> {
+        let rows = runtime_checkpoint::Entity::find().all(&self.db).await?;
+        rows.into_iter()
+            .map(|row| {
+                let key = CheckpointKey {
+                    fingerprint: row.fingerprint.clone(),
+                    plan_id: row.plan_id.clone().into(),
+                };
+                Ok((key, checkpoint_from_row(row)?))
+            })
+            .collect()
+    }
 }
 
 fn checkpoint_from_row(row: runtime_checkpoint::Model) -> Result<RuntimeCheckpoint, StoreError> {
@@ -2133,5 +2150,45 @@ mod tests {
             Some(checkpoint)
         );
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[tokio::test]
+    async fn loads_all_checkpoints_for_runtime_startup() {
+        let db = open().await;
+        assert!(db.load_checkpoints().await.unwrap().is_empty());
+
+        let key_1 = CheckpointKey {
+            fingerprint: "fp-1".into(),
+            plan_id: "plan-1".into(),
+        };
+        let key_2 = CheckpointKey {
+            fingerprint: "fp-2".into(),
+            plan_id: "plan-2".into(),
+        };
+        let checkpoint_1 = RuntimeCheckpoint {
+            plan_id: "plan-1".into(),
+            route_id: "route-1".into(),
+            stage_id: "stage-1".into(),
+            step_index: 0,
+            round: 1,
+            saved_at: 10,
+        };
+        let checkpoint_2 = RuntimeCheckpoint {
+            plan_id: "plan-2".into(),
+            route_id: "route-2".into(),
+            stage_id: "stage-2".into(),
+            step_index: 1,
+            round: 2,
+            saved_at: 20,
+        };
+        db.save_checkpoint(&key_1, &checkpoint_1).await.unwrap();
+        db.save_checkpoint(&key_2, &checkpoint_2).await.unwrap();
+
+        let mut loaded = db.load_checkpoints().await.unwrap();
+        loaded.sort_by(|left, right| left.0.fingerprint.cmp(&right.0.fingerprint));
+        assert_eq!(
+            loaded,
+            vec![(key_1, checkpoint_1), (key_2, checkpoint_2)]
+        );
     }
 }
