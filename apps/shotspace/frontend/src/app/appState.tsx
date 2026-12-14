@@ -6,6 +6,7 @@ import {
   useContext,
   useState,
 } from 'react';
+import { runtimeSetMasterSwitch } from './runtimeApi';
 import type { Scenario } from './types';
 
 interface AppStateSnapshot {
@@ -60,10 +61,12 @@ export function useAppState(): AppStateValue {
     store.setState((current) => ({ ...current, activated: true }));
   }, [store]);
   const toggleService = useCallback(() => {
-    store.setState((current) => ({
-      ...current,
-      serviceRunning: !current.serviceRunning,
-    }));
+    let next = false;
+    store.setState((current) => {
+      next = !current.serviceRunning;
+      return { ...current, serviceRunning: next };
+    });
+    void runtimeSetMasterSwitch(next);
   }, [store]);
   const setServiceRunning = useCallback(
     (running: boolean) => {

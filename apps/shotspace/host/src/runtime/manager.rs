@@ -211,6 +211,9 @@ impl RuntimeManager {
 
     /// 设置总开关：开 = 恢复已有实例并重新扫描；关 = 停止扫描与全部实例。
     pub fn set_master_switch(&mut self, on: bool, now_ms: i64) -> Result<(), RuntimeError> {
+        if on && self.runtime.state() == RuntimeState::Paused {
+            return self.resume_runtime(now_ms);
+        }
         let from = self.runtime.state();
         self.runtime.set_master_switch(on)?;
         let to = self.runtime.state();
@@ -363,6 +366,22 @@ impl RuntimeManager {
                 message: message.into(),
             },
         );
+    }
+
+    /// 应用托盘服务动作：start 恢复/开启服务，pause 暂停服务，stop 关闭总开关。
+    pub fn apply_service_action(&mut self, action: &str, now_ms: i64) {
+        match action {
+            "start" => {
+                let _ = self.set_master_switch(true, now_ms);
+            }
+            "pause" => {
+                let _ = self.pause_runtime(now_ms);
+            }
+            "stop" => {
+                let _ = self.set_master_switch(false, now_ms);
+            }
+            _ => {}
+        }
     }
 
     /// 扫描周期：取启用方案绑定配置的最小非零间隔，否则用默认值。
@@ -1730,7 +1749,7 @@ mod tests {
             _plan: &Plan,
             _template_id: &crate::plan::TemplateId,
             _items: &[crate::plan::RecognitionItemId],
-            window_handle: &str,
+            _window_handle: &str,
             window_fingerprint: &str,
             history: &mut RecognitionHistory,
             now_ms: i64,
@@ -1889,6 +1908,48 @@ mod tests {
             .filter(|kind| matches!(kind, RuntimeEventKind::Notification { .. }))
             .count();
         assert_eq!(notifications_after, 2, "冻结后不再重试");
+    }
+
+    #[test]
+    fn manager_tray_actions_control_service_lifecycle() {
+        let mut harness = harness(
+            vec![plan_with("Mir2", click_step(Some(500)))],
+            vec![runtime_window("A", "Mir2.exe", "0x1")],
+            true,
+        );
+        harness.manager.tick(0, noon());
+        assert_eq!(harness.manager.status().state, RuntimeState::Running);
+        assert_eq!(harness.input.calls().len(), 1);
+
+        harness.manager.apply_service_action("pause", 10);
+        assert_eq!(harness.manager.status().state, RuntimeState::Paused);
+        assert!(harness.manager.status().master_switch);
+        harness.manager.tick(20, noon());
+        assert_eq!(harness.input.calls().len(), 1);
+
+        harness.manager.apply_service_action("start", 30);
+        assert_eq!(harness.manager.status().state, RuntimeState::Running);
+        harness.manager.tick(600, noon());
+        let events = kinds(&harness.manager);
+        assert!(events.iter().any(|kind| matches!(
+            kind,
+            RuntimeEventKind::RoundSettled { steps_completed: 1, .. }
+        )));
+
+        harness.manager.apply_service_action("stop", 700);
+        let status = harness.manager.status();
+        assert_eq!(status.state, RuntimeState::Stopped);
+        assert!(!status.master_switch);
+        assert_eq!(status.instances[0].state, InstanceState::Idle);
+
+        harness.manager.apply_service_action("start", 800);
+        assert_eq!(harness.manager.status().state, RuntimeState::Running);
+        assert_eq!(
+            harness.manager.status().instances[0].state,
+            InstanceState::Running
+        );
+        harness.manager.apply_service_action("unknown", 900);
+        assert_eq!(harness.manager.status().state, RuntimeState::Running);
     }
 
     #[test]

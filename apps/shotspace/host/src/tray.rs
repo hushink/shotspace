@@ -192,9 +192,14 @@ pub fn tray_menu_action(app: AppHandle, action: String) -> Result<(), String> {
     }
     match action.as_str() {
         "open" => show_main(&app, Some("/workbench")),
-        "start" => emit_service(&app, "start"),
-        "pause" => emit_service(&app, "pause"),
-        "stop" => emit_service(&app, "stop"),
+        "start" | "pause" | "stop" => {
+            if let Some(runtime) = app.try_state::<crate::runtime::SharedRuntime>()
+                && let Ok(mut manager) = runtime.lock()
+            {
+                manager.apply_service_action(&action, crate::runtime::system_now_ms());
+            }
+            emit_service(&app, &action);
+        }
         "license" => show_main(&app, Some("/authorization")),
         "about" => show_main(&app, Some("/brand")),
         "quit" => {
