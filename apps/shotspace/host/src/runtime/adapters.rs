@@ -191,23 +191,86 @@ impl EnigoInputDriver {
     }
 }
 
-/// 在 Windows 上直接用 SetCursorPos 定位到全局屏幕坐标，再用 SendInput 点击，
-/// 避免 enigo 的绝对坐标换算只考虑主屏、忽略 DPI / 副屏 / 负坐标导致的偏移。
+/// 在 Windows 上通过 SendInput 把全局屏幕坐标换算到整个虚拟桌面并注入移动/点击，
+/// 支持副屏、负坐标与 DPI 缩放，避免 enigo 只按主屏尺寸归一化导致点击偏移。
 #[cfg(target_os = "windows")]
 fn send_mouse_click(point: ScreenPoint, button: Button) -> Result<(), String> {
-    use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN,
+    };
 
+    let left = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+    let top = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+    let width = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) }.max(1);
+    let height = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) }.max(1);
+    let dx = normalize_virtual_axis(point.x.saturating_sub(left), width);
+    let dy = normalize_virtual_axis(point.y.saturating_sub(top), height);
+    let move_flags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+    send_mouse_inputs(&[mouse_input(dx, dy, move_flags)])?;
     let (down, up) = mouse_button_flags(button)?;
-    unsafe {
-        SetCursorPos(point.x, point.y).map_err(|error| format!("移动鼠标失败：{error}"))?;
-    }
-    send_mouse_flags(&[down, up])
+    send_mouse_inputs(&[mouse_input(0, 0, down), mouse_input(0, 0, up)])
 }
 
 #[cfg(target_os = "windows")]
 fn send_mouse_button(button: Button, pressed: bool) -> Result<(), String> {
     let (down, up) = mouse_button_flags(button)?;
-    send_mouse_flags(&[if pressed { down } else { up }])
+    send_mouse_inputs(&[mouse_input(0, 0, if pressed { down } else { up })])
+}
+
+fn normalize_virtual_axis(offset: i32, size: i32) -> i32 {
+    let max = i64::from(size.max(1)) - 1;
+    if max <= 0 {
+        return 0;
+    }
+    let offset = i64::from(offset).clamp(0, max);
+    ((offset * 65_535 + max / 2) / max).clamp(0, 65_535) as i32
+}
+
+#[cfg(target_os = "windows")]
+fn mouse_input(
+    dx: i32,
+    dy: i32,
+    flags: windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS,
+) -> windows::Win32::UI::Input::KeyboardAndMouse::INPUT {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_0, INPUT_MOUSE, MOUSEINPUT};
+
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx,
+                dy,
+                mouseData: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn send_mouse_inputs(
+    inputs: &[windows::Win32::UI::Input::KeyboardAndMouse::INPUT],
+) -> Result<(), String> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::SendInput;
+
+    let size = i32::try_from(std::mem::size_of::<
+        windows::Win32::UI::Input::KeyboardAndMouse::INPUT,
+    >())
+    .map_err(|error| error.to_string())?;
+    let sent = unsafe { SendInput(inputs, size) };
+    if sent as usize != inputs.len() {
+        return Err(format!(
+            "鼠标输入注入失败：{}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]
@@ -230,41 +293,6 @@ fn mouse_button_flags(
         Button::Right => Ok((MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)),
         _ => Err(format!("不支持的鼠标按键：{button:?}")),
     }
-}
-
-#[cfg(target_os = "windows")]
-fn send_mouse_flags(
-    flags: &[windows::Win32::UI::Input::KeyboardAndMouse::MOUSE_EVENT_FLAGS],
-) -> Result<(), String> {
-    use windows::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_MOUSE, MOUSEINPUT, SendInput,
-    };
-
-    let inputs: Vec<INPUT> = flags
-        .iter()
-        .map(|flags| INPUT {
-            r#type: INPUT_MOUSE,
-            Anonymous: INPUT_0 {
-                mi: MOUSEINPUT {
-                    dx: 0,
-                    dy: 0,
-                    mouseData: 0,
-                    dwFlags: *flags,
-                    time: 0,
-                    dwExtraInfo: 0,
-                },
-            },
-        })
-        .collect();
-    let size = i32::try_from(std::mem::size_of::<INPUT>()).map_err(|error| error.to_string())?;
-    let sent = unsafe { SendInput(&inputs, size) };
-    if sent as usize != inputs.len() {
-        return Err(format!(
-            "鼠标输入注入失败：{}",
-            std::io::Error::last_os_error()
-        ));
-    }
-    Ok(())
 }
 
 impl InputDriver for EnigoInputDriver {
@@ -490,5 +518,16 @@ mod tests {
                 .ensure_foreground("not-a-handle")
                 .is_err()
         );
+    }
+
+    #[test]
+    fn normalizes_global_coordinates_into_virtual_desktop_range() {
+        assert_eq!(normalize_virtual_axis(0, 1920), 0);
+        assert_eq!(normalize_virtual_axis(1919, 1920), 65_535);
+        assert_eq!(normalize_virtual_axis(1, 1), 0);
+        assert_eq!(normalize_virtual_axis(-100, 1920), 0);
+        assert_eq!(normalize_virtual_axis(5000, 1920), 65_535);
+        assert!(normalize_virtual_axis(960, 1920) > 32_000);
+        assert!(normalize_virtual_axis(960, 1920) < 34_000);
     }
 }
