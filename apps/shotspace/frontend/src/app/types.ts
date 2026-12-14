@@ -30,6 +30,31 @@ export type InstanceStatus = 'running' | 'waiting' | 'abnormal';
 
 export type StepStatus = 'done' | 'active' | 'pending';
 
+export type StagePanelStatus = 'done' | 'active' | 'pending';
+
+export interface StageTabSummary {
+  id: string;
+  index: string;
+  name: string;
+  stepCount: number;
+  status: StagePanelStatus;
+}
+
+export interface StageSummaryRow {
+  id: string;
+  index: string;
+  name: string;
+  steps: string;
+  duration: string;
+  done: boolean;
+}
+
+export interface StagePanelSummary {
+  title: string;
+  meta: string;
+  rows: StageSummaryRow[];
+}
+
 export interface InstanceSummary {
   id: string;
   name: string;

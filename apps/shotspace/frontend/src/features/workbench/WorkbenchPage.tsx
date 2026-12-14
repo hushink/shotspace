@@ -4,8 +4,9 @@ import { useNavigate } from '@tanstack/react-router';
 import {
   Ban,
   Check,
-  CircleAlert,
+  Copy as CopyIcon,
   Eye,
+  Lock,
   Pause,
   Play,
   RotateCw,
@@ -13,12 +14,18 @@ import {
 } from 'lucide-react';
 import { Fragment, useState } from 'react';
 import { useAppState } from '../../app/appState';
+import {
+  settledStageSummaries,
+  settledStages,
+  stepStages,
+} from '../../app/mockData';
 import { planApi } from '../../app/planApi';
 import {
   eventsQuery,
   hudQuery,
   instancesQuery,
   routesQuery,
+  settledStepsQuery,
   stepsQuery,
 } from '../../app/queries';
 import {
@@ -32,6 +39,7 @@ import {
 } from '../../app/runtimeApi';
 import {
   buildRuntimeWorkbenchView,
+  type RuntimeStepPanel,
   type RuntimeWorkbenchData,
   type RuntimeWorkbenchView,
   useRuntimeWorkbench,
@@ -39,6 +47,7 @@ import {
 import type {
   InstanceStatus,
   InstanceSummary,
+  StagePanelStatus,
   StepStatus,
   WorkbenchMode,
 } from '../../app/types';
@@ -51,7 +60,6 @@ import {
   PageHeader,
   Panel,
   ProgressBar,
-  SectionHeader,
   Tag,
 } from '../../components/ui/Primitives';
 import { useToast } from '../../components/ui/Toast';
@@ -75,6 +83,35 @@ const stepStatusText: Record<StepStatus, string> = {
   active: '进行中',
   pending: '待执行',
 };
+
+const stageStatusText: Record<StagePanelStatus, string> = {
+  done: '已完成',
+  active: '进行中',
+  pending: '待执行',
+};
+
+function demoStepPanel(mode: WorkbenchMode): RuntimeStepPanel {
+  if (mode === 'settled') {
+    return {
+      countLabel: '03 / 03 步',
+      modeLabel: '路线 01 白天刷图 · 环节 04/04 · 顺序',
+      footnote:
+        '步骤属于环节 04「收尾结算」，由 方案 › 进图路线 定义；实例只读本轮结果',
+      selectedStageId: 'stage-4',
+      stages: settledStages,
+    };
+  }
+  const modeLabel =
+    mode === 'random' ? '随机' : mode === 'ai' ? 'AI 择优' : '顺序';
+  return {
+    countLabel: '06 / 12 步',
+    modeLabel: `路线 01 白天刷图 · 环节 02/04 · ${modeLabel}`,
+    footnote:
+      '步骤属于环节 02「地图循环打怪」，由 方案 › 进图路线 定义；实例只读',
+    selectedStageId: 'stage-2',
+    stages: stepStages,
+  };
+}
 
 const modeHint: Record<WorkbenchMode, { label: string; next?: string }> = {
   live: { label: '路线间 顺序 · 无限循环 · 线内固定顺序' },
@@ -552,168 +589,382 @@ function StatusPanel({
 
 function StepTable({
   settled = false,
+  mode = 'live',
   view,
   onOpenPlan,
 }: {
   settled?: boolean;
+  mode?: WorkbenchMode;
   view?: RuntimeWorkbenchView;
   onOpenPlan?: () => void;
 }) {
   const { data: queriedSteps = [] } = useQuery({
-    ...stepsQuery,
+    ...(settled ? settledStepsQuery : stepsQuery),
     enabled: !view,
   });
   const stepRows = view ? view.steps : queriedSteps;
   const displaySteps = settled
     ? stepRows.map((step) => ({ ...step, status: 'done' as StepStatus }))
     : stepRows;
+  const panel = view ? view.stepPanel : demoStepPanel(mode);
+  const summary = settled && !view ? settledStageSummaries : undefined;
+  const rows = displaySteps.map((step) => {
+    const active = step.status === 'active';
+    return (
+      <Flex
+        key={`${step.index}-${step.name}`}
+        align="center"
+        gap="10px"
+        height="28px"
+        px="18px"
+        position="relative"
+        borderBottomWidth="1px"
+        borderColor="lineSoft"
+        bg={active ? 'goldWash' : 'transparent'}
+        flexShrink={0}
+      >
+        {active ? (
+          <Box
+            position="absolute"
+            left="0"
+            top="6px"
+            width="2px"
+            height="17px"
+            bg="gold"
+          />
+        ) : null}
+        <MonoText
+          width="20px"
+          flexShrink={0}
+          fontSize="10px"
+          color="textFaint"
+          lineHeight="13px"
+        >
+          {step.index}
+        </MonoText>
+        <MonoText
+          width="44px"
+          flexShrink={0}
+          fontSize="9px"
+          color="goldDim"
+          lineHeight="12px"
+        >
+          {step.kind}
+        </MonoText>
+        <Text
+          width="144px"
+          flexShrink={0}
+          fontSize="11px"
+          color="textMain"
+          lineHeight="16px"
+          truncate
+        >
+          {step.name}
+        </Text>
+        <Text
+          flex="1"
+          minW="0"
+          fontSize="9.5px"
+          color="textFaint"
+          lineHeight="14px"
+          truncate
+        >
+          {step.target}
+        </Text>
+        <MonoText
+          width="46px"
+          flexShrink={0}
+          fontSize="9.5px"
+          color={step.duration === '—' ? 'textFaint' : 'textSub'}
+          lineHeight="13px"
+        >
+          {step.duration}
+        </MonoText>
+        <Flex width="46px" flexShrink={0} align="center">
+          {step.status === 'done' ? (
+            <Check size={12} color="var(--chakra-colors-jade)" />
+          ) : (
+            <Text
+              fontSize="9.5px"
+              lineHeight="14px"
+              color={active ? 'gold' : 'textFaint'}
+              whiteSpace="nowrap"
+            >
+              {stepStatusText[step.status]}
+            </Text>
+          )}
+        </Flex>
+      </Flex>
+    );
+  });
   return (
     <Panel width="696px" height="510px" flexShrink={0} overflow="hidden">
       <Flex direction="column" height="full">
         <Flex
           align="center"
-          gap="12px"
-          height="39px"
+          gap="10px"
+          height="37px"
           px="18px"
           borderBottomWidth="1px"
           borderColor="lineSoft"
           flexShrink={0}
         >
           <GoldRule height="12px" />
-          <Text fontSize="12px" color="textMain" whiteSpace="nowrap">
-            本线步骤
+          <Text
+            fontSize="12px"
+            color="textMain"
+            lineHeight="17px"
+            whiteSpace="nowrap"
+          >
+            当前环节步骤
           </Text>
-          <Text fontSize="9px" color="textFaint" whiteSpace="nowrap">
-            {settled
-              ? '20 / 20 步'
-              : view
-                ? view.status.stepsLabel
-                : '06 / 12 步'}
+          <Text
+            fontSize="9px"
+            color="textFaint"
+            lineHeight="13px"
+            whiteSpace="nowrap"
+          >
+            {panel.countLabel}
           </Text>
           <Box flex="1" />
-          <Text fontSize="9px" color="textFaint" whiteSpace="nowrap">
-            {view
-              ? view.status.routeStagesLabel
-              : `路线 01 · 环节 ${settled ? '04/04' : '02/04'}`}
+          <Text
+            fontSize="9px"
+            color="textFaint"
+            lineHeight="13px"
+            whiteSpace="nowrap"
+          >
+            {panel.modeLabel}
           </Text>
         </Flex>
         <Flex
           align="center"
-          height="29px"
+          gap="8px"
+          height="58px"
           px="18px"
           borderBottomWidth="1px"
           borderColor="lineSoft"
           flexShrink={0}
-          gap="8px"
+          overflowX="auto"
+        >
+          {panel.stages.length === 0 ? (
+            <Text fontSize="9px" color="textFaint" whiteSpace="nowrap">
+              暂无环节
+            </Text>
+          ) : (
+            panel.stages.map((stage) => {
+              const selected = panel.selectedStageId === stage.id;
+              const numberColor = selected ? 'gold' : 'textFaint';
+              const nameColor = selected
+                ? 'textMain'
+                : stage.status === 'done'
+                  ? 'textSub'
+                  : stage.status === 'active'
+                    ? 'textMain'
+                    : 'textFaint';
+              const statusColor =
+                stage.status === 'done'
+                  ? 'jade'
+                  : stage.status === 'active'
+                    ? 'gold'
+                    : 'textFaint';
+              return (
+                <Flex
+                  key={stage.id}
+                  direction="column"
+                  width="159px"
+                  height="42px"
+                  flexShrink={0}
+                  px="8px"
+                  pt="7px"
+                  bg={selected ? 'goldWash' : 'transparent'}
+                  borderWidth="1px"
+                  borderColor={selected ? 'goldDim' : 'lineSoft'}
+                  borderRadius="2px"
+                >
+                  <Flex align="center" gap="5px" height="14px" minW="0">
+                    <MonoText
+                      fontSize="9px"
+                      color={numberColor}
+                      lineHeight="12px"
+                      flexShrink={0}
+                    >
+                      {stage.index}
+                    </MonoText>
+                    <Text
+                      fontSize="10px"
+                      color={nameColor}
+                      lineHeight="14px"
+                      truncate
+                    >
+                      {stage.name}
+                    </Text>
+                  </Flex>
+                  <Text
+                    mt="2px"
+                    fontSize="8.5px"
+                    color={statusColor}
+                    lineHeight="12px"
+                    whiteSpace="nowrap"
+                  >
+                    {stage.stepCount} 步 · {stageStatusText[stage.status]}
+                  </Text>
+                </Flex>
+              );
+            })
+          )}
+        </Flex>
+        <Flex
+          align="center"
+          height="25px"
+          px="18px"
+          borderBottomWidth="1px"
+          borderColor="lineSoft"
+          flexShrink={0}
+          gap="10px"
         >
           {[
-            ['#', '20px'],
-            ['类型', '62px'],
-            ['步骤', 'auto'],
-            ['目标', '150px'],
-            ['耗时', '46px'],
-            ['状态', '50px'],
-          ].map(([label, width]) => (
-            <Text
-              key={label}
-              width={width}
-              flexShrink={width === 'auto' ? 1 : 0}
-              fontSize="9px"
-              color="textFaint"
-              whiteSpace="nowrap"
-            >
-              {label}
-            </Text>
-          ))}
-        </Flex>
-        <Box flex="1" minH="0">
-          {displaySteps.length === 0 ? (
-            <Flex align="center" justify="center" height="100%" px="18px">
-              <Text fontSize="11px" color="textFaint">
-                当前环节暂无可执行步骤
-              </Text>
-            </Flex>
-          ) : null}
-          {displaySteps.map((step) => {
-            const active = step.status === 'active';
-            return (
-              <Flex
-                key={`${step.index}-${step.name}`}
-                align="center"
-                gap="8px"
-                height="37px"
-                px="18px"
-                position="relative"
-                borderBottomWidth="1px"
-                borderColor="lineSoft"
-                bg={active ? 'goldWash' : 'transparent'}
-                flexShrink={0}
+            { label: '#', width: '20px', mono: true },
+            { label: '类型', width: '44px', mono: false },
+            { label: '步骤', width: '144px', mono: false },
+            { label: '参数', width: 'auto', mono: false },
+            { label: '耗时', width: '46px', mono: false },
+            { label: '状态', width: '46px', mono: false },
+          ].map((column) =>
+            column.mono ? (
+              <MonoText
+                key={column.label}
+                width={column.width === 'auto' ? undefined : column.width}
+                flex={column.width === 'auto' ? '1' : undefined}
+                minW={column.width === 'auto' ? '0' : undefined}
+                flexShrink={column.width === 'auto' ? 1 : 0}
+                fontSize="9px"
+                color="textFaint"
+                lineHeight="12px"
+                whiteSpace="nowrap"
               >
-                {active ? (
-                  <Box
-                    position="absolute"
-                    left="0"
-                    top="6px"
-                    width="2px"
-                    height="24px"
-                    bg="gold"
-                  />
-                ) : null}
-                <MonoText
-                  width="20px"
-                  flexShrink={0}
-                  fontSize="10px"
-                  color="textFaint"
-                >
-                  {step.index}
-                </MonoText>
-                <MonoText
-                  width="62px"
-                  flexShrink={0}
-                  fontSize="9px"
-                  color="goldDim"
-                >
-                  {step.kind}
-                </MonoText>
-                <Text
-                  flex="1"
-                  minW="0"
-                  fontSize="11.5px"
-                  color="textMain"
-                  truncate
-                >
-                  {step.name}
-                </Text>
-                <Text
-                  width="150px"
-                  flexShrink={0}
-                  fontSize="9.5px"
-                  color="textFaint"
-                  truncate
-                >
-                  {step.target}
-                </Text>
-                <MonoText
-                  width="46px"
-                  flexShrink={0}
-                  fontSize="9.5px"
-                  color="textSub"
-                >
-                  {step.duration}
-                </MonoText>
-                <Flex width="50px" flexShrink={0} align="center">
-                  {step.status === 'done' ? (
-                    <Check size={12} color="var(--chakra-colors-jade)" />
-                  ) : (
-                    <Text fontSize="10px" color={active ? 'gold' : 'textFaint'}>
-                      {stepStatusText[step.status]}
-                    </Text>
-                  )}
+                {column.label}
+              </MonoText>
+            ) : (
+              <Text
+                key={column.label}
+                width={column.width === 'auto' ? undefined : column.width}
+                flex={column.width === 'auto' ? '1' : undefined}
+                minW={column.width === 'auto' ? '0' : undefined}
+                flexShrink={column.width === 'auto' ? 1 : 0}
+                fontSize="9px"
+                color="textFaint"
+                lineHeight="13px"
+                whiteSpace="nowrap"
+              >
+                {column.label}
+              </Text>
+            ),
+          )}
+        </Flex>
+        {summary ? (
+          <>
+            <Box flexShrink={0}>
+              {displaySteps.length === 0 ? (
+                <Flex align="center" justify="center" height="84px" px="18px">
+                  <Text fontSize="11px" color="textFaint">
+                    当前环节暂无可执行步骤
+                  </Text>
                 </Flex>
+              ) : null}
+              {rows}
+            </Box>
+            <Box flex="1" />
+            <Box flexShrink={0} px="18px" py="12px">
+              <Box
+                bg="panelHi"
+                borderWidth="1px"
+                borderColor="lineSoft"
+                borderRadius="2px"
+                height="118px"
+                px="12px"
+                pt="8px"
+                overflowY="auto"
+              >
+                <Flex align="center" justify="space-between" height="14px">
+                  <Text fontSize="10px" color="textSub" lineHeight="14px">
+                    {summary.title}
+                  </Text>
+                  <Text fontSize="9px" color="textFaint" lineHeight="13px">
+                    {summary.meta}
+                  </Text>
+                </Flex>
+                {summary.rows.map((row) => (
+                  <Flex
+                    key={row.id}
+                    align="center"
+                    gap="10px"
+                    height="22px"
+                    minW="0"
+                  >
+                    <MonoText
+                      width="20px"
+                      flexShrink={0}
+                      fontSize="9px"
+                      color="textFaint"
+                      lineHeight="12px"
+                    >
+                      {row.index}
+                    </MonoText>
+                    <Text
+                      flex="1"
+                      minW="0"
+                      fontSize="10px"
+                      color="textMain"
+                      lineHeight="14px"
+                      truncate
+                    >
+                      {row.name}
+                    </Text>
+                    <MonoText
+                      width="74px"
+                      flexShrink={0}
+                      fontSize="9.5px"
+                      color="textSub"
+                      lineHeight="13px"
+                    >
+                      {row.steps}
+                    </MonoText>
+                    <MonoText
+                      width="46px"
+                      flexShrink={0}
+                      fontSize="9.5px"
+                      color="textSub"
+                      lineHeight="13px"
+                    >
+                      {row.duration}
+                    </MonoText>
+                    <Flex width="46px" flexShrink={0} align="center">
+                      {row.done ? (
+                        <Check size={11} color="var(--chakra-colors-jade)" />
+                      ) : (
+                        <Text fontSize="9px" color="textFaint">
+                          待执行
+                        </Text>
+                      )}
+                    </Flex>
+                  </Flex>
+                ))}
+              </Box>
+            </Box>
+            <Box flex="1" />
+          </>
+        ) : (
+          <Box flex="1" minH="0" overflowY="auto">
+            {displaySteps.length === 0 ? (
+              <Flex align="center" justify="center" height="100%" px="18px">
+                <Text fontSize="11px" color="textFaint">
+                  当前环节暂无可执行步骤
+                </Text>
               </Flex>
-            );
-          })}
-        </Box>
+            ) : null}
+            {rows}
+          </Box>
+        )}
         <Flex
           align="center"
           height="34px"
@@ -723,18 +974,16 @@ function StepTable({
           gap="8px"
           flexShrink={0}
         >
-          <CircleAlert size={10} color="var(--chakra-colors-text-faint)" />
-          <Text fontSize="9.5px" color="textFaint">
-            {settled
-              ? '本轮执行记录只读 · 下一轮将按环节 01 重新开始'
-              : view
-                ? view.status.stepFootnote
-                : '步骤由环节 F2 定义，实例中只读展示当前执行位置'}
+          <Lock size={10} color="var(--chakra-colors-text-faint)" />
+          <Text fontSize="9.5px" color="textFaint" lineHeight="14px" truncate>
+            {panel.footnote}
           </Text>
           <Box flex="1" />
           <Text
             fontSize="9.5px"
             color="gold"
+            lineHeight="14px"
+            whiteSpace="nowrap"
             cursor="pointer"
             onClick={onOpenPlan}
           >
@@ -746,7 +995,13 @@ function StepTable({
   );
 }
 
-function HudPanel({ view }: { view?: RuntimeWorkbenchView }) {
+function HudPanel({
+  settled = false,
+  view,
+}: {
+  settled?: boolean;
+  view?: RuntimeWorkbenchView;
+}) {
   const { data: queriedHud } = useQuery({
     ...hudQuery,
     enabled: !view,
@@ -755,72 +1010,115 @@ function HudPanel({ view }: { view?: RuntimeWorkbenchView }) {
   const rows = hud?.rows ?? [];
   const hpPercent = view ? view.hud.hpPercent : 100;
   const mpPercent = view ? view.hud.mpPercent : 100;
+  const level = rows.find((row) => row.label === '等级');
+  const revive = rows.find((row) => row.label === '复活状态');
+  const reviveColor = revive?.value === '可用' ? 'jade' : 'textMain';
   return (
-    <Panel height="221px" flexShrink={0}>
-      <SectionHeader
-        title="角色状态"
-        action={
-          <MonoText fontSize="9px" color="textFaint">
-            HUD · READ
-          </MonoText>
-        }
-      />
-      <Flex direction="column" gap="9px" px="14px" py="10px">
-        {[
-          ['HP', rows[0]?.value ?? '—', 'red', hpPercent],
-          ['MP', rows[1]?.value ?? '—', 'jade', mpPercent],
-        ].map(([label, value, tone, percent]) => (
-          <Box key={label}>
-            <Flex align="center" gap="8px">
-              <MonoText fontSize="9px" color="textFaint">
-                {label}
-              </MonoText>
-              <Box flex="1" />
-              <MonoText fontSize="9.5px" color="textSub">
-                {value}
-              </MonoText>
-            </Flex>
-            <Box mt="4px">
-              <ProgressBar
-                value={Number(percent)}
-                tone={tone as 'red' | 'jade'}
-              />
-            </Box>
-          </Box>
-        ))}
-        {[rows.slice(2, 5), rows.slice(5, 8)].map((row, index) => (
-          <Flex key={index} gap="8px">
-            {row.map((item) => (
-              <Box key={item.label} flex="1" minW="0">
-                <Text
-                  fontSize="9.5px"
-                  color="textFaint"
-                  lineHeight="14px"
-                  truncate
-                >
-                  {item.label}
-                </Text>
-                <Text
-                  fontSize="11px"
-                  color={item.label === '复活状态' ? 'jade' : 'textMain'}
-                  lineHeight="15px"
-                  mt="2px"
-                  fontFamily="mono"
-                >
-                  {item.value}
-                </Text>
-              </Box>
-            ))}
-          </Flex>
-        ))}
-        <Flex align="center" gap="8px" pt="2px">
-          <Text fontSize="9.5px" color="textFaint" whiteSpace="nowrap">
-            当前地图
+    <Panel height="180px" flexShrink={0} overflow="hidden">
+      <Flex direction="column" height="full">
+        <Flex
+          align="center"
+          gap="10px"
+          height="39px"
+          px="16px"
+          borderBottomWidth="1px"
+          borderColor="lineSoft"
+          flexShrink={0}
+        >
+          <GoldRule height="12px" />
+          <Text
+            fontSize="12px"
+            color="textMain"
+            lineHeight="17px"
+            whiteSpace="nowrap"
+          >
+            角色状态
           </Text>
           <Box flex="1" />
-          <Text fontSize="10px" color="textSub" whiteSpace="nowrap">
-            {view ? view.hud.map : (hud?.map ?? '—')}
-          </Text>
+          <MonoText fontSize="9px" color="textFaint">
+            {settled ? 'HUD · SETTLED' : 'HUD · READ'}
+          </MonoText>
+        </Flex>
+        <Flex
+          direction="column"
+          gap="9px"
+          px="14px"
+          py="10px"
+          flex="1"
+          minH="0"
+        >
+          {[
+            ['HP', rows[0]?.value ?? '—', 'red', hpPercent],
+            ['MP', rows[1]?.value ?? '—', 'jade', mpPercent],
+          ].map(([label, value, tone, percent]) => (
+            <Box key={label}>
+              <Flex align="center" height="13px">
+                <MonoText fontSize="9px" color="textFaint" lineHeight="12px">
+                  {label}
+                </MonoText>
+                <Box flex="1" />
+                <MonoText fontSize="9.5px" color="textSub" lineHeight="13px">
+                  {value}
+                </MonoText>
+              </Flex>
+              <Box mt="4px">
+                <ProgressBar
+                  value={Number(percent)}
+                  tone={tone as 'red' | 'jade'}
+                  height="3px"
+                />
+              </Box>
+            </Box>
+          ))}
+          <Flex gap="8px" height="32px">
+            <Box flex="1" minW="0">
+              <Text fontSize="9.5px" color="textFaint" lineHeight="14px">
+                等级
+              </Text>
+              <MonoText
+                display="block"
+                fontSize="11px"
+                color="textMain"
+                lineHeight="15px"
+                mt="2px"
+              >
+                {level?.value ?? '—'}
+              </MonoText>
+            </Box>
+            <Box flex="1" minW="0">
+              <Text fontSize="9.5px" color="textFaint" lineHeight="14px">
+                复活状态
+              </Text>
+              <Text
+                fontSize="11px"
+                color={reviveColor}
+                lineHeight="15px"
+                mt="2px"
+              >
+                {revive?.value ?? '—'}
+              </Text>
+            </Box>
+          </Flex>
+          <Flex
+            align="center"
+            height="22px"
+            borderTopWidth="1px"
+            borderColor="lineSoft"
+          >
+            <Text fontSize="9.5px" color="textFaint" lineHeight="14px">
+              当前地图
+            </Text>
+            <Box flex="1" />
+            <Text
+              fontSize="10px"
+              color="textSub"
+              lineHeight="14px"
+              whiteSpace="nowrap"
+              truncate
+            >
+              {view ? view.hud.map : (hud?.map ?? '—')}
+            </Text>
+          </Flex>
         </Flex>
       </Flex>
     </Panel>
@@ -834,55 +1132,142 @@ function EventPanel({
   settled?: boolean;
   view?: RuntimeWorkbenchView;
 }) {
+  const { pushToast } = useToast();
   const { data: queriedEvents = [] } = useQuery({
     ...eventsQuery,
     enabled: !view,
   });
   const eventRows = view ? view.events : queriedEvents;
+  const metaLabel = `${eventRows.length} 条 · ${settled ? '已结束' : '自动滚动'}`;
+  const recentFrom = Math.max(0, eventRows.length - 6);
+  const copyAll = () => {
+    const text = eventRows
+      .map((event) => `${event.time} ${event.text}`)
+      .join('\n');
+    const clipboard = navigator.clipboard;
+    if (!clipboard?.writeText) {
+      pushToast('复制失败：剪贴板不可用', { tone: 'red' });
+      return;
+    }
+    void clipboard
+      .writeText(text)
+      .then(() =>
+        pushToast('已复制全部事件', {
+          tone: 'blue',
+          description: `${eventRows.length} 条事件已写入剪贴板`,
+        }),
+      )
+      .catch(() => pushToast('复制失败', { tone: 'red' }));
+  };
   return (
     <Panel
       id="runtime-event-panel"
-      height="273px"
+      height="314px"
       flexShrink={0}
       overflow="hidden"
+      display="flex"
+      flexDirection="column"
     >
-      <SectionHeader
-        title="事件流"
-        action={
-          <Text fontSize="8.5px" color="textFaint">
-            {view
-              ? `${view.events.length} 条 · ${settled ? '已结束' : '实时'}`
-              : settled
-                ? '50 条 · 已结束'
-                : '50 条 · 自动滚动'}
+      <Flex
+        align="center"
+        gap="8px"
+        height="41px"
+        px="14px"
+        borderBottomWidth="1px"
+        borderColor="lineSoft"
+        flexShrink={0}
+      >
+        <Text
+          fontSize="11.5px"
+          color="textMain"
+          lineHeight="17px"
+          whiteSpace="nowrap"
+        >
+          事件流
+        </Text>
+        <Box flex="1" />
+        <Text
+          fontSize="8.5px"
+          color="textFaint"
+          lineHeight="12px"
+          whiteSpace="nowrap"
+        >
+          {metaLabel}
+        </Text>
+        <chakra.button
+          type="button"
+          aria-label="复制全部"
+          title="复制全部事件"
+          display="inline-flex"
+          alignItems="center"
+          gap="5px"
+          height="21px"
+          px="8px"
+          bg="transparent"
+          borderWidth="1px"
+          borderColor="line"
+          borderRadius="2px"
+          cursor="pointer"
+          _hover={{ borderColor: 'goldDim', color: 'textMain' }}
+          onClick={copyAll}
+        >
+          <CopyIcon size={10} color="var(--chakra-colors-text-sub)" />
+          <Text
+            fontSize="9px"
+            color="textSub"
+            lineHeight="13px"
+            whiteSpace="nowrap"
+          >
+            复制全部
           </Text>
-        }
-      />
-      <Flex direction="column" gap="6px" px="14px" py="10px" overflowY="auto">
+        </chakra.button>
+      </Flex>
+      <Flex
+        direction="column"
+        flex="1"
+        minH="0"
+        bg="ink"
+        px="14px"
+        pt="10px"
+        pb="14px"
+        overflowY="auto"
+      >
         {eventRows.length === 0 ? (
           <Text fontSize="9.5px" color="textFaint">
             暂无运行时事件
           </Text>
-        ) : null}
-        {eventRows.map((event, index) => (
-          <Flex
-            key={`${event.time}-${index}-${event.text}`}
-            gap="8px"
-            minH="13px"
-          >
-            <MonoText
-              width="46px"
-              flexShrink={0}
-              fontSize="8.5px"
-              color="textFaint"
-            >
-              {event.time}
-            </MonoText>
-            <Text fontSize="9.5px" color="textFaint" lineHeight="1.4" truncate>
-              {event.text}
-            </Text>
+        ) : (
+          <Flex direction="column" gap="6px" mt="auto" flexShrink={0}>
+            {eventRows.map((event, index) => (
+              <Flex
+                key={`${event.time}-${index}-${event.text}`}
+                align="flex-start"
+                gap="8px"
+                minH="13px"
+              >
+                <MonoText
+                  width="44px"
+                  flexShrink={0}
+                  fontSize="8.5px"
+                  color="textFaint"
+                  lineHeight="13px"
+                >
+                  {event.time}
+                </MonoText>
+                <Text
+                  flex="1"
+                  minW="0"
+                  fontSize="9.5px"
+                  color={index >= recentFrom ? 'textSub' : 'textFaint'}
+                  lineHeight="13px"
+                  wordBreak="break-word"
+                >
+                  {event.text}
+                </Text>
+              </Flex>
+            ))}
           </Flex>
-        ))}
+        )}
       </Flex>
     </Panel>
   );
@@ -1052,7 +1437,7 @@ function LiveWorkbench({
         <Flex direction="column" gap="16px" flex="1" minH="0">
           <StatusPanel mode={mode} />
           <Flex gap="16px" height="510px" flexShrink={0}>
-            <StepTable />
+            <StepTable mode={mode} />
             <Flex direction="column" gap="16px" width="344px" flexShrink={0}>
               <HudPanel />
               <EventPanel />
@@ -1399,9 +1784,9 @@ function SettledWorkbench() {
             </Flex>
           </Panel>
           <Flex gap="16px" height="510px" flexShrink={0}>
-            <StepTable settled />
+            <StepTable settled mode="settled" />
             <Flex direction="column" gap="16px" width="344px" flexShrink={0}>
-              <HudPanel />
+              <HudPanel settled />
               <EventPanel settled />
             </Flex>
           </Flex>

@@ -4,6 +4,8 @@ import type {
   InstanceSummary,
   PlanSummary,
   RouteSummary,
+  StagePanelSummary,
+  StageTabSummary,
   StepRow,
 } from './types';
 
@@ -68,6 +70,108 @@ export const routes: RouteSummary[] = [
   { id: '03', name: '打宝专线', progress: '0 / 3' },
   { id: '04', name: '夜间挂机', progress: '关闭', disabled: true },
 ];
+
+export const stepStages: StageTabSummary[] = [
+  {
+    id: 'stage-1',
+    index: '01',
+    name: '传送至中转地图',
+    stepCount: 6,
+    status: 'done',
+  },
+  {
+    id: 'stage-2',
+    index: '02',
+    name: '地图循环打怪',
+    stepCount: 12,
+    status: 'active',
+  },
+  {
+    id: 'stage-3',
+    index: '03',
+    name: '回城补给',
+    stepCount: 5,
+    status: 'pending',
+  },
+  {
+    id: 'stage-4',
+    index: '04',
+    name: '收尾结算',
+    stepCount: 3,
+    status: 'pending',
+  },
+];
+
+export const settledStages: StageTabSummary[] = stepStages.map((stage) => ({
+  ...stage,
+  status: 'done',
+}));
+
+export const settledSteps: StepRow[] = [
+  {
+    index: '01',
+    kind: 'SETTLE',
+    name: '汇总本轮收益',
+    target: '36 件 · 金币 1.2 万',
+    duration: '0.8s',
+    status: 'done',
+  },
+  {
+    index: '02',
+    kind: 'LOG',
+    name: '写入本轮日志',
+    target: '第 03 轮记录',
+    duration: '0.5s',
+    status: 'done',
+  },
+  {
+    index: '03',
+    kind: 'NEXT',
+    name: '计算下一路线',
+    target: '路线 02 · 00:42 后',
+    duration: '0.3s',
+    status: 'done',
+  },
+];
+
+export const settledStageSummaries: StagePanelSummary = {
+  title: '本轮环节执行',
+  meta: '4 / 4 完成 · 用时 12:06',
+  rows: [
+    {
+      id: 'stage-1',
+      index: '01',
+      name: '传送至中转地图',
+      steps: '6 / 6 步',
+      duration: '01:12',
+      done: true,
+    },
+    {
+      id: 'stage-2',
+      index: '02',
+      name: '地图循环打怪',
+      steps: '12 / 12 步',
+      duration: '08:34',
+      done: true,
+    },
+    {
+      id: 'stage-3',
+      index: '03',
+      name: '回城补给',
+      steps: '5 / 5 步',
+      duration: '02:12',
+      done: true,
+    },
+    {
+      id: 'stage-4',
+      index: '04',
+      name: '收尾结算',
+      steps: '3 / 3 步',
+      duration: '00:08',
+      done: true,
+    },
+  ],
+};
 
 export const steps: StepRow[] = [
   {

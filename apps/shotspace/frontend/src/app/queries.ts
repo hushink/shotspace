@@ -5,6 +5,7 @@ import {
   hudRows,
   instances,
   routes,
+  settledSteps,
   steps,
 } from './mockData';
 
@@ -28,6 +29,12 @@ export const stepsQuery = queryOptions({
   queryKey: ['runtime', 'steps'],
   queryFn: () => resolveData(steps),
   initialData: steps,
+});
+
+export const settledStepsQuery = queryOptions({
+  queryKey: ['runtime', 'steps', 'settled'],
+  queryFn: () => resolveData(settledSteps),
+  initialData: settledSteps,
 });
 
 export const eventsQuery = queryOptions({

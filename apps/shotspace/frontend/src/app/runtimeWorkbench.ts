@@ -19,6 +19,8 @@ import type {
   InstanceStatus,
   InstanceSummary,
   RouteSummary,
+  StagePanelStatus,
+  StageTabSummary,
   StepRow,
   StepStatus,
 } from './types';
@@ -73,6 +75,14 @@ export interface WorkbenchStatusMetrics {
   stepFootnote: string;
 }
 
+export interface RuntimeStepPanel {
+  countLabel: string;
+  modeLabel: string;
+  footnote: string;
+  selectedStageId?: string;
+  stages: StageTabSummary[];
+}
+
 export interface RuntimeWorkbenchView {
   instances: InstanceSummary[];
   routes: RouteSummary[];
@@ -80,6 +90,7 @@ export interface RuntimeWorkbenchView {
   events: EventRow[];
   hud: WorkbenchHud;
   status: WorkbenchStatusMetrics;
+  stepPanel: RuntimeStepPanel;
   runtimeMeta: Record<string, { planId: string; fingerprint: string }>;
   serviceRunning: boolean;
 }
@@ -93,6 +104,14 @@ function rotationModeLabel(
 ): string {
   if (mode === 'random') return '随机';
   if (mode === 'ai') return 'AI 自动';
+  return '顺序';
+}
+
+function stepPanelModeLabel(
+  mode: Plan['routePlan']['rotation']['mode'] | undefined,
+): string {
+  if (mode === 'random') return '随机';
+  if (mode === 'ai') return 'AI 择优';
   return '顺序';
 }
 
@@ -390,6 +409,37 @@ export function buildRuntimeWorkbenchView(
   const progress = selectedRuntime?.progress ?? null;
   const route = findRoute(plan, progress);
   const stage = findStage(route, progress);
+  const panelRoute =
+    route ??
+    plan?.routePlan.routes.find((item) => item.enabled) ??
+    plan?.routePlan.routes[0];
+  const panelStage = stage ?? panelRoute?.stages[0];
+  const panelStageIndex =
+    panelRoute && panelStage
+      ? panelRoute.stages.findIndex((item) => item.id === panelStage.id)
+      : -1;
+  const panelStageOrdinal = panelStageIndex >= 0 ? panelStageIndex + 1 : 0;
+  const panelStagesCount = panelRoute?.stages.length ?? 0;
+  const panelProgressStageIndex =
+    progress && panelRoute && progress.routeId === panelRoute.id
+      ? panelRoute.stages.findIndex((item) => item.id === progress.stageId)
+      : -1;
+  const panelStages: StageTabSummary[] = (panelRoute?.stages ?? []).map(
+    (item, index) => {
+      let stageStatus: StagePanelStatus = 'pending';
+      if (panelProgressStageIndex >= 0) {
+        if (index < panelProgressStageIndex) stageStatus = 'done';
+        else if (index === panelProgressStageIndex) stageStatus = 'active';
+      }
+      return {
+        id: item.id,
+        index: pad2(index + 1),
+        name: item.name,
+        stepCount: item.steps.length,
+        status: stageStatus,
+      };
+    },
+  );
   const routeRows: RouteSummary[] = (plan?.routePlan.routes ?? []).map(
     (item) => ({
       id: item.id,
@@ -405,9 +455,34 @@ export function buildRuntimeWorkbenchView(
   const stagesCount = route?.stages.length ?? 0;
   const stageOrdinal = stageIndex >= 0 ? stageIndex + 1 : 0;
   const { rows: steps, completed } = buildStepRows(
-    stage,
+    panelStage,
     progress ? progress.stepIndex : null,
   );
+  const panelStepTotal = panelStage?.steps.length ?? 0;
+  const progressOnPanelStage =
+    progress !== null &&
+    panelRoute !== undefined &&
+    progress.routeId === panelRoute.id &&
+    progress.stageId === panelStage?.id;
+  const stepPointer = progressOnPanelStage
+    ? Math.min(progress.stepIndex, panelStepTotal)
+    : 0;
+  const displayedStep =
+    progressOnPanelStage && panelStepTotal > 0
+      ? Math.min(
+          stepPointer >= panelStepTotal ? panelStepTotal : stepPointer + 1,
+          panelStepTotal,
+        )
+      : 0;
+  const stepCountLabel = `${pad2(displayedStep)} / ${pad2(panelStepTotal)} 步`;
+  const stepModeLabel = `路线 ${
+    panelRoute ? `${panelRoute.id} ${panelRoute.name}` : '—'
+  } · 环节 ${pad2(panelStageOrdinal)}/${pad2(panelStagesCount)} · ${stepPanelModeLabel(
+    plan?.routePlan.rotation.mode,
+  )}`;
+  const stepFootnote = panelStage
+    ? `步骤属于环节 ${pad2(panelStageOrdinal)}「${panelStage.name}」，由 方案 › 进图路线 定义；实例只读`
+    : '尚未绑定环节，等待运行时扫描后展示步骤';
   const stepsBefore =
     route && stageIndex > 0
       ? route.stages
@@ -478,9 +553,14 @@ export function buildRuntimeWorkbenchView(
       windowNote: selectedRuntime
         ? `窗口 ${selectedRuntime.fingerprint.slice(0, 8)}`
         : '—',
-      stepFootnote: stage
-        ? `步骤由环节「${stage.name}」定义，实例中只读展示当前执行位置`
-        : '尚未绑定环节，等待运行时扫描后展示步骤',
+      stepFootnote,
+    },
+    stepPanel: {
+      countLabel: stepCountLabel,
+      modeLabel: stepModeLabel,
+      footnote: stepFootnote,
+      selectedStageId: panelStage?.id,
+      stages: panelStages,
     },
     runtimeMeta,
     serviceRunning,
