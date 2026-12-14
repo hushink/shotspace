@@ -7,14 +7,12 @@ use std::io::Cursor;
 use image::{DynamicImage, ImageFormat, RgbaImage};
 use legend_coords::Region;
 
-/// 截取指定窗口的原始图像。
-pub fn capture_window(handle: &str) -> Result<RgbaImage, String> {
-    let address = usize::from_str_radix(handle.trim_start_matches("0x"), 16)
-        .map_err(|error| format!("窗口句柄无效：{error}"))?;
-    #[cfg(windows)]
-    if let Ok(image) = crate::persistent_capture::capture_window(address) {
-        return Ok(image);
-    }
+fn parse_handle(handle: &str) -> Result<usize, String> {
+    usize::from_str_radix(handle.trim_start_matches("0x"), 16)
+        .map_err(|error| format!("窗口句柄无效：{error}"))
+}
+
+fn capture_with_xcap(address: usize) -> Result<RgbaImage, String> {
     let windows = xcap::Window::all().map_err(|error| format!("枚举窗口失败：{error}"))?;
     let window = windows
         .into_iter()
@@ -23,6 +21,33 @@ pub fn capture_window(handle: &str) -> Result<RgbaImage, String> {
     window
         .capture_image()
         .map_err(|error| format!("截取游戏窗口失败：{error}"))
+}
+
+/// 截取指定窗口的原始图像。
+pub fn capture_window(handle: &str) -> Result<RgbaImage, String> {
+    let address = parse_handle(handle)?;
+    #[cfg(windows)]
+    if let Ok(image) = crate::persistent_capture::capture_window(address) {
+        return Ok(image);
+    }
+    capture_with_xcap(address)
+}
+
+/// 绕过持久 WGC 缓存直接截取一帧，用于录制 OCR 重试时避免复用旧帧/坏帧。
+pub fn capture_window_fresh(handle: &str) -> Result<RgbaImage, String> {
+    let address = parse_handle(handle)?;
+    capture_with_xcap(address)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fresh_capture_rejects_invalid_handle() {
+        let error = capture_window_fresh("not-a-handle").expect_err("无效句柄应失败");
+        assert!(error.contains("窗口句柄无效"));
+    }
 }
 
 /// 裁剪截图像素区域，放大后编码为 PNG。

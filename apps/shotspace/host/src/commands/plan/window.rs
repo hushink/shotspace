@@ -115,6 +115,10 @@ fn coordinate_cache_key(plan_id: &str, template_id: &str, handle: &str, roi: Rec
     )
 }
 
+const OCR_RECORDING_ATTEMPTS: usize = 3;
+const OCR_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(80);
+
+#[allow(clippy::too_many_arguments)]
 fn recognize_coordinate(
     pool: &OcrPool,
     cache: &RecognitionCache,
@@ -122,6 +126,8 @@ fn recognize_coordinate(
     template_id: &str,
     handle: &str,
     config: &RecognitionConfig,
+    use_cache: bool,
+    fresh_capture: bool,
 ) -> Result<String, String> {
     let roi = config.roi();
     let spec = RoiSpec::new(
@@ -133,16 +139,50 @@ fn recognize_coordinate(
             roi.height as f32,
         ),
     );
-    let key = coordinate_cache_key(plan_id, template_id, handle, roi);
-    let task = RoiTask::new(
-        spec.id,
-        spec.rect,
-        OcrRecognizer::with_cache(pool.clone(), cache.clone(), key),
-    );
-    roi_pipeline::capture_and_recognize_tasks(handle, &[task])?
+    let recognizer = if use_cache {
+        let key = coordinate_cache_key(plan_id, template_id, handle, roi);
+        OcrRecognizer::with_cache(pool.clone(), cache.clone(), key)
+    } else {
+        OcrRecognizer::new(pool.clone())
+    };
+    let task = RoiTask::new(spec.id, spec.rect, recognizer);
+    let mut recognitions = if fresh_capture {
+        let image = crate::capture::capture_window_fresh(handle)?;
+        roi_pipeline::recognize_tasks(&image, &[task])?
+    } else {
+        roi_pipeline::capture_and_recognize_tasks(handle, &[task])?
+    };
+    recognitions
         .remove("coordinate")
         .and_then(|result| result.text().map(str::to_string))
         .ok_or_else(|| "人物坐标识别结果缺失".to_string())
+}
+
+/// 识别人物坐标并在解析失败或瞬时 OCR 错误时重试；重试会绕过缓存并强制抓取新帧。
+fn recognize_anchor_with_retries<F>(
+    config: &RecognitionConfig,
+    retry_delay: std::time::Duration,
+    mut recognize_once: F,
+) -> Result<(String, MapPoint), String>
+where
+    F: FnMut(bool) -> Result<String, String>,
+{
+    let mut last_error = String::new();
+    for attempt in 0..OCR_RECORDING_ATTEMPTS {
+        if attempt > 0 {
+            std::thread::sleep(retry_delay);
+        }
+        match recognize_once(attempt == 0) {
+            Ok(raw_text) => match resolve_player_anchor(config, &raw_text) {
+                Ok(point) => return Ok((raw_text, point)),
+                Err(error) => {
+                    last_error = format!("人物坐标解析失败（OCR 原文：{raw_text}）：{error}");
+                }
+            },
+            Err(error) => last_error = error,
+        }
+    }
+    Err(last_error)
 }
 
 #[tauri::command]
@@ -164,16 +204,21 @@ pub async fn read_player_anchor(
     let plan_id = id.clone();
     let pool = (*ocr).clone();
     let cache = (*cache).clone();
+    let handle = window.handle;
     tauri::async_runtime::spawn_blocking(move || -> Result<PlayerAnchorResult, String> {
-        let raw_text = recognize_coordinate(
-            &pool,
-            &cache,
-            &plan_id,
-            &template_id,
-            &window.handle,
-            &config,
-        )?;
-        let point = resolve_player_anchor(&config, &raw_text)?;
+        let (raw_text, point) =
+            recognize_anchor_with_retries(&config, OCR_RETRY_DELAY, |use_cache| {
+                recognize_coordinate(
+                    &pool,
+                    &cache,
+                    &plan_id,
+                    &template_id,
+                    &handle,
+                    &config,
+                    use_cache,
+                    !use_cache,
+                )
+            })?;
         Ok(PlayerAnchorResult {
             x: point.x,
             y: point.y,
@@ -208,16 +253,21 @@ pub async fn resolve_step_coordinate(
     let plan_id = id.clone();
     let pool = (*ocr).clone();
     let cache = (*cache).clone();
+    let handle = window.handle;
     tauri::async_runtime::spawn_blocking(move || -> Result<StepCoordinateResult, String> {
-        let raw_text = recognize_coordinate(
-            &pool,
-            &cache,
-            &plan_id,
-            &template_id,
-            &window.handle,
-            &config,
-        )?;
-        let anchor = resolve_player_anchor(&config, &raw_text)?;
+        let (raw_text, anchor) =
+            recognize_anchor_with_retries(&config, OCR_RETRY_DELAY, |use_cache| {
+                recognize_coordinate(
+                    &pool,
+                    &cache,
+                    &plan_id,
+                    &template_id,
+                    &handle,
+                    &config,
+                    use_cache,
+                    !use_cache,
+                )
+            })?;
         let map = window_scan::map_point_from_ratio(anchor, x_ratio, y_ratio);
         Ok(StepCoordinateResult {
             x: map.x,
@@ -334,5 +384,39 @@ mod tests {
             key,
             coordinate_cache_key("plan-1", "default", "0x1", Rect { y: 9, ..roi })
         );
+    }
+
+    #[test]
+    fn retries_anchor_recognition_without_cache_after_parse_failure() {
+        let config = coordinates_regex();
+        let mut seen_cache_flags = Vec::new();
+        let (raw, point) =
+            recognize_anchor_with_retries(&config, std::time::Duration::ZERO, |use_cache| {
+                seen_cache_flags.push(use_cache);
+                if seen_cache_flags.len() == 1 {
+                    Ok("无法识别".to_string())
+                } else {
+                    Ok("坐标 333:337".to_string())
+                }
+            })
+            .expect("第二次识别应成功");
+
+        assert_eq!(raw, "坐标 333:337");
+        assert_eq!(point, MapPoint::new(333, 337));
+        assert_eq!(seen_cache_flags, vec![true, false]);
+    }
+
+    #[test]
+    fn reports_the_last_anchor_error_after_retries_are_exhausted() {
+        let config = coordinates_regex();
+        let mut attempts = 0;
+        let error = recognize_anchor_with_retries(&config, std::time::Duration::ZERO, |_| {
+            attempts += 1;
+            Ok("无坐标文本".to_string())
+        })
+        .expect_err("三次都应失败");
+
+        assert_eq!(attempts, 3);
+        assert!(error.contains("无坐标文本"));
     }
 }

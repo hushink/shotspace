@@ -151,7 +151,9 @@ impl<O: OcrText> RoiRecognizer for OcrRecognizer<O> {
 
         let png = encode_image(&preprocess(crop))?;
         let text = self.ocr.recognize_png(png)?;
-        if let (Some((cache, key)), Some(fingerprint)) = (&self.cache, fingerprint) {
+        if !text.trim().is_empty()
+            && let (Some((cache, key)), Some(fingerprint)) = (&self.cache, fingerprint)
+        {
             cache.put(key.clone(), fingerprint, text.clone());
         }
         Ok(RawRecognition::Text { text })
@@ -855,6 +857,51 @@ mod tests {
 
         let changed = solid_image([30, 40, 51, 255]);
         recognizer.recognize(&changed).expect("像素变化后重新识别");
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[derive(Clone)]
+    struct ScriptedTextOcr {
+        responses: Arc<Mutex<Vec<String>>>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl OcrText for ScriptedTextOcr {
+        fn recognize_png(&self, _png: Vec<u8>) -> Result<String, String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let mut responses = self.responses.lock().expect("锁可用");
+            if responses.is_empty() {
+                Ok(String::new())
+            } else {
+                Ok(responses.remove(0))
+            }
+        }
+    }
+
+    #[test]
+    fn ocr_recognizer_does_not_cache_blank_results() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let recognizer = OcrRecognizer::with_cache(
+            ScriptedTextOcr {
+                responses: Arc::new(Mutex::new(vec![String::new(), "138".into()])),
+                calls: calls.clone(),
+            },
+            crate::recognition_cache::RecognitionCache::default(),
+            "player-anchor:plan:template:window:coordinate",
+        );
+        let crop = solid_image([30, 40, 50, 255]);
+
+        let first = recognizer.recognize(&crop).expect("首次识别");
+        let second = recognizer
+            .recognize(&crop)
+            .expect("空结果不缓存，应重新识别");
+        assert_eq!(
+            first,
+            RawRecognition::Text {
+                text: String::new()
+            }
+        );
+        assert_eq!(second, RawRecognition::Text { text: "138".into() });
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 

@@ -114,9 +114,13 @@ where
                 let mut tasks = Vec::new();
                 let mut task_indices = Vec::new();
                 for (index, pending_item) in pending.iter().enumerate() {
-                    if let Ok(task) =
-                        self.build_task(plan, template_id, window_handle, &pending_item.config)
-                    {
+                    if let Ok(task) = self.build_task(
+                        plan,
+                        template_id,
+                        window_handle,
+                        &pending_item.config,
+                        pending_item.attempts == 0,
+                    ) {
                         tasks.push(task);
                         task_indices.push(index);
                     }
@@ -173,6 +177,7 @@ where
         template_id: &TemplateId,
         window_handle: &str,
         config: &RecognitionItemConfig,
+        use_cache: bool,
     ) -> Result<RoiTask, String> {
         config
             .config
@@ -188,11 +193,11 @@ where
         );
         match &config.config {
             RecognitionConfig::Number(_) | RecognitionConfig::Text(_) => {
-                Ok(self.ocr_task(plan, template_id, window_handle, item, roi, rect))
+                Ok(self.ocr_task(plan, template_id, window_handle, item, roi, rect, use_cache))
             }
             RecognitionConfig::Boolean(recognition) => match &recognition.method {
                 BooleanRecognitionMethod::Ocr { .. } => {
-                    Ok(self.ocr_task(plan, template_id, window_handle, item, roi, rect))
+                    Ok(self.ocr_task(plan, template_id, window_handle, item, roi, rect, use_cache))
                 }
                 BooleanRecognitionMethod::TemplateMatch(spec) => {
                     let template = self.templates.load_template(&spec.template_image)?;
@@ -203,6 +208,7 @@ where
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn ocr_task(
         &self,
         plan: &Plan,
@@ -211,23 +217,25 @@ where
         item: RecognitionItemId,
         roi: crate::plan::Rect,
         rect: BaseRect,
+        use_cache: bool,
     ) -> RoiTask {
-        let cache_key = format!(
-            "{}:{}:{}:{}:{}:{}:{}:{}",
-            plan.id.0,
-            template_id.0,
-            window_handle,
-            item.key(),
-            roi.x,
-            roi.y,
-            roi.width,
-            roi.height
-        );
-        RoiTask::new(
-            item.key(),
-            rect,
-            OcrRecognizer::with_cache(self.ocr.clone(), self.cache.clone(), cache_key),
-        )
+        let recognizer = if use_cache {
+            let cache_key = format!(
+                "{}:{}:{}:{}:{}:{}:{}:{}",
+                plan.id.0,
+                template_id.0,
+                window_handle,
+                item.key(),
+                roi.x,
+                roi.y,
+                roi.width,
+                roi.height
+            );
+            OcrRecognizer::with_cache(self.ocr.clone(), self.cache.clone(), cache_key)
+        } else {
+            OcrRecognizer::new(self.ocr.clone())
+        };
+        RoiTask::new(item.key(), rect, recognizer)
     }
 
     fn evaluate_item(
@@ -747,6 +755,42 @@ mod tests {
             history.last_valid(RecognitionItemId::Hp),
             Some(&RecognitionResult::Number { value: 20.0 })
         );
+    }
+
+    #[test]
+    fn recognizer_retries_uncached_when_cached_text_is_invalid() {
+        let plan = plan_with(vec![number_config(
+            RecognitionItemId::Hp,
+            rect(0, 100, 100, 50),
+            2,
+            None,
+        )]);
+        let frames = TestFrames::with_image(base_image());
+        let ocr = ScriptedOcr::new(vec![Ok("HP:n/a".into()), Ok("HP:10/20".into())]);
+        let recognizer = RuntimeRecognizer::new(
+            frames.clone(),
+            ocr.clone(),
+            TestTemplates::new(loot_template()),
+            RecognitionCache::default(),
+        );
+        let mut history = RecognitionHistory::default();
+
+        let snapshot = recognizer.recognize_snapshot(
+            &plan,
+            &TemplateId::from("default"),
+            &[RecognitionItemId::Hp],
+            "0x1",
+            "fp",
+            &mut history,
+            100,
+        );
+
+        assert_eq!(
+            snapshot.get(RecognitionItemId::Hp),
+            Some(&RecognitionResult::Number { value: 20.0 })
+        );
+        assert_eq!(frames.capture_count(), 2);
+        assert_eq!(ocr.calls(), 2);
     }
 
     #[test]
