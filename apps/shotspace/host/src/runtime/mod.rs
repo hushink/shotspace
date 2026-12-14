@@ -7,6 +7,8 @@ mod event;
 mod instance;
 mod lease;
 mod recognition;
+mod recognizer;
+mod scheduler;
 mod state;
 
 pub use error::RuntimeError;
@@ -14,6 +16,8 @@ pub use event::*;
 pub use instance::*;
 pub use lease::*;
 pub use recognition::*;
+pub use recognizer::*;
+pub use scheduler::*;
 pub use state::*;
 
 /// 运行时管理器：总开关、生命周期与实例集合。

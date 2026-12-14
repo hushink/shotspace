@@ -32,4 +32,10 @@ pub enum RuntimeError {
     /// 已有实例持有前台租约。
     #[error("已有实例持有前台租约")]
     LeaseAlreadyHeld,
+    /// 指定实例已持有或已排队申请前台租约。
+    #[error("实例已持有或正在排队申请前台租约：{0}")]
+    LeaseAlreadyRequested(InstanceId),
+    /// 指定实例当前不持有前台租约。
+    #[error("实例未持有前台租约：{0}")]
+    LeaseNotHeld(InstanceId),
 }
