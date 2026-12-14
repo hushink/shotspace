@@ -985,6 +985,17 @@ describe('workbench states', () => {
     expect(screen.getByText('20 / 20')).toBeInTheDocument();
   });
 
+  test('shows only the remaining HUD rows', async () => {
+    await renderApp();
+    await activate();
+    await selectScenario('workbenchLive');
+
+    expect(screen.getAllByText('HP').length).toBeGreaterThan(0);
+    for (const label of ['神力倍数', '人物吸血', '打怪伤害', '人物爆率']) {
+      expect(screen.queryByText(label)).toBeNull();
+    }
+  });
+
   test('renders random and AI rotation hints', async () => {
     await renderApp();
     await activate();

@@ -157,10 +157,6 @@ export const hudRows: HudRow[] = [
   { label: 'MP', value: '2809990 / 2809990' },
   { label: '等级', value: '128' },
   { label: '复活状态', value: '可用' },
-  { label: '神力倍数', value: '250%' },
-  { label: '人物吸血', value: '10%' },
-  { label: '打怪伤害', value: '1860万' },
-  { label: '人物爆率', value: '1300%' },
 ];
 
 export const currentMap = '盟重省 · 136:166';
