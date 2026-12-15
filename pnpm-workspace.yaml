@@ -22,7 +22,7 @@ catalogs:
     "@testing-library/dom": "^10.4.2"
     "@testing-library/jest-dom": "^8.0.0"
     "@testing-library/react": "^16.3.3"
-    "@types/react": "^19.3.3"
+    "@types/react": "^19.3.4"
     "@types/react-dom": "^19.3.0"
     "happy-dom": "^21.0.4"
     "@chakra-ui/cli": "^3.38.0"
@@ -39,11 +39,11 @@ catalogs:
     "@tanstack/react-query": "^5.108.7"
     "@tanstack/react-router": "^1.171.0"
     "@tanstack/react-store": "^0.11.4"
-    "@tanstack/react-hotkeys": "^0.37.1"
+    "@tanstack/react-hotkeys": "^0.38.0"
     "@tanstack/highlight": "^1.2.12"
     "@tanstack/ai": "^1.13.1"
     "@xyflow/react": "^13.1.0"
-    "lucide-react": "^1.91.0"
+    "lucide-react": "^1.92.0"
     "zod": "^4.6.7"
     "ofetch": "^1.5.1"
     "@tauri-apps/api": "^2.13.0"
@@ -51,7 +51,7 @@ catalogs:
     "@tauri-apps/plugin-dialog": "^2.9.0"
     "@tauri-apps/plugin-log": "^2.10.2"
 minimumReleaseAgeExclude:
-  - "lucide-react@1.66.0"
+  - lucide-react@1.66.0 || 1.92.0
   - "@biomejs/biome@2.6.10"
   - "@biomejs/cli-android-arm64@2.6.10"
   - "@biomejs/cli-android-x64@2.6.10"
@@ -81,6 +81,7 @@ minimumReleaseAgeExclude:
   - "@tauri-apps/cli-win32-ia32-msvc@2.13.1"
   - "@tauri-apps/cli-win32-x64-msvc@2.13.1"
   - "@tauri-apps/cli@2.13.1"
+  - "@types/react@19.3.4"
 permissions:
   "@tanstack/ai":
     skills: false
