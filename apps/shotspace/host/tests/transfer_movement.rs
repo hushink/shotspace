@@ -2044,6 +2044,100 @@ fn ui_operation_step_clicks_recorded_fixed_screen_point_without_player_position(
 }
 
 #[test]
+fn next_step_action_waits_for_character_stop_after_previous_click() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![
+        Some((100, 100)),
+        Some((102, 100)),
+        Some((102, 100)),
+        Some((102, 100)),
+        Some((104, 100)),
+        Some((106, 100)),
+        Some((106, 100)),
+    ]);
+    let dialog_step = Step {
+        id: "step-ui".into(),
+        name: "点击弹窗按钮".into(),
+        is_ui_operation: true,
+        screen_point: Some(Point { x: 900, y: 300 }),
+        coordinate: Some(Point { x: 110, y: 100 }),
+        delay_ms: None,
+        input: None,
+    };
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 106, 100), dialog_step],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        executor.tick(TRANSFER_MOVE_INTERVAL_MS, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        executor.tick(
+            TRANSFER_MOVE_INTERVAL_MS + TRANSFER_SETTLE_POLL_MS,
+            noexcept()
+        ),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        input.calls(),
+        vec![
+            InputCall::Right(screen_for(
+                MapPoint::new(100, 100),
+                MapPoint::new(102, 100)
+            )),
+            InputCall::Left(screen_for(
+                MapPoint::new(102, 100),
+                MapPoint::new(106, 100)
+            )),
+        ],
+        "第一步点击动作完成后不应立刻执行下一步 UI 点击"
+    );
+
+    let action_at = TRANSFER_MOVE_INTERVAL_MS + TRANSFER_SETTLE_POLL_MS;
+    assert_eq!(
+        executor.tick(action_at + TRANSFER_MOVE_INTERVAL_MS, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        executor.tick(
+            action_at + TRANSFER_MOVE_INTERVAL_MS + TRANSFER_SETTLE_POLL_MS,
+            noexcept()
+        ),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(input.calls().len(), 2, "人物仍在移动时不应点击弹窗按钮");
+
+    assert_eq!(
+        executor.tick(
+            action_at
+                + TRANSFER_MOVE_INTERVAL_MS
+                + 2 * TRANSFER_SETTLE_POLL_MS,
+            noexcept()
+        ),
+        shotspace_lib::runtime::ExecutorTick::RoundCompleted {
+            route_id: "r1".into(),
+            round: 1,
+        }
+    );
+    assert_eq!(
+        input.calls().last(),
+        Some(&InputCall::Left(ScreenPoint::new(900, 300))),
+        "人物停稳后才执行下一步固定屏幕点击"
+    );
+}
+
+#[test]
 fn transfer_stage_marks_fixed_target_when_within_four_tiles() {
     let input = RecordingInput::new();
     let snapshot = ScriptedSnapshot::new(vec![Some((100, 100))]);

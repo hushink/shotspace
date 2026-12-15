@@ -25,12 +25,12 @@ pub const TRANSFER_APPROACH_DISTANCE: f64 = 4.0;
 pub const TRANSFER_STEP_TILES: f64 = 2.0;
 /// 右键移动后的初始等待时间（毫秒），之后开始轮询人物是否停稳。
 pub const TRANSFER_MOVE_INTERVAL_MS: i64 = 240;
-/// 轮询人物是否停稳的间隔（毫秒）。
-pub const TRANSFER_SETTLE_POLL_MS: i64 = 60;
+/// 轮询人物是否停稳的间隔（毫秒）；两次相同坐标至少间隔该时长确认停稳。
+pub const TRANSFER_SETTLE_POLL_MS: i64 = 180;
 /// 人物停稳等待上限（毫秒）；超时后按推算位置继续，避免识别失败时卡死。
 pub const TRANSFER_SETTLE_TIMEOUT_MS: i64 = 1_100;
 /// 连续多次识别仍停在移动前位置时，视为被阻挡（而非仍在移动）。
-pub const TRANSFER_SETTLE_STUCK_POLLS: u32 = 8;
+pub const TRANSFER_SETTLE_STUCK_POLLS: u32 = 4;
 /// 人物坐标识别失败时最多随机移动几次以刷新识别。
 pub const MAX_RANDOM_RECOVERY_MOVES: u32 = 16;
 /// 单个传送步骤内最多右键寻路次数，覆盖跨地图长距离（每次仅移动 2 格）。
@@ -197,6 +197,7 @@ enum PendingAction {
     Standard {
         click: Option<ScreenPoint>,
         target_marker: Option<ScreenPoint>,
+        await_stop_after: bool,
     },
 }
 
@@ -207,9 +208,20 @@ enum LeaseOutcome {
 }
 
 /// 每实例一个的执行驱动：持有共享资源与待执行输入批次。
+/// 上一步动作可能触发了角色移动（如点击传送阵后自动走向 NPC），
+/// 下一次动作前先等待人物停稳。
+#[derive(Debug)]
+struct StopWait {
+    started_at_ms: i64,
+    last_position: Option<MapPoint>,
+    next_poll_ms: Option<i64>,
+}
+
+/// 每实例一个的执行驱动：持有共享资源与待执行输入批次。
 pub struct ExecutionDriver {
     services: Arc<ExecutionServices>,
     pending_input: Option<PendingInput>,
+    await_stop: Option<StopWait>,
     random_state: u64,
 }
 
@@ -229,6 +241,7 @@ impl ExecutionDriver {
         Self {
             services,
             pending_input: None,
+            await_stop: None,
             random_state,
         }
     }
@@ -485,7 +498,16 @@ impl ExecutionDriver {
                 self.pending_input = Some(pending);
                 true
             }
-            PendingAction::Standard { .. } => {
+            PendingAction::Standard {
+                await_stop_after, ..
+            } => {
+                if result.is_ok() && await_stop_after {
+                    self.await_stop = Some(StopWait {
+                        started_at_ms: now_ms,
+                        last_position: None,
+                        next_poll_ms: None,
+                    });
+                }
                 world.set_feedback(ExecutionFeedback::InputDone(result));
                 true
             }
@@ -498,6 +520,9 @@ impl ExecutionDriver {
         world: &mut ExecutionWorld,
         now_ms: i64,
     ) -> Result<ActionPlan, String> {
+        if let Some(action) = self.plan_await_stop(world, now_ms) {
+            return Ok(action);
+        }
         let uses_fixed_screen_point = pending.is_ui_operation && pending.screen_point.is_some();
         if !uses_fixed_screen_point
             && pending.click.is_some()
@@ -620,6 +645,7 @@ impl ExecutionDriver {
             return Ok(ActionPlan::Execute(PendingAction::Standard {
                 click: Some(screen),
                 target_marker: Some(screen),
+                await_stop_after: pending.move_clicks > 0 && pending.events.is_empty(),
             }));
         }
 
@@ -654,7 +680,45 @@ impl ExecutionDriver {
         Ok(ActionPlan::Execute(PendingAction::Standard {
             click,
             target_marker: None,
+            await_stop_after: false,
         }))
+    }
+
+    /// 上一步动作可能触发了角色移动时，在执行本次动作前等待人物停稳。
+    fn plan_await_stop(
+        &mut self,
+        world: &mut ExecutionWorld,
+        now_ms: i64,
+    ) -> Option<ActionPlan> {
+        let mut wait = self.await_stop.take()?;
+        let elapsed = now_ms.saturating_sub(wait.started_at_ms);
+        if elapsed < TRANSFER_MOVE_INTERVAL_MS {
+            self.await_stop = Some(wait);
+            return Some(ActionPlan::Wait);
+        }
+        if let Some(next_poll) = wait.next_poll_ms
+            && now_ms < next_poll
+        {
+            self.await_stop = Some(wait);
+            return Some(ActionPlan::Wait);
+        }
+        match self.observe_position(world, now_ms) {
+            Some(actual) => {
+                if wait.last_position == Some(actual) {
+                    return None;
+                }
+                wait.last_position = Some(actual);
+                wait.next_poll_ms = Some(now_ms.saturating_add(TRANSFER_SETTLE_POLL_MS));
+                self.await_stop = Some(wait);
+                Some(ActionPlan::Wait)
+            }
+            None if elapsed >= TRANSFER_SETTLE_TIMEOUT_MS => None,
+            None => {
+                wait.next_poll_ms = Some(now_ms.saturating_add(TRANSFER_SETTLE_POLL_MS));
+                self.await_stop = Some(wait);
+                Some(ActionPlan::Wait)
+            }
+        }
     }
 
     /// 人物坐标识别失败且非挂机状态：随机右键移动并等待重新识别成功。
