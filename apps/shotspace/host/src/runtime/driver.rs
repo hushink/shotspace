@@ -32,7 +32,7 @@ pub const TRANSFER_SETTLE_TIMEOUT_MS: i64 = 1_100;
 /// 连续多次识别仍停在移动前位置时，视为被阻挡（而非仍在移动）。
 pub const TRANSFER_SETTLE_STUCK_POLLS: u32 = 8;
 /// 人物坐标识别失败时最多随机移动几次以刷新识别。
-pub const MAX_RANDOM_RECOVERY_MOVES: u32 = 3;
+pub const MAX_RANDOM_RECOVERY_MOVES: u32 = 16;
 /// 单个传送步骤内最多右键寻路次数，覆盖跨地图长距离（每次仅移动 2 格）。
 pub const MAX_TRANSFER_MOVE_CLICKS: usize = 512;
 /// 人物连续多次未移动（原地不动）后判定寻路被卡住。
@@ -537,52 +537,74 @@ impl ExecutionDriver {
                     // 目标地图坐标固定；人物移动导致镜头变化时，按最新位置重新投影目标标记。
                     self.mark_transfer_target(world, target);
                 }
-                let origin = pending.last_click_from;
-                let stable = match observed {
-                    Some(actual) => {
-                        let same = pending.settle_last_position == Some(actual);
-                        let same_origin = origin == Some(actual);
-                        if same_origin {
-                            pending.settle_origin_polls =
-                                pending.settle_origin_polls.saturating_add(1);
-                        } else {
-                            pending.settle_origin_polls = 0;
-                        }
-                        pending.settle_last_position = Some(actual);
-                        same && (!same_origin
-                            || pending.settle_origin_polls >= TRANSFER_SETTLE_STUCK_POLLS)
-                    }
-                    None => false,
-                };
-                if stable {
-                    if let Some(actual) = observed {
-                        resolve_obstacle(pending, actual, target)?;
-                    }
-                    pending.last_move_at_ms = None;
-                    pending.settle_last_position = None;
-                    pending.settle_next_poll_ms = None;
-                    pending.settle_origin_polls = 0;
-                } else if elapsed >= TRANSFER_SETTLE_TIMEOUT_MS {
+                if observed.is_none() {
+                    // 人物坐标识别失败：已有位置估算与目标时，按推算方向继续移动直到重新识别。
                     pending.last_move_at_ms = None;
                     pending.settle_last_position = None;
                     pending.settle_next_poll_ms = None;
                     pending.settle_origin_polls = 0;
                 } else {
-                    pending.settle_next_poll_ms =
-                        Some(now_ms.saturating_add(TRANSFER_SETTLE_POLL_MS));
-                    return Ok(ActionPlan::Wait);
+                    let origin = pending.last_click_from;
+                    let stable = match observed {
+                        Some(actual) => {
+                            let same = pending.settle_last_position == Some(actual);
+                            let same_origin = origin == Some(actual);
+                            if same_origin {
+                                pending.settle_origin_polls =
+                                    pending.settle_origin_polls.saturating_add(1);
+                            } else {
+                                pending.settle_origin_polls = 0;
+                            }
+                            pending.settle_last_position = Some(actual);
+                            same && (!same_origin
+                                || pending.settle_origin_polls >= TRANSFER_SETTLE_STUCK_POLLS)
+                        }
+                        None => false,
+                    };
+                    if stable {
+                        if let Some(actual) = observed {
+                            resolve_obstacle(pending, actual, target)?;
+                        }
+                        pending.last_move_at_ms = None;
+                        pending.settle_last_position = None;
+                        pending.settle_next_poll_ms = None;
+                        pending.settle_origin_polls = 0;
+                    } else if elapsed >= TRANSFER_SETTLE_TIMEOUT_MS {
+                        pending.last_move_at_ms = None;
+                        pending.settle_last_position = None;
+                        pending.settle_next_poll_ms = None;
+                        pending.settle_origin_polls = 0;
+                    } else {
+                        pending.settle_next_poll_ms =
+                            Some(now_ms.saturating_add(TRANSFER_SETTLE_POLL_MS));
+                        return Ok(ActionPlan::Wait);
+                    }
                 }
             }
             let anchor = world.player_anchor()?;
             let distance = map_distance(anchor, target);
-            if distance > TRANSFER_APPROACH_DISTANCE {
+            if distance > TRANSFER_APPROACH_DISTANCE || !world.position_recognized {
                 if pending.move_clicks >= MAX_TRANSFER_MOVE_CLICKS {
                     return Err(format!(
                         "传送寻路步数过多，已停止：当前位置 ({}, {})，目标 ({}, {})",
                         anchor.x, anchor.y, target.x, target.y
                     ));
                 }
-                let (waypoint, kind) = next_move_waypoint(pending, anchor, target);
+                let (waypoint, kind) = if distance > TRANSFER_APPROACH_DISTANCE {
+                    next_move_waypoint(pending, anchor, target)
+                } else if anchor != target {
+                    (
+                        approach_waypoint(anchor, target, TRANSFER_STEP_TILES),
+                        MoveKind::Direct,
+                    )
+                } else {
+                    let (dx, dy) = self.next_random_direction();
+                    let waypoint = MapPoint::new(
+                        (i64::from(anchor.x) + i64::from(dx) * 2).max(0) as u32,
+                        (i64::from(anchor.y) + i64::from(dy) * 2).max(0) as u32,
+                    );
+                    (waypoint, MoveKind::Direct)
+                };
                 let screen = resolve_screen_point_from(world, anchor, waypoint)?;
                 // 目标点若在可视范围内，顺便在调试叠加层上标出目标位置。
                 let target_marker = resolve_screen_point_from(world, anchor, target).ok();
@@ -685,16 +707,7 @@ impl ExecutionDriver {
                 recovery.next_poll_ms = Some(now_ms.saturating_add(TRANSFER_SETTLE_POLL_MS));
                 return Ok(Some(ActionPlan::Wait));
             }
-            if elapsed < TRANSFER_SETTLE_TIMEOUT_MS {
-                recovery.next_poll_ms = Some(now_ms.saturating_add(TRANSFER_SETTLE_POLL_MS));
-                return Ok(Some(ActionPlan::Wait));
-            }
-            if recovery.moves >= MAX_RANDOM_RECOVERY_MOVES {
-                return Err(format!(
-                    "人物坐标识别失败：随机移动 {} 次后仍无法识别",
-                    recovery.moves
-                ));
-            }
+            // 仍识别不到人物坐标：继续随机找一个方向移动，直到识别成功。
             recovery.last_move_at_ms = None;
             recovery.last_position = None;
             recovery.next_poll_ms = None;
@@ -731,12 +744,8 @@ impl ExecutionDriver {
         Ok(Some(ActionPlan::Execute(PendingAction::RandomMove { screen })))
     }
 
-    /// 以人物屏幕锚点为中心随机选一个方向，偏移 3 个地图格生成右键移动点。
-    /// 若已有估算位置，同时按 8 方向推算本次移动 2 格后的落点。
-    fn random_move_screen_point(
-        &mut self,
-        world: &ExecutionWorld,
-    ) -> (ScreenPoint, Option<MapPoint>) {
+    /// 生成下一个随机 8 方向之一。
+    fn next_random_direction(&mut self) -> (i8, i8) {
         const DIRECTIONS: [(i8, i8); 8] = [
             (-1, -1),
             (0, -1),
@@ -752,7 +761,16 @@ impl ExecutionDriver {
         state ^= state >> 7;
         state ^= state << 17;
         self.random_state = state;
-        let (dx, dy) = DIRECTIONS[(state as usize) % DIRECTIONS.len()];
+        DIRECTIONS[(state as usize) % DIRECTIONS.len()]
+    }
+
+    /// 以人物屏幕锚点为中心随机选一个方向，偏移 3 个地图格生成右键移动点。
+    /// 若已有估算位置，同时按 8 方向推算本次移动 2 格后的落点。
+    fn random_move_screen_point(
+        &mut self,
+        world: &ExecutionWorld,
+    ) -> (ScreenPoint, Option<MapPoint>) {
+        let (dx, dy) = self.next_random_direction();
         let mapper = CoordinateMapper::default();
         let layout = mapper.layout();
         let origin_x = i64::from(layout.anchor_x + layout.tile_width);

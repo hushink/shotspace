@@ -392,9 +392,21 @@ fn transfer_stage_stops_immediately_when_target_is_within_four_tiles() {
 }
 
 #[test]
-fn transfer_stage_uses_dead_reckoning_when_recognition_stops_returning_coordinates() {
+fn recognition_failure_moves_toward_target_using_estimate_until_position_recognized() {
     let input = RecordingInput::new();
-    let snapshot = ScriptedSnapshot::in_auto_grind(vec![Some((100, 100)), None]);
+    let snapshot = ScriptedSnapshot::in_auto_grind(vec![
+        Some((100, 100)),
+        None,
+        None,
+        Some((104, 100)),
+        Some((104, 100)),
+        Some((106, 100)),
+        Some((106, 100)),
+        Some((108, 100)),
+        Some((108, 100)),
+        Some((110, 100)),
+        Some((110, 100)),
+    ]);
     let plan = plan_with(vec![route(
         "r1",
         vec![stage(
@@ -409,7 +421,8 @@ fn transfer_stage_uses_dead_reckoning_when_recognition_stops_returning_coordinat
     let mut executor = executor_with(plan, &input, snapshot);
 
     // 第一步在 4 格内直接左键，并记住人物位置 (100,100)；
-    // 第二步识别不到坐标，仍按已记住位置向右寻路。
+    // 第二步识别不到坐标，先按已知位置估算目标方向持续向右移动，
+    // 直到识别到新坐标 (104,100) 后再按新位置寻路。
     assert_eq!(
         executor.tick(0, noexcept()),
         shotspace_lib::runtime::ExecutorTick::Running
@@ -444,6 +457,66 @@ fn transfer_stage_uses_dead_reckoning_when_recognition_stops_returning_coordinat
         events
             .iter()
             .any(|event| matches!(event.kind, RuntimeEventKind::RoundSettled { round: 1, .. }))
+    );
+}
+
+#[test]
+fn recognition_failure_keeps_moving_toward_nearby_target_until_position_recognized() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![
+        Some((100, 100)),
+        None,
+        Some((102, 100)),
+        Some((102, 100)),
+    ]);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![
+                coordinate_step("step-1", 100, 100),
+                coordinate_step("step-2", 104, 100),
+            ],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    let calls = input.calls();
+    assert_eq!(
+        calls,
+        vec![
+            InputCall::Left(screen_for(MapPoint::new(100, 100), MapPoint::new(100, 100))),
+            InputCall::Right(screen_for(MapPoint::new(100, 100), MapPoint::new(102, 100))),
+        ],
+        "目标虽在 4 格内，但人物坐标识别失败时应先朝目标方向移动等待重新识别，不能直接执行动作"
+    );
+
+    assert_eq!(
+        executor.tick(TRANSFER_MOVE_INTERVAL_MS, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        executor.tick(
+            TRANSFER_MOVE_INTERVAL_MS + TRANSFER_SETTLE_POLL_MS,
+            noexcept()
+        ),
+        shotspace_lib::runtime::ExecutorTick::RoundCompleted {
+            route_id: "r1".into(),
+            round: 1,
+        }
+    );
+    assert_eq!(
+        input.calls().last(),
+        Some(&InputCall::Left(screen_for(
+            MapPoint::new(102, 100),
+            MapPoint::new(104, 100)
+        ))),
+        "识别到新坐标后再执行步骤动作"
     );
 }
 
@@ -1733,6 +1806,66 @@ fn non_grind_recognition_failure_moves_randomly_then_resumes_pathfinding() {
             MapPoint::new(104, 100)
         ))),
         "识别恢复后应从新位置继续寻路"
+    );
+}
+
+#[test]
+fn random_moves_continue_until_position_recognized_then_follow_target_direction() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some((104, 100)),
+        Some((104, 100)),
+    ]);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 114, 100)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(input.calls().len(), 1);
+    for step in 1..=4 {
+        let now = i64::from(step) * TRANSFER_MOVE_INTERVAL_MS;
+        assert_eq!(
+            executor.tick(now, noexcept()),
+            shotspace_lib::runtime::ExecutorTick::Running
+        );
+        assert_eq!(
+            input.calls().len(),
+            step as usize + 1,
+            "未识别到人物坐标时应持续随机移动"
+        );
+    }
+    assert_eq!(
+        executor.tick(5 * TRANSFER_MOVE_INTERVAL_MS, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        executor.tick(
+            5 * TRANSFER_MOVE_INTERVAL_MS + TRANSFER_SETTLE_POLL_MS,
+            noexcept()
+        ),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        input.calls().last(),
+        Some(&InputCall::Right(screen_for(
+            MapPoint::new(104, 100),
+            MapPoint::new(106, 100)
+        ))),
+        "识别到新人物坐标后应按规则 1 朝目标方向移动"
     );
 }
 
