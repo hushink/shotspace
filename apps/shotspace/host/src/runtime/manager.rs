@@ -16,6 +16,7 @@ use super::event::{EventBuffer, EventLevel, RuntimeEvent, RuntimeEventKind};
 use super::executor::{InstanceConfig, InstanceExecutor};
 use super::executor_actor::ManagedExecutor;
 use super::instance::{CheckpointKey, Instance, InstanceId, RuntimeCheckpoint, RuntimeStatus};
+use super::logging;
 use super::recognition::Snapshot;
 use super::scanner::{WindowAssignment, WindowSource, assign_windows};
 use super::state::{InstanceState, RuntimeState};
@@ -91,7 +92,7 @@ impl RuntimeManager {
         if master_switch {
             let _ = runtime.start();
         }
-        Self {
+        let manager = Self {
             runtime,
             plans,
             services,
@@ -106,7 +107,20 @@ impl RuntimeManager {
             next_instance_seq: 1,
             config,
             executor_mode: ExecutorMode::Inline,
-        }
+        };
+        logging::info(
+            None,
+            format!(
+                "运行时管理器初始化：方案数={} 窗口上限={} 默认扫描间隔={}ms 重启退避={}ms 最大重启={} master_switch={}",
+                manager.plans.len(),
+                manager.config.window_limit,
+                manager.config.default_scan_interval_ms,
+                manager.config.instance_restart_backoff_ms,
+                manager.config.max_instance_restarts,
+                master_switch
+            ),
+        );
+        manager
     }
 
     /// 为每个实例启用独立执行线程（Actor 模型）。
@@ -115,6 +129,7 @@ impl RuntimeManager {
     /// 截图/OCR 与键鼠注入不再占用服务循环和运行时全局锁。
     pub fn with_threaded_executors(mut self) -> Self {
         self.executor_mode = ExecutorMode::Threaded;
+        logging::info(None, "运行时管理器启用实例独立执行线程（Actor 模式）");
         self
     }
 
@@ -126,6 +141,10 @@ impl RuntimeManager {
 
     /// 更新运行时使用的方案快照；下一帧立即重新扫描。
     pub fn update_plans(&mut self, plans: Vec<Plan>) {
+        logging::info(
+            None,
+            format!("更新方案快照：方案数={}，下一帧重新扫描窗口", plans.len()),
+        );
         self.plans = plans;
         self.last_scan_ms = None;
     }
@@ -135,6 +154,13 @@ impl RuntimeManager {
         let from = self.runtime.state();
         self.runtime.pause()?;
         let to = self.runtime.state();
+        logging::info(
+            None,
+            format!(
+                "暂停运行时：状态 {from:?} -> {to:?}，实例数={} now={now_ms}",
+                self.executors.len()
+            ),
+        );
         if from != to {
             self.push_event(
                 now_ms,
@@ -158,6 +184,13 @@ impl RuntimeManager {
         let from = self.runtime.state();
         self.runtime.resume()?;
         let to = self.runtime.state();
+        logging::info(
+            None,
+            format!(
+                "恢复运行时：状态 {from:?} -> {to:?}，实例数={} now={now_ms}",
+                self.executors.len()
+            ),
+        );
         if from != to {
             self.push_event(
                 now_ms,
@@ -173,6 +206,7 @@ impl RuntimeManager {
 
     /// 重新开始指定实例：清除检查点并从路线起点重建执行器。
     pub fn restart_instance(&mut self, id: &InstanceId, now_ms: i64) -> Result<(), RuntimeError> {
+        logging::info(Some(id), format!("重启实例：now={now_ms}"));
         let Some(instance) = self.runtime.instance(id) else {
             return Err(RuntimeError::InstanceNotFound(id.clone()));
         };
@@ -220,6 +254,7 @@ impl RuntimeManager {
                 self.executors.insert(id.clone(), executor);
             }
             Err(error) => {
+                logging::error(Some(id), format!("实例重启失败：{error}"));
                 self.push_event(
                     now_ms,
                     Some(id.clone()),
@@ -241,6 +276,10 @@ impl RuntimeManager {
         let from = self.runtime.state();
         self.runtime.set_master_switch(on)?;
         let to = self.runtime.state();
+        logging::info(
+            None,
+            format!("设置总开关：on={on} 状态 {from:?} -> {to:?} now={now_ms}"),
+        );
         if from != to {
             self.push_event(
                 now_ms,
@@ -281,6 +320,7 @@ impl RuntimeManager {
                 to: InstanceState::Frozen,
             });
         }
+        logging::info(Some(id), format!("冻结实例：state={from:?} now={now_ms}"));
         if let Some(executor) = self.executors.get_mut(id) {
             executor.suspend(now_ms);
         }
@@ -306,6 +346,7 @@ impl RuntimeManager {
         let from = instance.state;
         let was_frozen = instance.frozen;
         self.runtime.unfreeze_instance(id)?;
+        logging::info(Some(id), format!("解冻实例：state={from:?} now={now_ms}"));
         if let Some(executor) = self.executors.get_mut(id) {
             executor.rewind_for_resume(now_ms);
         }
@@ -332,6 +373,7 @@ impl RuntimeManager {
         if state == InstanceState::Idle {
             return Ok(());
         }
+        logging::info(Some(id), format!("停止实例：state={state:?} now={now_ms}"));
         if let Some(executor) = self.executors.get_mut(id) {
             executor.abort(now_ms);
         }
@@ -361,6 +403,7 @@ impl RuntimeManager {
         if self.runtime.state() != RuntimeState::Running {
             return;
         }
+        logging::info(None, format!("手动触发窗口重新扫描：now={now_ms}"));
         self.scan(now_ms);
     }
 
@@ -372,6 +415,13 @@ impl RuntimeManager {
         if self.runtime.state() != RuntimeState::Running {
             return;
         }
+        logging::debug(
+            None,
+            format!(
+                "管理器 tick：now_ms={now_ms} time_of_day={time_of_day:?} 实例数={}",
+                self.runtime.instances().len()
+            ),
+        );
         self.maybe_scan(now_ms);
         self.retry_abnormal_instances(now_ms);
         self.tick_instances(now_ms, time_of_day);
@@ -413,6 +463,7 @@ impl RuntimeManager {
                 continue;
             }
             if let Some(executor) = self.executors.get_mut(&id) {
+                logging::debug(Some(&id), format!("请求刷新 HUD 快照：now={now_ms}"));
                 executor.refresh_hud_snapshot(now_ms);
             }
         }
@@ -430,6 +481,10 @@ impl RuntimeManager {
         if state == InstanceState::Running && !frozen {
             return Ok(());
         }
+        logging::info(
+            Some(id),
+            format!("开始启动实例：state={state:?} frozen={frozen} now={now_ms}"),
+        );
         if state == InstanceState::Frozen {
             self.unfreeze_instance(id, now_ms)?;
         } else {
@@ -514,17 +569,27 @@ impl RuntimeManager {
         resume: Option<RuntimeCheckpoint>,
         key: CheckpointKey,
     ) -> Result<ManagedExecutor, String> {
+        let instance_id = config.instance_id.clone();
         let executor = InstanceExecutor::new_with_checkpoint(
             config,
             Arc::clone(&self.services),
             resume,
         )
-        .map_err(|error| error.to_string())?
+        .map_err(|error| {
+            let message = error.to_string();
+            logging::error(
+                Some(&instance_id),
+                format!("实例执行器创建失败：{message}"),
+            );
+            message
+        })?
         .with_progress_sink(self.checkpoint_sink(key));
         match self.executor_mode {
             ExecutorMode::Inline => Ok(ManagedExecutor::inline(executor)),
-            ExecutorMode::Threaded => ManagedExecutor::spawn(executor)
-                .map_err(|error| format!("实例执行线程启动失败：{error}")),
+            ExecutorMode::Threaded => ManagedExecutor::spawn(executor).map_err(|error| {
+                logging::error(Some(&instance_id), format!("实例执行线程启动失败：{error}"));
+                error
+            }),
         }
     }
 
@@ -545,6 +610,16 @@ impl RuntimeManager {
         else {
             return;
         };
+        logging::debug(
+            Some(id),
+            format!(
+                "保存当前进度快照：路线={} 环节={} 步骤={} 轮次={} now={now_ms}",
+                progress.route_id.0,
+                progress.stage_id.0,
+                progress.step_index + 1,
+                progress.round
+            ),
+        );
         progress.saved_at = now_ms;
         let Some(instance) = self.runtime.instance_mut(id) else {
             return;
@@ -619,6 +694,15 @@ impl RuntimeManager {
         self.last_scan_ms = Some(now_ms);
         let windows = self.windows.scan_windows();
         let assignments = assign_windows(&self.plans, &windows, self.config.window_limit);
+        logging::info(
+            None,
+            format!(
+                "扫描窗口：now={now_ms} 可见窗口数={} 分配数={} 方案数={}",
+                windows.len(),
+                assignments.len(),
+                self.plans.len()
+            ),
+        );
 
         let lost: Vec<(InstanceId, String)> = self
             .runtime
@@ -633,6 +717,12 @@ impl RuntimeManager {
             .map(|instance| (instance.id.clone(), instance.fingerprint.clone()))
             .collect();
         for (id, fingerprint) in lost {
+            logging::warn(
+                Some(&id),
+                format!(
+                    "窗口丢失或不再匹配，移除实例：指纹={fingerprint} now={now_ms}"
+                ),
+            );
             if let Some(executor) = self.executors.get_mut(&id) {
                 executor.abort(now_ms);
             }
@@ -665,6 +755,13 @@ impl RuntimeManager {
             if let Some(id) = existing {
                 self.bindings.insert(id.clone(), assignment.clone());
                 if let Some(executor) = self.executors.get_mut(&id) {
+                    logging::debug(
+                        Some(&id),
+                        format!(
+                            "同步已有实例窗口：handle={} fingerprint={}",
+                            assignment.handle, assignment.fingerprint
+                        ),
+                    );
                     executor.update_window(assignment.handle.clone(), assignment.view);
                 }
                 continue;
@@ -684,6 +781,13 @@ impl RuntimeManager {
         };
         let id = InstanceId::from(format!("i-{}", self.next_instance_seq));
         self.next_instance_seq = self.next_instance_seq.saturating_add(1);
+        logging::info(
+            Some(&id),
+            format!(
+                "创建实例：指纹={} 方案={} handle={} now={now_ms}",
+                assignment.fingerprint, assignment.plan_id.0, assignment.handle
+            ),
+        );
         let key = CheckpointKey {
             fingerprint: assignment.fingerprint.clone(),
             plan_id: assignment.plan_id.clone(),
@@ -743,6 +847,7 @@ impl RuntimeManager {
                 }
             }
             Err(error) => {
+                logging::error(Some(&id), format!("实例启动失败：{error}"));
                 self.push_event(
                     now_ms,
                     None,
@@ -793,6 +898,13 @@ impl RuntimeManager {
     }
 
     fn stop_all_instances(&mut self, now_ms: i64) {
+        logging::info(
+            None,
+            format!(
+                "停止全部实例：实例数={} now={now_ms}",
+                self.executors.len()
+            ),
+        );
         let ids: Vec<InstanceId> = self
             .runtime
             .instances()
@@ -858,6 +970,7 @@ impl RuntimeManager {
             executor.take_output()
         };
         for event in output.events {
+            logging::debug(Some(id), format!("运行时事件：{:?}", event.kind));
             self.events.push(event);
         }
         if let Some(progress) = output.progress {
@@ -873,6 +986,16 @@ impl RuntimeManager {
             if let Some(key) = key
                 && self.last_saved_progress.get(id) != Some(&progress)
             {
+                logging::debug(
+                    Some(id),
+                    format!(
+                        "保存检查点：路线={} 环节={} 步骤={} 轮次={}",
+                        progress.route_id.0,
+                        progress.stage_id.0,
+                        progress.step_index + 1,
+                        progress.round
+                    ),
+                );
                 self.checkpoints.save(&key, &progress);
                 self.last_saved_progress.insert(id.clone(), progress);
             }
@@ -886,6 +1009,10 @@ impl RuntimeManager {
     /// 处理单实例执行 panic：隔离故障（卸载执行器、释放租约与按键），
     /// 置 `Abnormal` 并按退避安排重试；超过上限后冻结该实例。
     fn handle_instance_failure(&mut self, id: &InstanceId, reason: String, now_ms: i64) {
+        logging::error(
+            Some(id),
+            format!("实例执行失败，隔离故障并卸载执行器：reason={reason} now={now_ms}"),
+        );
         self.executors.remove(id);
         self.cancel_lease(id, now_ms);
         let _ = self.services.input.release_all();
@@ -902,6 +1029,10 @@ impl RuntimeManager {
             .map_or(0, |failure| failure.attempts)
             .saturating_add(1);
         if attempts > self.config.max_instance_restarts {
+            logging::error(
+                Some(id),
+                format!("实例连续异常超过上限，冻结实例：attempts={attempts} reason={reason}"),
+            );
             if let Some(instance) = self.runtime.instance_mut(id) {
                 instance.frozen = true;
             }
@@ -915,6 +1046,13 @@ impl RuntimeManager {
                 },
             );
         } else {
+            logging::warn(
+                Some(id),
+                format!(
+                    "安排异常实例退避重试：attempts={attempts} 退避={}ms now={now_ms}",
+                    self.config.instance_restart_backoff_ms
+                ),
+            );
             self.failures.insert(
                 id.clone(),
                 InstanceFailure {
@@ -977,11 +1115,16 @@ impl RuntimeManager {
             };
             match self.create_managed_executor(config, resume, key) {
                 Ok(executor) => {
+                    logging::info(
+                        Some(&id),
+                        format!("异常实例退避重试：重建执行器 now={now_ms}"),
+                    );
                     self.executors.insert(id.clone(), executor);
                     let _ = self.transition_instance(&id, InstanceState::Starting, now_ms);
                     let _ = self.transition_instance(&id, InstanceState::Running, now_ms);
                 }
                 Err(error) => {
+                    logging::error(Some(&id), format!("异常实例重建失败：{error}"));
                     if let Some(instance) = self.runtime.instance_mut(&id) {
                         instance.frozen = true;
                     }
@@ -1015,6 +1158,10 @@ impl RuntimeManager {
             from
         };
         if from != next {
+            logging::info(
+                Some(id),
+                format!("实例状态变化：{from:?} -> {next:?} now={now_ms}"),
+            );
             self.push_event(
                 now_ms,
                 Some(id.clone()),
@@ -1601,6 +1748,48 @@ mod tests {
         manager.stop_instance(&id, 1_000).expect("停止实例");
         assert_eq!(manager.status().instances[0].state, InstanceState::Idle);
         assert!(manager.executors.is_empty(), "停止后应卸载执行线程句柄");
+    }
+
+    #[test]
+    fn threaded_executor_logs_actor_lifecycle_and_tick() {
+        let input = RecordingInput::new();
+        let snapshot = PlayerSnapshot::new();
+        let services = Arc::new(ExecutionServices::new(
+            input.clone(),
+            snapshot,
+            crate::runtime::DEFAULT_LEASE_DURATION_MS,
+        ));
+        let (mut manager, _windows) = threaded_manager(
+            vec![plan_with("Mir2", click_step(None))],
+            vec![runtime_window("LogActor", "Mir2.exe", "0x1")],
+            services,
+            true,
+        );
+        let (_, logs) = crate::runtime::logging::test_capture::capture(|| {
+            assert!(wait_for(&mut manager, |manager| kinds(manager)
+                .iter()
+                .any(|kind| matches!(kind, RuntimeEventKind::RoundSettled { .. }))));
+        });
+        assert!(
+            logs.iter()
+                .any(|line| line.contains("执行线程启动") && line.contains("i-1")),
+            "缺少执行线程启动日志: {logs:?}"
+        );
+        assert!(
+            logs.iter()
+                .any(|line| line.contains("执行线程收到 tick") && line.contains("[i-1]")),
+            "缺少执行线程 tick 日志: {logs:?}"
+        );
+        assert!(
+            logs.iter().any(|line| line.contains("执行线程 tick 完成")
+                && line.contains("[i-1]")),
+            "缺少执行线程 tick 完成日志: {logs:?}"
+        );
+        assert!(
+            logs.iter()
+                .any(|line| line.contains("开始轮次") && line.contains("[i-1]")),
+            "缺少轮次日志: {logs:?}"
+        );
     }
 
     #[test]

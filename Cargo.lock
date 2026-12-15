@@ -5510,6 +5510,7 @@ dependencies = [
  "image",
  "imageproc",
  "legend-coords",
+ "log",
  "playact",
  "regex",
  "rusto-rs",

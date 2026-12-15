@@ -17,6 +17,7 @@ mod executor_actor;
 mod guard;
 mod instance;
 mod lease;
+mod logging;
 mod manager;
 mod recognition;
 mod recognition_jobs;

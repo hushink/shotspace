@@ -21,6 +21,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg"]
 playact = { version = "0.4.0", features = ["macros", "schema"]}
 anyhow = "1"
 thiserror = "2"
+log = "0.4"
 tracing = "0.1"
 rusto-rs = "0.4.1"
 sea-orm = { version = "2.0.4", features = ["sqlx-sqlite", "runtime-tokio", "macros", "schema-sync"] }

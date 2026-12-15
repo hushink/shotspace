@@ -14,6 +14,7 @@ use crate::plan::{InputEvent, Point, RECOGNITION_ITEMS, RecognitionItemId, Templ
 
 use super::command::{ExecutionFeedback, RuntimeCommand};
 use super::instance::InstanceId;
+use super::logging;
 use super::recognition::{RecognitionHistory, Snapshot};
 use super::recognition_jobs::{
     RecognitionAck, RecognitionHub, RecognitionLane, RecognitionRequest,
@@ -378,11 +379,16 @@ impl ExecutionDriver {
 
     /// 看门狗检查：过期租约强制释放并转交给等待队首。
     pub fn expire_lease(&self, now_ms: i64) -> Option<LeaseStep> {
-        self.services
+        let step = self
+            .services
             .scheduler
             .lock()
             .ok()
-            .and_then(|mut scheduler| scheduler.tick(now_ms))
+            .and_then(|mut scheduler| scheduler.tick(now_ms));
+        if let Some(step) = &step {
+            logging::warn(None, format!("前台租约过期释放：now={now_ms} step={step:?}"));
+        }
+        step
     }
 
     /// 推进一帧：先非阻塞收取识别 Ack，再尝试执行挂起的输入批次。
@@ -451,6 +457,13 @@ impl ExecutionDriver {
 
     /// 取消挂起批次与实例的排队 / 持有租约（停止、冻结或回退时调用）。
     pub fn cancel(&mut self, instance_id: &InstanceId, now_ms: i64) {
+        logging::info(
+            Some(instance_id),
+            format!(
+                "取消执行驱动：清理挂起输入、在途识别与前台租约，now={now_ms}，had_pending_input={}",
+                self.pending_input.is_some()
+            ),
+        );
         self.pending_input = None;
         self.allow_position_jump = false;
         self.position_jump_candidate = None;
@@ -465,10 +478,18 @@ impl ExecutionDriver {
     /// 恢复检查点后，首次动作前若快照缺少人物坐标，先单点重新识别再决定是否随机移动。
     pub fn request_recovery_position_check(&mut self) {
         self.retry_position_before_recovery = true;
+        logging::debug(None, "请求恢复后的首次人物坐标检查");
     }
 
     /// 暂停执行：取消实例的排队 / 持有租约并丢弃在途识别，但保留挂起输入批次供解冻后继续。
     pub fn suspend(&mut self, instance_id: &InstanceId, now_ms: i64) {
+        logging::info(
+            Some(instance_id),
+            format!(
+                "暂停执行驱动：丢弃在途识别并取消租约，now={now_ms}，保留挂起输入={}",
+                self.pending_input.is_some()
+            ),
+        );
         self.invalidate_recognitions();
         if let Ok(mut scheduler) = self.services.scheduler.lock() {
             scheduler.cancel(instance_id, now_ms);
@@ -477,6 +498,15 @@ impl ExecutionDriver {
 
     /// 窗口句柄变化：保留当前识别请求并用新窗口句柄重新提交，旧代次 Ack 将被丢弃。
     pub(super) fn window_changed(&mut self) {
+        logging::debug(
+            None,
+            format!(
+                "窗口变化：识别代次 {} -> {}，重新提交在途识别={}",
+                self.recognition_epoch,
+                self.recognition_epoch.wrapping_add(1),
+                self.recognition.is_some()
+            ),
+        );
         self.recognition_epoch = self.recognition_epoch.wrapping_add(1);
         if let Some(rec) = self.recognition.as_mut() {
             rec.job_id = None;
@@ -487,6 +517,9 @@ impl ExecutionDriver {
 
     /// 丢弃当前在途决策识别（例如轮次边界条件变化，不再需要本次地图识别）。
     pub(super) fn discard_recognition(&mut self) {
+        if self.recognition.is_some() || self.queued_recognize.is_some() {
+            logging::debug(None, "丢弃当前在途/暂存的决策识别");
+        }
         self.invalidate_recognitions();
     }
 
@@ -507,6 +540,12 @@ impl ExecutionDriver {
         now_ms: i64,
     ) {
         if self.recognition.is_some() {
+            logging::debug(
+                Some(&world.instance_id),
+                format!(
+                    "前一个识别尚未结束，暂存识别命令：template={template_id:?} items={items:?} requested_at={now_ms}"
+                ),
+            );
             self.queued_recognize = Some(QueuedRecognize {
                 template_id,
                 items,
@@ -568,9 +607,25 @@ impl ExecutionDriver {
         match self.services.recognition.submit(request) {
             Ok(job_id) => {
                 rec.job_id = Some(job_id);
+                logging::debug(
+                    Some(&world.instance_id),
+                    format!(
+                        "提交识别请求：job={job_id} kind={:?} template={:?} items={:?} epoch={epoch} requested_at={}",
+                        rec.kind, rec.template_id, rec.items, rec.requested_at_ms
+                    ),
+                );
                 true
             }
-            Err(_) => false,
+            Err(error) => {
+                logging::warn(
+                    Some(&world.instance_id),
+                    format!(
+                        "提交识别请求失败，等待下帧重试：kind={:?} template={:?} error={error}",
+                        rec.kind, rec.template_id
+                    ),
+                );
+                false
+            }
         }
     }
 
@@ -583,6 +638,13 @@ impl ExecutionDriver {
         if self.recognition.is_none()
             && let Some(queued) = self.queued_recognize.take()
         {
+            logging::debug(
+                Some(&world.instance_id),
+                format!(
+                    "启动暂存识别命令：template={:?} items={:?} requested_at={}",
+                    queued.template_id, queued.items, queued.requested_at_ms
+                ),
+            );
             self.recognition = Some(InFlightRecognition {
                 job_id: None,
                 kind: RecognitionKind::Command,
@@ -608,14 +670,40 @@ impl ExecutionDriver {
                 break;
             };
             let Some(rec) = self.recognition.as_ref() else {
+                logging::debug(
+                    Some(&world.instance_id),
+                    format!("丢弃无主识别 Ack：job={} epoch={}", ack.job_id, ack.epoch),
+                );
                 continue;
             };
             if rec.job_id != Some(ack.job_id) || ack.epoch != self.recognition_epoch {
+                logging::debug(
+                    Some(&world.instance_id),
+                    format!(
+                        "丢弃过期识别 Ack：job={} ack_epoch={} current_epoch={} expected_job={:?}",
+                        ack.job_id,
+                        ack.epoch,
+                        self.recognition_epoch,
+                        rec.job_id
+                    ),
+                );
                 continue;
             }
             let kind = rec.kind;
             let template_id = rec.template_id.clone();
             self.recognition = None;
+            logging::debug(
+                Some(&world.instance_id),
+                format!(
+                    "收到识别 Ack：job={} kind={:?} template={:?} captured_at={} values={} epoch={}",
+                    ack.job_id,
+                    kind,
+                    template_id,
+                    ack.snapshot.captured_at_ms,
+                    ack.snapshot.values.len(),
+                    ack.epoch
+                ),
+            );
             match kind {
                 RecognitionKind::Command => {
                     world.recognition = ack.history;
@@ -644,6 +732,14 @@ impl ExecutionDriver {
         });
         if timed_out {
             let rec = self.recognition.take().expect("已检查在途识别");
+            let waited_ms = now_ms.saturating_sub(rec.requested_at_ms);
+            logging::warn(
+                Some(&world.instance_id),
+                format!(
+                    "识别超时：job={:?} kind={:?} 已等待={}ms 阈值={}ms",
+                    rec.job_id, rec.kind, waited_ms, self.services.recognition_timeout_ms
+                ),
+            );
             match rec.kind {
                 RecognitionKind::Command => {
                     world.set_feedback(ExecutionFeedback::RecognizeFailed(format!(
@@ -759,8 +855,18 @@ impl ExecutionDriver {
                 .map(|template| template.id.clone())
         });
         let Some(template_id) = template_id else {
+            logging::debug(
+                Some(&world.instance_id),
+                format!("跳过决策快照刷新：缺少当前模板 purpose={purpose:?}"),
+            );
             return true;
         };
+        logging::debug(
+            Some(&world.instance_id),
+            format!(
+                "发起决策快照刷新：purpose={purpose:?} template={template_id:?} requested_at={now_ms}"
+            ),
+        );
         self.start_recognition(
             world,
             RecognitionKind::Refresh(purpose),
@@ -791,12 +897,20 @@ impl ExecutionDriver {
             }
             Ok(ActionPlan::Execute(action)) => action,
             Err(reason) => {
+                logging::warn(
+                    Some(&world.instance_id),
+                    format!("输入批次规划失败：{reason}"),
+                );
                 world.set_feedback(ExecutionFeedback::InputDone(Err(reason)));
                 return true;
             }
         };
         // 已确认角色处于自动挂机状态时不再接管键鼠：不移动、不点击、不按键。
         if world.is_auto_grinding() {
+            logging::debug(
+                Some(&world.instance_id),
+                format!("角色处于自动挂机状态，暂缓输入注入 now={now_ms}"),
+            );
             self.pending_input = Some(pending);
             return false;
         }
@@ -805,10 +919,18 @@ impl ExecutionDriver {
         match lease {
             LeaseOutcome::Acquired => {}
             LeaseOutcome::Queued => {
+                logging::debug(
+                    Some(&world.instance_id),
+                    format!("前台租约排队中，等待下一帧 now={now_ms}"),
+                );
                 self.pending_input = Some(pending);
                 return false;
             }
             LeaseOutcome::Failed(reason) => {
+                logging::warn(
+                    Some(&world.instance_id),
+                    format!("前台租约申请失败：{reason}"),
+                );
                 world.set_feedback(ExecutionFeedback::InputDone(Err(reason)));
                 return true;
             }
@@ -824,31 +946,79 @@ impl ExecutionDriver {
                 PendingAction::RightClick {
                     screen,
                     target_marker,
-                    ..
+                    origin,
+                    waypoint,
+                    kind,
                 } => {
+                    logging::info(
+                        Some(&world.instance_id),
+                        format!(
+                            "注入传送右键移动：screen={screen:?} 原位置=({},{}) 路径点=({},{}) kind={kind:?} target_marker={target_marker:?}",
+                            origin.x, origin.y, waypoint.x, waypoint.y
+                        ),
+                    );
                     if let Some(target_point) = target_marker {
                         self.services.input.mark_target(*target_point);
                     }
                     self.services.input.transfer_move_click(*screen)
                 }
                 PendingAction::RandomMove { screen } => {
+                    logging::info(
+                        Some(&world.instance_id),
+                        format!("注入随机移动：screen={screen:?}"),
+                    );
                     self.services.input.transfer_move_click(*screen)
                 }
                 PendingAction::Standard {
                     click,
                     target_marker,
-                    ..
+                    await_stop_after,
                 } => {
+                    logging::info(
+                        Some(&world.instance_id),
+                        format!(
+                            "注入输入：点击={click:?} 事件数={} is_ui={} screen_point={:?} await_stop={} target_marker={target_marker:?}",
+                            pending.events.len(),
+                            pending.is_ui_operation,
+                            pending.screen_point,
+                            await_stop_after
+                        ),
+                    );
                     if let Some(target_point) = target_marker {
                         self.services.input.mark_target(*target_point);
                     }
-                    inject_input(self.services.input.as_ref(), *click, &pending.events)
+                    inject_input(
+                        self.services.input.as_ref(),
+                        &world.instance_id,
+                        *click,
+                        &pending.events,
+                    )
                 }
             },
-            Err(reason) => Err(reason),
+            Err(reason) => {
+                logging::warn(
+                    Some(&world.instance_id),
+                    format!("前台窗口保护检查失败：{reason}"),
+                );
+                Err(reason)
+            }
         };
+        match &result {
+            Ok(()) => logging::debug(
+                Some(&world.instance_id),
+                format!("输入注入成功 now={now_ms}"),
+            ),
+            Err(reason) => logging::warn(
+                Some(&world.instance_id),
+                format!("输入注入失败：{reason}"),
+            ),
+        }
         if let Ok(mut scheduler) = self.services.scheduler.lock() {
             let _ = scheduler.release(&world.instance_id, now_ms);
+            logging::debug(
+                Some(&world.instance_id),
+                format!("释放前台租约 now={now_ms}"),
+            );
         }
 
         match action {
@@ -876,6 +1046,19 @@ impl ExecutionDriver {
                 pending.move_clicks += 1;
                 self.allow_position_jump = false;
                 self.position_jump_candidate = None;
+                logging::debug(
+                    Some(&world.instance_id),
+                    format!(
+                        "传送移动后按推算更新位置：from=({},{}) waypoint=({},{}) predicted=({},{}) move_clicks={}",
+                        origin.x,
+                        origin.y,
+                        waypoint.x,
+                        waypoint.y,
+                        predicted.x,
+                        predicted.y,
+                        pending.move_clicks
+                    ),
+                );
                 if let Some(target) = pending.click {
                     let remaining = map_distance(predicted, target);
                     if pending.move_clicks == 1 {
@@ -937,6 +1120,10 @@ impl ExecutionDriver {
             } => {
                 let input_ok = result.is_ok();
                 if input_ok && await_stop_after {
+                    logging::debug(
+                        Some(&world.instance_id),
+                        format!("动作后等待人物停稳：now={now_ms}"),
+                    );
                     self.await_stop = Some(StopWait {
                         started_at_ms: now_ms,
                         last_position: None,
@@ -1036,6 +1223,10 @@ impl ExecutionDriver {
                     self.mark_transfer_target(world, target);
                 }
                 if observed.is_none() {
+                    logging::debug(
+                        Some(&world.instance_id),
+                        format!("传送停稳观测未识别到坐标，按推算位置继续 now={now_ms}"),
+                    );
                     // 人物坐标识别失败：已有位置估算与目标时，按推算方向继续移动直到重新识别。
                     pending.last_move_at_ms = None;
                     pending.settle_last_position = None;
@@ -1061,6 +1252,13 @@ impl ExecutionDriver {
                     };
                     if stable {
                         if let Some(actual) = observed {
+                            logging::debug(
+                                Some(&world.instance_id),
+                                format!(
+                                    "传送移动停稳确认：actual=({},{}) move_clicks={}",
+                                    actual.x, actual.y, pending.move_clicks
+                                ),
+                            );
                             resolve_obstacle(pending, actual, target)?;
                         }
                         pending.last_move_at_ms = None;
@@ -1068,6 +1266,10 @@ impl ExecutionDriver {
                         pending.settle_next_poll_ms = None;
                         pending.settle_origin_polls = 0;
                     } else if elapsed >= TRANSFER_SETTLE_TIMEOUT_MS {
+                        logging::debug(
+                            Some(&world.instance_id),
+                            format!("等待传送停稳超时（{}ms），按推算位置继续", elapsed),
+                        );
                         pending.last_move_at_ms = None;
                         pending.settle_last_position = None;
                         pending.settle_next_poll_ms = None;
@@ -1267,6 +1469,10 @@ impl ExecutionDriver {
                 .collect::<String>()
         };
         if normalize(&current) == normalize(required) {
+            logging::debug(
+                Some(&world.instance_id),
+                format!("地图切换确认：map=「{current}」 required=「{required}」 now={now_ms}"),
+            );
             pending.map_wait_started_at = None;
             pending.map_wait_next_poll_ms = None;
             self.map_transition_pending = false;
@@ -1276,6 +1482,13 @@ impl ExecutionDriver {
             if !awaited_stop && !self.map_transition_pending {
                 return Ok(None);
             }
+            logging::debug(
+                Some(&world.instance_id),
+                format!(
+                    "点击后等待地图切换：当前=「{current}」 要求=「{required}」 超时={}ms now={now_ms}",
+                    STAGE_MAP_WAIT_TIMEOUT_MS
+                ),
+            );
             pending.map_wait_started_at = Some(now_ms);
             pending.map_wait_next_poll_ms = Some(now_ms.saturating_add(STAGE_MAP_WAIT_POLL_MS));
             self.map_transition_pending = true;
@@ -1320,6 +1533,10 @@ impl ExecutionDriver {
                 if wait.last_position == Some(actual) {
                     let same_since = wait.same_since_ms.unwrap_or(now_ms);
                     if now_ms.saturating_sub(same_since) >= ACTION_STOP_CONFIRM_MS {
+                        logging::debug(
+                            Some(&world.instance_id),
+                            format!("动作后人物停稳确认：position=({},{}) now={now_ms}", actual.x, actual.y),
+                        );
                         let step_label = transfer_step_label(world);
                         world.emit(
                             now_ms,
@@ -1527,21 +1744,53 @@ impl ExecutionDriver {
                     .active()
                     .is_some_and(|lease| &lease.instance_id == instance_id)
                 {
+                    logging::debug(
+                        Some(instance_id),
+                        format!("前台租约已持有：now={now_ms}"),
+                    );
                     return LeaseOutcome::Acquired;
                 }
                 if scheduler.is_queued(instance_id) {
+                    logging::debug(
+                        Some(instance_id),
+                        format!("前台租约仍在排队：now={now_ms}"),
+                    );
                     return LeaseOutcome::Queued;
                 }
                 match scheduler.request(
                     LeaseRequest::normal(instance_id.clone(), self.services.lease_duration_ms),
                     now_ms,
                 ) {
-                    Ok(LeaseDecision::Granted(_)) => LeaseOutcome::Acquired,
-                    Ok(LeaseDecision::Queued) => LeaseOutcome::Queued,
-                    Err(error) => LeaseOutcome::Failed(error.to_string()),
+                    Ok(LeaseDecision::Granted(_)) => {
+                        logging::info(
+                            Some(instance_id),
+                            format!(
+                                "获得前台租约：now={now_ms} lease_ms={}",
+                                self.services.lease_duration_ms
+                            ),
+                        );
+                        LeaseOutcome::Acquired
+                    }
+                    Ok(LeaseDecision::Queued) => {
+                        logging::debug(
+                            Some(instance_id),
+                            format!("前台租约排队：now={now_ms}"),
+                        );
+                        LeaseOutcome::Queued
+                    }
+                    Err(error) => {
+                        logging::warn(
+                            Some(instance_id),
+                            format!("前台租约申请失败：{error}"),
+                        );
+                        LeaseOutcome::Failed(error.to_string())
+                    }
                 }
             }
-            Err(_) => LeaseOutcome::Failed("调度器不可用".to_string()),
+            Err(_) => {
+                logging::error(Some(&world.instance_id), "前台租约调度器锁不可用");
+                LeaseOutcome::Failed("调度器不可用".to_string())
+            }
         }
     }
 
@@ -1573,9 +1822,19 @@ impl ExecutionDriver {
             return PositionProbe::Pending;
         }
         let Some(template_id) = world.active_template_id.clone() else {
+            logging::debug(
+                Some(&world.instance_id),
+                format!("跳过人物坐标观测：缺少当前模板 purpose={purpose:?}"),
+            );
             world.position_recognized = false;
             return PositionProbe::Ready(None);
         };
+        logging::debug(
+            Some(&world.instance_id),
+            format!(
+                "发起人物坐标观测：purpose={purpose:?} template={template_id:?} requested_at={now_ms}"
+            ),
+        );
         // 使用独立的识别历史，避免模板配置「沿用上次有效值」时把旧坐标误当成当前真实位置。
         self.start_recognition(
             world,
@@ -1602,12 +1861,31 @@ impl ExecutionDriver {
         snapshot: &Snapshot,
     ) -> Option<MapPoint> {
         let Some(position) = snapshot_position(snapshot) else {
+            logging::debug(
+                Some(&world.instance_id),
+                format!(
+                    "人物坐标观测失败：无法解析坐标，captured_at={}",
+                    snapshot.captured_at_ms
+                ),
+            );
             world.position_recognized = false;
             return None;
         };
         if let Ok(baseline) = world.player_anchor()
             && map_distance(baseline, position) > TRANSFER_MAX_OBSERVATION_JUMP_TILES
         {
+            logging::debug(
+                Some(&world.instance_id),
+                format!(
+                    "人物坐标跳变超过阈值：baseline=({},{}) observed=({},{}) allow_jump={} candidate={:?}",
+                    baseline.x,
+                    baseline.y,
+                    position.x,
+                    position.y,
+                    self.allow_position_jump,
+                    self.position_jump_candidate.map(|point| (point.x, point.y))
+                ),
+            );
             // 单次移动最多 2 格；跳变过大通常是 OCR 误读，忽略并保留推算位置。
             // 但步骤点击可能导致传送/切换地图：连续两次识别到同一新坐标时确认为真实位置。
             if self.allow_position_jump {
@@ -1616,6 +1894,13 @@ impl ExecutionDriver {
                     self.allow_position_jump = false;
                     world.update_estimated_position(position);
                     world.position_recognized = true;
+                    logging::info(
+                        Some(&world.instance_id),
+                        format!(
+                            "确认地图坐标跳变：新位置 ({},{})",
+                            position.x, position.y
+                        ),
+                    );
                     return Some(position);
                 }
                 self.position_jump_candidate = Some(position);
@@ -1628,6 +1913,13 @@ impl ExecutionDriver {
         self.position_jump_candidate = None;
         world.update_estimated_position(position);
         world.position_recognized = true;
+        logging::debug(
+            Some(&world.instance_id),
+            format!(
+                "人物坐标更新：position=({},{}) captured_at={}",
+                position.x, position.y, snapshot.captured_at_ms
+            ),
+        );
         Some(position)
     }
 }
@@ -2031,20 +2323,41 @@ fn resolve_screen_point_from(
 /// - 只有键鼠录入：直接回放事件。
 fn inject_input(
     input: &dyn InputDriver,
+    instance_id: &InstanceId,
     click: Option<ScreenPoint>,
     events: &[InputEvent],
 ) -> Result<(), String> {
     if let Some(point) = click {
         if events.is_empty() {
+            logging::debug(
+                Some(instance_id),
+                format!("执行左键点击：point={point:?}"),
+            );
             input.click(point)?;
         } else {
+            logging::debug(
+                Some(instance_id),
+                format!("移动鼠标到点击坐标：point={point:?}"),
+            );
             input.move_pointer(point)?;
         }
     }
     for event in events {
         match event {
-            InputEvent::Key { key, pressed } => input.key(key, *pressed)?,
-            InputEvent::MouseButton { button, pressed } => input.mouse_button(*button, *pressed)?,
+            InputEvent::Key { key, pressed } => {
+                logging::debug(
+                    Some(instance_id),
+                    format!("回放键盘事件：key={key} pressed={pressed}"),
+                );
+                input.key(key, *pressed)?;
+            }
+            InputEvent::MouseButton { button, pressed } => {
+                logging::debug(
+                    Some(instance_id),
+                    format!("回放鼠标按键事件：button={button:?} pressed={pressed}"),
+                );
+                input.mouse_button(*button, *pressed)?;
+            }
         }
     }
     Ok(())

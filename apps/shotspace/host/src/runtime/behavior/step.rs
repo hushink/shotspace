@@ -14,6 +14,7 @@ use crate::plan::{RECOGNITION_ITEMS, StageId, Step, TemplateId};
 use super::super::command::{ExecutionFeedback, RuntimeCommand};
 use super::super::event::RuntimeEventKind;
 use super::super::instance::RuntimeCheckpoint;
+use super::super::logging;
 use super::super::world::ExecutionWorld;
 
 /// 步骤动作节点。
@@ -99,6 +100,16 @@ impl StepNode {
             round: world.round,
             saved_at: now_ms,
         });
+        logging::info(
+            Some(&world.instance_id),
+            format!(
+                "开始步骤：路线={} 环节={} 步骤 {:02}「{}」 模板={template_id:?} now={now_ms}",
+                world.route.id.0,
+                self.stage_id.0,
+                self.step_index + 1,
+                self.step.name
+            ),
+        );
         world.commands.push(RuntimeCommand::Recognize {
             template_id,
             items: RECOGNITION_ITEMS.to_vec(),
@@ -154,6 +165,17 @@ impl StepNode {
             .coordinate
             .map(|point| MapPoint::new(point.x, point.y));
         let events = self.step.input.clone().unwrap_or_default();
+        logging::debug(
+            Some(&ctx.world_ref().instance_id),
+            format!(
+                "步骤决策快照就绪，提交输入：环节={} 步骤 {:02}「{}」 click={:?} 事件数={}",
+                self.stage_id.0,
+                self.step_index + 1,
+                self.step.name,
+                click.map(|point| (point.x, point.y)),
+                events.len()
+            ),
+        );
         ctx.world().commands.push(RuntimeCommand::InjectInput {
             click,
             events,
@@ -184,6 +206,15 @@ impl StepNode {
 
     fn after_input(&mut self, ctx: &mut Context<'_, ExecutionWorld>, now_ms: i64) -> Status {
         if let Some(delay_ms) = self.step.delay_ms.filter(|delay| *delay > 0) {
+            logging::debug(
+                Some(&ctx.world_ref().instance_id),
+                format!(
+                    "步骤延迟等待：环节={} 步骤 {:02}「{}」 延迟={delay_ms}ms now={now_ms}",
+                    self.stage_id.0,
+                    self.step_index + 1,
+                    self.step.name
+                ),
+            );
             self.phase = StepPhase::WaitingDelay {
                 until_ms: now_ms.saturating_add(delay_ms as i64),
             };
@@ -218,9 +249,17 @@ impl StepNode {
         world.emit(
             now_ms,
             RuntimeEventKind::StepSucceeded {
-                stage_id,
+                stage_id: stage_id.clone(),
                 step_index,
             },
+        );
+        logging::info(
+            Some(&world.instance_id),
+            format!(
+                "步骤完成：环节={} 步骤 {:02} now={now_ms}",
+                stage_id.0,
+                step_index + 1
+            ),
         );
         self.failures = 0;
         self.phase = StepPhase::Idle;
@@ -256,6 +295,16 @@ impl StepNode {
                 self.step.name
             )
         };
+        logging::warn(
+            Some(&ctx.world_ref().instance_id),
+            format!(
+                "步骤失败：环节={} 步骤 {:02} 尝试={}/{} 原因={reason}",
+                stage_id.0,
+                step_index + 1,
+                attempt,
+                max_attempts
+            ),
+        );
         ctx.world().emit(
             now_ms,
             RuntimeEventKind::StepFailed {
@@ -277,6 +326,15 @@ impl Node<ExecutionWorld> for StepNode {
         match self.phase {
             StepPhase::Idle => {
                 if self.skipped(ctx.world_ref()) {
+                    logging::debug(
+                        Some(&ctx.world_ref().instance_id),
+                        format!(
+                            "跳过恢复检查点之前的步骤：环节={} 步骤 {:02}「{}」",
+                            self.stage_id.0,
+                            self.step_index + 1,
+                            self.step.name
+                        ),
+                    );
                     Status::Success
                 } else {
                     self.start(ctx, now_ms)

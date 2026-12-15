@@ -30,6 +30,7 @@ tauri-plugin-autostart = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+log = { workspace = true }
 sea-orm = { workspace = true }
 regex = "1"
 image = { workspace = true }

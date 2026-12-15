@@ -18,6 +18,7 @@ use crate::roi_pipeline::{
     self, OcrRecognizer, OcrText, RawRecognition, RoiTask, TemplateMatchRecognizer,
 };
 
+use super::logging;
 use super::recognition::{BooleanOutcome, RecognitionHistory, RecognitionResult, Snapshot};
 
 /// 窗口帧来源：运行时识别的截图入口。
@@ -110,33 +111,69 @@ where
 
         while !pending.is_empty() {
             let mut outcomes: Vec<Option<RecognitionResult>> = vec![None; pending.len()];
-            if let Ok(frame) = self.frames.capture_frame(window_handle) {
-                let mut tasks = Vec::new();
-                let mut task_indices = Vec::new();
-                for (index, pending_item) in pending.iter().enumerate() {
-                    if let Ok(task) = self.build_task(
-                        plan,
-                        template_id,
-                        window_handle,
-                        &pending_item.config,
-                        pending_item.attempts == 0,
-                    ) {
-                        tasks.push(task);
-                        task_indices.push(index);
+            match self.frames.capture_frame(window_handle) {
+                Ok(frame) => {
+                    let mut tasks = Vec::new();
+                    let mut task_indices = Vec::new();
+                    for (index, pending_item) in pending.iter().enumerate() {
+                        if let Ok(task) = self.build_task(
+                            plan,
+                            template_id,
+                            window_handle,
+                            &pending_item.config,
+                            pending_item.attempts == 0,
+                        ) {
+                            tasks.push(task);
+                            task_indices.push(index);
+                        }
+                    }
+
+                    if !tasks.is_empty() {
+                        match roi_pipeline::recognize_tasks_tolerant(&frame, &tasks) {
+                            Ok((recognitions, failures)) => {
+                                for item_index in task_indices {
+                                    let item_config = &pending[item_index].config;
+                                    let outcome = recognitions
+                                        .get(item_config.item.key())
+                                        .and_then(|raw| self.evaluate_item(item_config, raw).ok());
+                                    outcomes[item_index] = outcome;
+                                }
+                                logging::debug(
+                                    None,
+                                    format!(
+                                        "ROI 批量识别完成：handle={window_handle} 模板={template_id:?} 任务数={} 成功项={} 失败项={}",
+                                        pending.len(),
+                                        recognitions.len(),
+                                        failures.len()
+                                    ),
+                                );
+                            }
+                            Err(error) => {
+                                logging::warn(
+                                    None,
+                                    format!(
+                                        "ROI 批量识别失败：handle={window_handle} 模板={template_id:?} error={error}"
+                                    ),
+                                );
+                            }
+                        }
+                    } else {
+                        logging::debug(
+                            None,
+                            format!(
+                                "识别批次没有可执行任务：handle={window_handle} 模板={template_id:?} 待识别项={}",
+                                pending.len()
+                            ),
+                        );
                     }
                 }
-
-                if !tasks.is_empty()
-                    && let Ok((recognitions, _failures)) =
-                        roi_pipeline::recognize_tasks_tolerant(&frame, &tasks)
-                {
-                    for item_index in task_indices {
-                        let item_config = &pending[item_index].config;
-                        let outcome = recognitions
-                            .get(item_config.item.key())
-                            .and_then(|raw| self.evaluate_item(item_config, raw).ok());
-                        outcomes[item_index] = outcome;
-                    }
+                Err(error) => {
+                    logging::warn(
+                        None,
+                        format!(
+                            "窗口截图失败：handle={window_handle} 指纹={window_fingerprint} error={error} now={now_ms}"
+                        ),
+                    );
                 }
             }
 
@@ -154,6 +191,13 @@ where
                     None => {
                         pending_item.attempts = pending_item.attempts.saturating_add(1);
                         if pending_item.attempts >= pending_item.config.fallback.max_attempts() {
+                            logging::debug(
+                                None,
+                                format!(
+                                    "识别项重试耗尽，使用兜底：item={:?} handle={window_handle} 尝试次数={}",
+                                    pending_item.item, pending_item.attempts
+                                ),
+                            );
                             let resolved = history.resolve(
                                 pending_item.item,
                                 None,

@@ -13,6 +13,7 @@ use crate::window_scan;
 
 use super::debug_overlay::{debug_overlay_enabled, DebugMarkerOverlay, InputMarkerKind};
 use super::driver::{ForegroundGuard, InputDriver};
+use super::logging;
 use super::recognizer::{FrameSource, TemplateSource};
 use super::scanner::{RuntimeWindow, WindowSource};
 use super::world::WindowView;
@@ -88,6 +89,10 @@ impl ForegroundGuard for WindowsForegroundGuard {
         if window_scan::is_foreground(window_handle) {
             return Ok(());
         }
+        logging::debug(
+            None,
+            format!("目标窗口不在前台，尝试激活：handle={window_handle}"),
+        );
         #[cfg(target_os = "windows")]
         {
             use std::ffi::c_void;
@@ -138,10 +143,18 @@ impl ForegroundGuard for WindowsForegroundGuard {
                     }
                 }
                 if window_scan::is_foreground(window_handle) {
+                    logging::info(
+                        None,
+                        format!("目标窗口已激活到前台：handle={window_handle}"),
+                    );
                     return Ok(());
                 }
                 std::thread::sleep(Duration::from_millis(15));
             }
+            logging::warn(
+                None,
+                format!("多次尝试后仍无法将目标窗口切到前台：handle={window_handle}"),
+            );
             Err("无法将目标窗口切到前台".to_string())
         }
         #[cfg(not(target_os = "windows"))]

@@ -10,10 +10,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
 use crate::plan::{Plan, RecognitionItemId, TemplateId};
 
 use super::instance::InstanceId;
+use super::logging;
 use super::recognition::{RecognitionHistory, Snapshot};
 use super::recognizer::SnapshotRecognizer;
 
@@ -130,6 +132,14 @@ impl InlineRecognitionDispatcher {
 
 impl RecognitionDispatcher for InlineRecognitionDispatcher {
     fn submit(&self, job: RecognitionJob) -> Result<(), String> {
+        logging::debug(
+            Some(&job.instance_id),
+            format!(
+                "内联识别开始：job={} lane={:?} template={:?} items={:?} epoch={}",
+                job.job_id, job.lane, job.template_id, job.items, job.epoch
+            ),
+        );
+        let started = Instant::now();
         let mut history = job.history.clone();
         let snapshot = self.recognizer.snapshot(
             job.plan.as_ref(),
@@ -139,6 +149,16 @@ impl RecognitionDispatcher for InlineRecognitionDispatcher {
             &job.window_fingerprint,
             &mut history,
             job.requested_at_ms,
+        );
+        logging::debug(
+            Some(&job.instance_id),
+            format!(
+                "内联识别完成：job={} lane={:?} 耗时={}ms 结果项={}",
+                job.job_id,
+                job.lane,
+                started.elapsed().as_millis(),
+                snapshot.values.len()
+            ),
         );
         let ack = RecognitionAck {
             job_id: job.job_id,
@@ -180,14 +200,21 @@ impl ThreadedRecognitionDispatcher {
         let (job_tx, job_rx) = mpsc::sync_channel::<RecognitionJob>(queue_capacity);
         let (ack_tx, ack_rx) = mpsc::channel::<RecognitionAck>();
         let job_rx = Arc::new(Mutex::new(job_rx));
+        logging::info(
+            None,
+            format!("识别线程池启动：workers={workers} queue_capacity={queue_capacity}"),
+        );
         let mut handles = Vec::with_capacity(workers);
         for index in 0..workers {
             let receiver = Arc::clone(&job_rx);
             let ack_sender = ack_tx.clone();
             let recognizer = Arc::clone(&recognizer);
+            let thread_name = format!("shotspace-ocr-{index}");
+            let worker_name = thread_name.clone();
             let handle = thread::Builder::new()
-                .name(format!("shotspace-ocr-{index}"))
+                .name(thread_name)
                 .spawn(move || {
+                    logging::debug(None, format!("识别工作线程启动：name={worker_name}"));
                     loop {
                         let job = {
                             let receiver = lock_unpoisoned(&receiver);
@@ -196,11 +223,25 @@ impl ThreadedRecognitionDispatcher {
                         let Ok(job) = job else {
                             break;
                         };
+                        logging::debug(
+                            Some(&job.instance_id),
+                            format!(
+                                "开始识别作业：job={} lane={:?} template={:?} items={:?} epoch={} requested_at={}",
+                                job.job_id,
+                                job.lane,
+                                job.template_id,
+                                job.items,
+                                job.epoch,
+                                job.requested_at_ms
+                            ),
+                        );
                         let ack = execute_job(recognizer.as_ref(), job);
                         if ack_sender.send(ack).is_err() {
+                            logging::warn(None, "识别结果通道已关闭，工作线程退出");
                             break;
                         }
                     }
+                    logging::debug(None, format!("识别工作线程退出：name={worker_name}"));
                 })
                 .map_err(|error| format!("启动识别工作线程失败：{error}"))?;
             handles.push(handle);
@@ -217,8 +258,26 @@ impl RecognitionDispatcher for ThreadedRecognitionDispatcher {
     fn submit(&self, job: RecognitionJob) -> Result<(), String> {
         match self.job_tx.try_send(job) {
             Ok(()) => Ok(()),
-            Err(TrySendError::Full(_)) => Err("识别队列已满".to_string()),
-            Err(TrySendError::Disconnected(_)) => Err("识别执行线程已停止".to_string()),
+            Err(TrySendError::Full(job)) => {
+                logging::warn(
+                    Some(&job.instance_id),
+                    format!(
+                        "识别队列已满，拒绝作业：job={} lane={:?}",
+                        job.job_id, job.lane
+                    ),
+                );
+                Err("识别队列已满".to_string())
+            }
+            Err(TrySendError::Disconnected(job)) => {
+                logging::error(
+                    Some(&job.instance_id),
+                    format!(
+                        "识别执行线程已停止，拒绝作业：job={} lane={:?}",
+                        job.job_id, job.lane
+                    ),
+                );
+                Err("识别执行线程已停止".to_string())
+            }
         }
     }
 
@@ -306,6 +365,7 @@ impl RecognitionHub {
 }
 
 fn execute_job(recognizer: &dyn SnapshotRecognizer, job: RecognitionJob) -> RecognitionAck {
+    let started = Instant::now();
     let mut history = job.history.clone();
     let outcome = catch_unwind(AssertUnwindSafe(|| {
         recognizer.snapshot(
@@ -319,8 +379,29 @@ fn execute_job(recognizer: &dyn SnapshotRecognizer, job: RecognitionJob) -> Reco
         )
     }));
     let (snapshot, history) = match outcome {
-        Ok(snapshot) => (snapshot, history),
+        Ok(snapshot) => {
+            logging::debug(
+                Some(&job.instance_id),
+                format!(
+                    "识别作业完成：job={} lane={:?} 耗时={}ms 结果项={}",
+                    job.job_id,
+                    job.lane,
+                    started.elapsed().as_millis(),
+                    snapshot.values.len()
+                ),
+            );
+            (snapshot, history)
+        }
         Err(_) => {
+            logging::warn(
+                Some(&job.instance_id),
+                format!(
+                    "识别作业异常，已转兜底快照：job={} lane={:?} 耗时={}ms",
+                    job.job_id,
+                    job.lane,
+                    started.elapsed().as_millis()
+                ),
+            );
             let mut history = job.history.clone();
             let snapshot = fallback_snapshot(
                 job.plan.as_ref(),
@@ -757,5 +838,93 @@ mod tests {
         let recognizer: Arc<dyn SnapshotRecognizer> = Arc::new(CountingRecognizer::new());
         assert!(RecognitionHub::threaded(Arc::clone(&recognizer), 0, 4).is_err());
         assert!(RecognitionHub::threaded(recognizer, 1, 0).is_err());
+    }
+
+    #[test]
+    fn threaded_hub_logs_pool_lifecycle_job_start_and_completion() {
+        let (job_id, logs) = crate::runtime::logging::test_capture::capture(|| {
+            let recognizer: Arc<dyn SnapshotRecognizer> = Arc::new(CountingRecognizer::new());
+            let hub = RecognitionHub::threaded(recognizer, 1, 4).expect("启动线程池");
+            let job_id = hub
+                .submit(request(
+                    "log-thread-i",
+                    RecognitionLane::Decision,
+                    RecognitionHistory::default(),
+                    100,
+                ))
+                .expect("提交作业");
+            let ack = wait_for_ack(
+                &hub,
+                &InstanceId::from("log-thread-i"),
+                RecognitionLane::Decision,
+                Duration::from_secs(2),
+            )
+            .expect("Ack");
+            assert_eq!(ack.job_id, job_id);
+            job_id
+        });
+        assert!(
+            logs.iter().any(|line| line.contains("识别线程池启动")
+                && line.contains("workers=1")
+                && line.contains("queue_capacity=4")),
+            "缺少线程池启动日志: {logs:?}"
+        );
+        assert!(
+            logs.iter().any(|line| line.contains("识别工作线程启动")),
+            "缺少工作线程启动日志: {logs:?}"
+        );
+        assert!(
+            logs.iter().any(|line| line.contains("[log-thread-i]")
+                && line.contains("开始识别作业")
+                && line.contains(&format!("job={job_id}"))),
+            "缺少单作业开始日志: {logs:?}"
+        );
+        assert!(
+            logs.iter().any(|line| line.contains("[log-thread-i]")
+                && line.contains("识别作业完成")
+                && line.contains(&format!("job={job_id}"))),
+            "缺少单作业完成日志: {logs:?}"
+        );
+    }
+
+    #[test]
+    fn threaded_hub_logs_queue_full_rejection() {
+        let started = Arc::new(Gate::new(false));
+        let release = Arc::new(Gate::new(false));
+        let recognizer = Arc::new(CountingRecognizer::gated(
+            Arc::clone(&started),
+            Arc::clone(&release),
+        ));
+        let (_, logs) = crate::runtime::logging::test_capture::capture(|| {
+            let hub = RecognitionHub::threaded(recognizer.clone(), 1, 1).expect("启动线程池");
+            hub.submit(request(
+                "log-full-i",
+                RecognitionLane::Decision,
+                RecognitionHistory::default(),
+                1,
+            ))
+            .expect("第一个作业");
+            assert!(started.wait_open(Duration::from_secs(2)));
+            hub.submit(request(
+                "log-full-i",
+                RecognitionLane::Decision,
+                RecognitionHistory::default(),
+                2,
+            ))
+            .expect("队列容量内");
+            let rejected = hub.submit(request(
+                "log-full-i",
+                RecognitionLane::Decision,
+                RecognitionHistory::default(),
+                3,
+            ));
+            assert!(rejected.is_err());
+            release.open();
+        });
+        assert!(
+            logs.iter()
+                .any(|line| line.contains("识别队列已满") && line.contains("[log-full-i]")),
+            "缺少队列满日志: {logs:?}"
+        );
     }
 }

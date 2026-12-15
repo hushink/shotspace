@@ -5,7 +5,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::db::Database;
 use crate::ocr::OcrPool;
@@ -20,6 +20,7 @@ use super::clock::{local_time_of_day, system_now_ms};
 use super::driver::{DEFAULT_LEASE_DURATION_MS, ExecutionServices};
 use super::event::EventLevel;
 use super::guard::{InterventionReason, spawn_intervention_watcher};
+use super::logging;
 use super::manager::{RuntimeManager, RuntimeManagerConfig};
 use super::recognizer::RuntimeRecognizer;
 use super::state::RuntimeState;
@@ -117,7 +118,27 @@ pub fn start_runtime(
         .map_err(|error| error.to_string())?;
     let checkpoint_rows = tauri::async_runtime::block_on(database.load_checkpoints())
         .map_err(|error| error.to_string())?;
+    let loaded_checkpoints = checkpoint_rows.len();
     let checkpoints = Arc::new(SyncedCheckpointStore::new(checkpoint_rows));
+    let log_dir = app
+        .path()
+        .app_log_dir()
+        .map(|dir| dir.display().to_string())
+        .unwrap_or_else(|error| format!("未知（{error}）"));
+    logging::info(
+        None,
+        format!(
+            "运行时服务启动：方案数={} 已加载检查点={} 识别工作线程={} 识别队列容量={} tick间隔={}ms HUD刷新间隔={}ms 模板目录={} 日志目录={}",
+            library.plans.len(),
+            loaded_checkpoints,
+            RECOGNITION_WORKERS,
+            RECOGNITION_QUEUE_CAPACITY,
+            TICK_INTERVAL_MS,
+            HUD_REFRESH_INTERVAL_MS,
+            template_dir.display(),
+            log_dir
+        ),
+    );
 
     let input = EnigoInputDriver::new()?;
     let recognizer = RuntimeRecognizer::new(
@@ -145,6 +166,10 @@ pub fn start_runtime(
 
     let (intervention_tx, intervention_rx) = mpsc::sync_channel::<InterventionReason>(1);
     if let Err(error) = spawn_intervention_watcher(intervention_tx) {
+        logging::warn(
+            None,
+            format!("运行时人为干预监听启动失败：{error}"),
+        );
         eprintln!("运行时人为干预监听启动失败：{error}");
         if let Ok(mut manager) = shared.lock() {
             manager.notify(
@@ -161,7 +186,13 @@ pub fn start_runtime(
         .spawn(move || {
             runtime_loop(app, loop_shared, database, checkpoints, intervention_rx);
         })
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| {
+            logging::error(
+                None,
+                format!("启动运行时后台循环线程失败：{error}"),
+            );
+            error.to_string()
+        })?;
 
     Ok(shared)
 }
@@ -178,6 +209,16 @@ fn runtime_loop(
     let mut last_hud_refresh = Instant::now() - Duration::from_secs(1);
     let mut last_emitted_status: Option<super::instance::RuntimeStatus> = None;
     let mut gate = InterventionGate::new();
+    logging::info(
+        None,
+        format!(
+            "运行时后台循环启动：tick间隔={}ms HUD刷新间隔={}ms 状态推送间隔={}ms 方案重载间隔={}s",
+            TICK_INTERVAL_MS,
+            HUD_REFRESH_INTERVAL_MS,
+            STATUS_EMIT_INTERVAL_MS,
+            PLAN_RELOAD_INTERVAL_SECS
+        ),
+    );
 
     loop {
         std::thread::sleep(Duration::from_millis(TICK_INTERVAL_MS));
@@ -194,6 +235,10 @@ fn runtime_loop(
                 && let Ok(mut manager) = runtime.lock()
                 && manager.status().state == RuntimeState::Running
             {
+                logging::debug(
+                    None,
+                    format!("周期重载方案库：方案数={}", library.plans.len()),
+                );
                 manager.update_plans(library.plans);
             }
             last_plan_reload = Instant::now();
@@ -217,6 +262,10 @@ fn runtime_loop(
                         InterventionReason::EmergencyHotkey => "全局急停热键",
                         InterventionReason::UserInput => "检测到用户操作",
                     };
+                    logging::warn(
+                        None,
+                        format!("人为干预暂停运行时：{label} now={now_ms}"),
+                    );
                     manager.notify(now_ms, EventLevel::Warn, format!("已暂停：{label}"));
                     emit_now = true;
                 }
@@ -242,6 +291,7 @@ fn runtime_loop(
                 }
             };
             if let Err(error) = result {
+                logging::error(None, format!("检查点落库失败：{error}"));
                 eprintln!("检查点落库失败：{error}");
             }
         }

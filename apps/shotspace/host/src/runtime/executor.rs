@@ -18,6 +18,7 @@ use super::command::RuntimeCommand;
 use super::driver::{ExecutionDriver, ExecutionServices};
 use super::event::{EventLevel, RuntimeEvent, RuntimeEventKind};
 use super::instance::{InstanceId, RuntimeCheckpoint};
+use super::logging;
 use super::recognition::{BooleanOutcome, RecognitionHistory, RecognitionResult, Snapshot};
 use super::world::{ExecutionWorld, WindowView};
 
@@ -130,6 +131,18 @@ impl InstanceExecutor {
             seed,
         } = config;
         let tree = compile_plan(&plan)?;
+        logging::info(
+            Some(&instance_id),
+            format!(
+                "实例执行器初始化：方案={} 路线数={} 窗口={} 指纹={} seed={} 续跑={}",
+                plan.id.0,
+                plan.route_plan.routes.len(),
+                window_handle,
+                window_fingerprint,
+                seed,
+                checkpoint.is_some()
+            ),
+        );
         let world = ExecutionWorld::new(instance_id, window_handle, window_fingerprint, view, plan);
         let driver = ExecutionDriver::new_with_seed(services, seed);
         let rng = if seed == 0 {
@@ -180,6 +193,11 @@ impl InstanceExecutor {
         plan_supports_map_validation(&self.world.plan)
     }
 
+    /// 当前执行器所属实例 ID。
+    pub fn instance_id(&self) -> &InstanceId {
+        &self.world.instance_id
+    }
+
     /// 将当前进度去重后交给检查点回调。
     fn persist_progress(&mut self) {
         let Some(progress) = self.world.progress.clone() else {
@@ -203,10 +221,20 @@ impl InstanceExecutor {
             return ExecutorTick::Running;
         }
         if self.is_auto_grinding_active() {
+            if !self.auto_grind_suspended {
+                logging::info(
+                    Some(&self.world.instance_id),
+                    format!("检测到自动挂机状态，暂停执行器推进 now={now_ms}"),
+                );
+            }
             self.auto_grind_suspended = true;
             return ExecutorTick::Running;
         }
         if self.auto_grind_suspended {
+            logging::debug(
+                Some(&self.world.instance_id),
+                format!("自动挂机已结束，刷新决策快照 now={now_ms}"),
+            );
             if !self
                 .driver
                 .refresh_decision_snapshot_after_auto_grind(&mut self.world, now_ms)
@@ -278,6 +306,13 @@ impl InstanceExecutor {
                 }
                 Status::Failure => {
                     let active = self.active_round.take().expect("轮次处于活动状态");
+                    logging::warn(
+                        Some(&self.world.instance_id),
+                        format!(
+                            "轮次失败：路线={} 轮次={} 已完成步骤={} now={now_ms}",
+                            active.route_id.0, active.round, self.world.steps_completed
+                        ),
+                    );
                     self.finish_round(&active, now_ms);
                     self.handle_failed_round_life_state(now_ms);
                     return ExecutorTick::RoundFailed {
@@ -331,8 +366,19 @@ impl InstanceExecutor {
             if now_ms.saturating_sub(self.hud_requested_at_ms)
                 < self.driver.recognition_timeout_ms()
             {
+                logging::debug(
+                    Some(&self.world.instance_id),
+                    format!("HUD 识别作业在途，合并本次刷新 now={now_ms}"),
+                );
                 return;
             }
+            logging::warn(
+                Some(&self.world.instance_id),
+                format!(
+                    "HUD 识别超时未返回 Ack，丢弃旧作业 now={now_ms} 已等待={}ms",
+                    now_ms.saturating_sub(self.hud_requested_at_ms)
+                ),
+            );
             self.hud_job_id = None;
         }
         let template_id = self
@@ -346,18 +392,37 @@ impl InstanceExecutor {
                     .map(|template| template.id.clone())
             });
         let Some(template_id) = template_id else {
+            logging::debug(
+                Some(&self.world.instance_id),
+                "跳过 HUD 刷新：缺少可用模板",
+            );
             return;
         };
-        if let Ok(job_id) = self.driver.submit_hud_recognition(
+        match self.driver.submit_hud_recognition(
             &self.world,
             &template_id,
             self.hud_history.clone(),
             now_ms,
             self.hud_epoch,
         ) {
-            self.hud_job_id = Some(job_id);
-            self.hud_requested_at_ms = now_ms;
-            self.poll_hud_snapshot();
+            Ok(job_id) => {
+                logging::debug(
+                    Some(&self.world.instance_id),
+                    format!(
+                        "提交 HUD 识别作业：job={job_id} template={template_id:?} epoch={} now={now_ms}",
+                        self.hud_epoch
+                    ),
+                );
+                self.hud_job_id = Some(job_id);
+                self.hud_requested_at_ms = now_ms;
+                self.poll_hud_snapshot();
+            }
+            Err(error) => {
+                logging::warn(
+                    Some(&self.world.instance_id),
+                    format!("提交 HUD 识别作业失败：{error}"),
+                );
+            }
         }
     }
 
@@ -368,8 +433,24 @@ impl InstanceExecutor {
         };
         while let Some(ack) = self.driver.try_recv_hud_recognition(&self.world) {
             if ack.job_id != expected_job || ack.epoch != self.hud_epoch {
+                logging::debug(
+                    Some(&self.world.instance_id),
+                    format!(
+                        "丢弃过期 HUD 识别 Ack：job={} expected_job={} epoch={} expected_epoch={}",
+                        ack.job_id, expected_job, ack.epoch, self.hud_epoch
+                    ),
+                );
                 continue;
             }
+            logging::debug(
+                Some(&self.world.instance_id),
+                format!(
+                    "收到 HUD 识别 Ack：job={} captured_at={} values={}",
+                    ack.job_id,
+                    ack.snapshot.captured_at_ms,
+                    ack.snapshot.values.len()
+                ),
+            );
             self.hud_history = ack.history;
             self.hud_snapshot = Some(ack.snapshot);
             self.hud_job_id = None;
@@ -379,6 +460,13 @@ impl InstanceExecutor {
 
     /// 更新窗口句柄与视图（同一指纹的窗口重启或移动后由扫描同步）。
     pub fn update_window(&mut self, window_handle: String, view: WindowView) {
+        logging::info(
+            Some(&self.world.instance_id),
+            format!(
+                "更新实例窗口：handle {} -> {} view={view:?}",
+                self.world.window_handle, window_handle
+            ),
+        );
         self.world.window_handle = window_handle;
         self.world.view = view;
         self.driver.window_changed();
@@ -388,6 +476,14 @@ impl InstanceExecutor {
 
     /// 冻结时暂停：取消排队 / 持有租约，保留行为树与挂起输入。
     pub fn suspend(&mut self, now_ms: i64) {
+        logging::info(
+            Some(&self.world.instance_id),
+            format!(
+                "暂停实例执行器：now={now_ms} active_round={} round={}",
+                self.active_round.is_some(),
+                self.round
+            ),
+        );
         let instance_id = self.world.instance_id.clone();
         self.driver.suspend(&instance_id, now_ms);
         self.resume_probe_pending = false;
@@ -398,9 +494,20 @@ impl InstanceExecutor {
 
     /// 中止当前轮次：abort 行为树、清理挂起输入 / 租约并清空当前轮。
     pub fn abort(&mut self, now_ms: i64) {
-        if self.active_round.take().is_none() {
+        let Some(active) = self.active_round.take() else {
+            logging::debug(
+                Some(&self.world.instance_id),
+                format!("中止实例执行器：当前无活动轮次 now={now_ms}"),
+            );
             return;
-        }
+        };
+        logging::info(
+            Some(&self.world.instance_id),
+            format!(
+                "中止当前轮次：路线={} 轮次={} now={now_ms}",
+                active.route_id.0, active.round
+            ),
+        );
         let time = Time::from_millis(now_ms.max(0) as u64, 0);
         let _ = self.tree.abort(&mut self.world, time);
         self.tree.reset();
@@ -426,6 +533,16 @@ impl InstanceExecutor {
         let Some(checkpoint) = self.pending_resume.clone() else {
             return self.finish_resume_validation();
         };
+        logging::info(
+            Some(&self.world.instance_id),
+            format!(
+                "开始恢复校验：路线={} 环节={} 步骤={} 轮次={} now={now_ms}",
+                checkpoint.route_id.0,
+                checkpoint.stage_id.0,
+                checkpoint.step_index + 1,
+                checkpoint.round
+            ),
+        );
         let plan = Arc::clone(&self.world.plan);
         let Some(route) = plan
             .route_plan
@@ -467,6 +584,10 @@ impl InstanceExecutor {
             return self.finish_resume_validation();
         }
         if !self.resume_probe_pending {
+            logging::debug(
+                Some(&self.world.instance_id),
+                format!("提交恢复校验地图识别：template={template_id:?} now={now_ms}"),
+            );
             self.driver.submit(
                 vec![RuntimeCommand::Recognize {
                     template_id,
@@ -594,6 +715,18 @@ impl InstanceExecutor {
     fn finish_resume_validation(&mut self) -> bool {
         self.resume_probe_pending = false;
         self.resume_validated = true;
+        logging::info(
+            Some(&self.world.instance_id),
+            format!(
+                "恢复校验完成：续跑起点 route={:?} stage={:?} step={}",
+                self.pending_resume.as_ref().map(|resume| resume.route_id.0.as_str()),
+                self.pending_resume.as_ref().map(|resume| resume.stage_id.0.as_str()),
+                self.pending_resume
+                    .as_ref()
+                    .map(|resume| resume.step_index)
+                    .unwrap_or(0)
+            ),
+        );
         true
     }
 
@@ -661,6 +794,16 @@ impl InstanceExecutor {
         let Some(progress) = self.world.progress.clone() else {
             return;
         };
+        logging::info(
+            Some(&self.world.instance_id),
+            format!(
+                "恢复前回退到检查点：路线={} 环节={} 步骤={} 轮次={} now={now_ms}",
+                progress.route_id.0,
+                progress.stage_id.0,
+                progress.step_index + 1,
+                progress.round
+            ),
+        );
         if self.active_round.take().is_some() {
             let time = Time::from_millis(now_ms.max(0) as u64, 0);
             let _ = self.tree.abort(&mut self.world, time);
@@ -763,6 +906,10 @@ impl InstanceExecutor {
             self.last_seen_map = current_map;
             if !self.death_pending_switch {
                 self.death_pending_switch = true;
+                logging::warn(
+                    Some(&self.world.instance_id),
+                    format!("检测到角色死亡状态：now={now_ms}，中止当前轮次等待复活"),
+                );
                 self.abort_round_for_death(now_ms);
                 self.world.emit(
                     now_ms,
@@ -779,6 +926,10 @@ impl InstanceExecutor {
             self.death_pending_switch = false;
             self.switch_next_route = true;
             self.last_seen_map = current_map;
+            logging::info(
+                Some(&self.world.instance_id),
+                format!("检测到安全区回城复活：now={now_ms}，准备切换下一路线"),
+            );
             self.world.emit(
                 now_ms,
                 RuntimeEventKind::Log {
@@ -806,6 +957,10 @@ impl InstanceExecutor {
         {
             self.abort_round_for_death(now_ms);
             self.switch_next_route = true;
+            logging::warn(
+                Some(&self.world.instance_id),
+                format!("检测到角色回到安全区地图「{current}」：now={now_ms}，切换下一路线"),
+            );
             self.world.emit(
                 now_ms,
                 RuntimeEventKind::Log {
@@ -897,6 +1052,10 @@ impl InstanceExecutor {
             return RoundMapCheck::Ready(None);
         };
         if !self.round_map_probe_pending {
+            logging::debug(
+                Some(&self.world.instance_id),
+                format!("提交轮次边界当前地图识别：template={template_id:?} now={now_ms}"),
+            );
             self.driver.submit(
                 vec![RuntimeCommand::Recognize {
                     template_id,
@@ -918,9 +1077,17 @@ impl InstanceExecutor {
             .as_ref()
             .and_then(snapshot_map_text);
         let Some(current_map) = current_map else {
+            logging::debug(
+                Some(&self.world.instance_id),
+                "轮次边界当前地图识别完成：无有效地图文本",
+            );
             return RoundMapCheck::Ready(None);
         };
         let normalized = normalize_map_name(&current_map);
+        logging::debug(
+            Some(&self.world.instance_id),
+            format!("轮次边界当前地图：map=「{current_map}」 now={now_ms}"),
+        );
         RoundMapCheck::Ready((!normalized.is_empty()).then_some(normalized))
     }
 
@@ -1097,6 +1264,21 @@ impl InstanceExecutor {
                 saved_at: now_ms,
             });
         }
+        let resume_log = resume_stage
+            .as_ref()
+            .map(|stage| stage.0.as_str())
+            .unwrap_or("-");
+        logging::info(
+            Some(&self.world.instance_id),
+            format!(
+                "开始轮次：路线={} 名称「{}」 轮次={} 续跑环节={resume_log} 续跑步数={} 起始步骤={} now={now_ms}",
+                route.id.0,
+                route.name,
+                self.world.round,
+                self.world.resume_step_index,
+                initial_step_index + 1
+            ),
+        );
         self.world.emit(
             now_ms,
             RuntimeEventKind::RoundStarted {
@@ -1114,13 +1296,21 @@ impl InstanceExecutor {
 
     /// 结束当前轮：写入轮次结算事件并记录单次执行路线。
     fn finish_round(&mut self, active: &ActiveRound, now_ms: i64) {
+        let duration_ms = (now_ms - active.started_at_ms).max(0);
+        logging::info(
+            Some(&self.world.instance_id),
+            format!(
+                "轮次结束：路线={} 轮次={} 完成步骤={} 用时={duration_ms}ms now={now_ms}",
+                active.route_id.0, active.round, self.world.steps_completed
+            ),
+        );
         self.world.emit(
             now_ms,
             RuntimeEventKind::RoundSettled {
                 route_id: active.route_id.clone(),
                 round: active.round,
                 steps_completed: self.world.steps_completed,
-                duration_ms: (now_ms - active.started_at_ms).max(0),
+                duration_ms,
             },
         );
         if !self.world.plan.route_plan.rotation.loop_forever {
@@ -2177,6 +2367,59 @@ mod tests {
             "长期队列满导致命令无法提交时也应超时失败: {events:?}"
         );
         assert!(input.calls().is_empty());
+    }
+
+    #[test]
+    fn async_execution_logs_round_recognition_ack_and_input_actions() {
+        let input = RecordingInput::new();
+        let snapshot = TestSnapshot::with_player(100, 100);
+        let dispatcher = ManualDispatcher::new();
+        let services = manual_services(&input, &snapshot, &dispatcher);
+        let plan = plan_with(vec![route(
+            "r1",
+            vec![stage("s1", vec![coordinate_step("st1", 102, 101)])],
+        )]);
+        let mut executor = executor_with(plan, services);
+
+        let (_, logs) = crate::runtime::logging::test_capture::capture(|| {
+            assert_eq!(executor.tick(0, noon()), ExecutorTick::Running);
+            let jobs = dispatcher.jobs_for_lane(RecognitionLane::Decision);
+            assert_eq!(jobs.len(), 1);
+            dispatcher.complete(
+                &jobs[0],
+                50,
+                &[(RecognitionItemId::CharacterPosition, player_value(100, 100))],
+            );
+            assert_eq!(
+                executor.tick(100, noon()),
+                ExecutorTick::RoundCompleted {
+                    route_id: RouteId::from("r1"),
+                    round: 1
+                }
+            );
+            jobs[0].job_id
+        });
+        // job_id 在闭包后不可再用：直接按日志特征断言
+        assert!(
+            logs.iter()
+                .any(|line| line.contains("[i-1]") && line.contains("提交识别请求")),
+            "缺少识别请求提交日志: {logs:?}"
+        );
+        assert!(
+            logs.iter()
+                .any(|line| line.contains("[i-1]") && line.contains("收到识别 Ack")),
+            "缺少识别 Ack 日志: {logs:?}"
+        );
+        assert!(
+            logs.iter()
+                .any(|line| line.contains("[i-1]") && line.contains("开始轮次") && line.contains("r1")),
+            "缺少轮次开始日志: {logs:?}"
+        );
+        assert!(
+            logs.iter()
+                .any(|line| line.contains("[i-1]") && line.contains("注入输入") && line.contains("点击")),
+            "缺少输入注入日志: {logs:?}"
+        );
     }
 
     struct PermanentlyRejectingDispatcher;

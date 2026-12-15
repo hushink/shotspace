@@ -10,12 +10,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
 use crate::plan::TimeOfDay;
 
 use super::event::RuntimeEvent;
 use super::executor::InstanceExecutor;
-use super::instance::RuntimeCheckpoint;
+use super::instance::{InstanceId, RuntimeCheckpoint};
+use super::logging;
 use super::recognition::Snapshot;
 use super::world::WindowView;
 
@@ -138,6 +140,7 @@ impl ManagedExecutor {
     }
 }
 
+#[derive(Debug)]
 enum ActorControl {
     Suspend(i64),
     Abort(i64),
@@ -190,6 +193,7 @@ fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// 独立实例执行线程及其邮箱、输出通道与共享只读缓存。
 pub(crate) struct ActorExecutor {
+    instance_id: InstanceId,
     mailbox: Arc<(Mutex<ActorMailbox>, Condvar)>,
     shared: Arc<Mutex<ActorShared>>,
     outputs: Receiver<ActorOutput>,
@@ -198,6 +202,7 @@ pub(crate) struct ActorExecutor {
 
 impl ActorExecutor {
     fn spawn(executor: InstanceExecutor) -> Result<Self, String> {
+        let instance_id = executor.instance_id().clone();
         let mailbox = Arc::new((Mutex::new(ActorMailbox::default()), Condvar::new()));
         let shared = Arc::new(Mutex::new(ActorShared {
             snapshot: executor.snapshot().cloned(),
@@ -207,13 +212,20 @@ impl ActorExecutor {
         let thread_mailbox = Arc::clone(&mailbox);
         let thread_shared = Arc::clone(&shared);
         let seq = ACTOR_SEQ.fetch_add(1, Ordering::Relaxed);
+        let thread_name = format!("shotspace-exec-{seq}");
+        let spawn_name = thread_name.clone();
         let join = thread::Builder::new()
-            .name(format!("shotspace-exec-{seq}"))
+            .name(thread_name)
             .spawn(move || {
                 actor_loop(executor, thread_mailbox, thread_shared, output_tx);
             })
             .map_err(|error| format!("启动实例执行线程失败：{error}"))?;
+        logging::info(
+            Some(&instance_id),
+            format!("执行线程启动：thread={spawn_name}"),
+        );
         Ok(Self {
+            instance_id,
             mailbox,
             shared,
             outputs: output_rx,
@@ -303,6 +315,10 @@ impl ActorExecutor {
 
 impl Drop for ActorExecutor {
     fn drop(&mut self) {
+        logging::debug(
+            Some(&self.instance_id),
+            "释放执行线程句柄：发送停止信号并等待退出",
+        );
         {
             let (lock, condvar) = &*self.mailbox;
             let mut mailbox = lock_unpoisoned(lock);
@@ -313,6 +329,7 @@ impl Drop for ActorExecutor {
         if let Some(join) = self.join.take() {
             let _ = join.join();
         }
+        logging::debug(Some(&self.instance_id), "执行线程句柄已释放");
     }
 }
 
@@ -322,6 +339,8 @@ fn actor_loop(
     shared: Arc<Mutex<ActorShared>>,
     output_tx: mpsc::Sender<ActorOutput>,
 ) {
+    let instance_id = executor.instance_id().clone();
+    logging::debug(Some(&instance_id), "执行线程进入事件循环");
     let (lock, condvar) = &*mailbox;
     loop {
         let (controls, tick, stop) = {
@@ -338,6 +357,10 @@ fn actor_loop(
         };
 
         for control in controls {
+            logging::info(
+                Some(&instance_id),
+                format!("执行线程处理控制消息：{control:?}"),
+            );
             match control {
                 ActorControl::Suspend(now_ms) => executor.suspend(now_ms),
                 ActorControl::Abort(now_ms) => executor.abort(now_ms),
@@ -351,6 +374,7 @@ fn actor_loop(
         }
         lock_unpoisoned(&shared).publish(&executor);
         if stop {
+            logging::info(Some(&instance_id), "执行线程停止：收到停止信号并退出");
             break;
         }
 
@@ -358,6 +382,11 @@ fn actor_loop(
             continue;
         };
 
+        logging::debug(
+            Some(&instance_id),
+            format!("执行线程收到 tick：now_ms={now_ms}"),
+        );
+        let started = Instant::now();
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             let _ = executor.tick(now_ms, time_of_day);
             let events = executor.take_events();
@@ -366,16 +395,36 @@ fn actor_loop(
         }));
         match outcome {
             Ok((events, progress)) => {
+                logging::debug(
+                    Some(&instance_id),
+                    format!(
+                        "执行线程 tick 完成：now_ms={now_ms} 耗时={}us 事件数={} progress={:?}",
+                        started.elapsed().as_micros(),
+                        events.len(),
+                        progress.as_ref().map(|progress| (
+                            progress.route_id.0.as_str(),
+                            progress.stage_id.0.as_str(),
+                            progress.step_index,
+                            progress.round
+                        ))
+                    ),
+                );
                 lock_unpoisoned(&shared).publish(&executor);
                 if output_tx
                     .send(ActorOutput::Tick { events, progress })
                     .is_err()
                 {
+                    logging::warn(Some(&instance_id), "实例输出通道已关闭，执行线程退出");
                     break;
                 }
             }
             Err(payload) => {
-                let _ = output_tx.send(ActorOutput::Panic(panic_message(payload.as_ref())));
+                let reason = panic_message(payload.as_ref());
+                logging::error(
+                    Some(&instance_id),
+                    format!("执行线程异常（已隔离）：{reason}"),
+                );
+                let _ = output_tx.send(ActorOutput::Panic(reason));
                 break;
             }
         }
