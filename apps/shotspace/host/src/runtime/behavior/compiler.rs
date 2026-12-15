@@ -14,7 +14,7 @@ use std::num::NonZeroUsize;
 
 use playact::{BehaviorTree, BehaviorTreeBuilder, BoxedNode, Condition, Retry, Selector, Sequence};
 
-use crate::plan::{Plan, Route, StageId};
+use crate::plan::{Plan, RecognitionItemId, Route, StageId};
 
 use super::super::world::ExecutionWorld;
 use super::StepNode;
@@ -43,12 +43,13 @@ impl From<playact::BuildError> for CompileError {
 pub fn compile_plan(plan: &Plan) -> Result<BehaviorTree<ExecutionWorld>, CompileError> {
     let max_attempts =
         NonZeroUsize::new(usize::from(plan.route_plan.rotation.retries) + 1).expect("至少尝试一次");
+    let map_aware = plan_has_map_recognition(plan);
     let mut branches = Vec::new();
     for route in &plan.route_plan.routes {
         if !route.enabled || route.stages.is_empty() {
             continue;
         }
-        branches.push(compile_route_branch(route, max_attempts)?);
+        branches.push(compile_route_branch(route, max_attempts, map_aware)?);
     }
     if branches.is_empty() {
         return Err(CompileError::NoRunnableRoutes);
@@ -61,9 +62,34 @@ pub fn compile_plan(plan: &Plan) -> Result<BehaviorTree<ExecutionWorld>, Compile
     Ok(tree)
 }
 
+/// 方案是否启用当前地图识别（用于区分地图感知方案与纯测试方案）。
+fn plan_has_map_recognition(plan: &Plan) -> bool {
+    let default_has = plan.default_template().is_some_and(|template| {
+        template
+            .recognition_items
+            .iter()
+            .any(|item| item.item == RecognitionItemId::CurrentMap)
+    });
+    default_has
+        || plan.route_plan.routes.iter().any(|route| {
+            route.stages.iter().any(|stage| {
+                let Some(template_id) = &stage.template_id else {
+                    return false;
+                };
+                plan.template(template_id).is_some_and(|template| {
+                    template
+                        .recognition_items
+                        .iter()
+                        .any(|item| item.item == RecognitionItemId::CurrentMap)
+                })
+            })
+        })
+}
+
 fn compile_route_branch(
     route: &Route,
     max_attempts: NonZeroUsize,
+    map_aware: bool,
 ) -> Result<BoxedNode<ExecutionWorld>, CompileError> {
     let max_attempts_u32 = u32::try_from(max_attempts.get()).unwrap_or(u32::MAX);
     let mut stage_nodes: Vec<BoxedNode<ExecutionWorld>> = Vec::with_capacity(route.stages.len());
@@ -76,6 +102,14 @@ fn compile_route_branch(
             .iter()
             .enumerate()
             .map(|(index, step)| {
+                let next_is_ui = stage
+                    .steps
+                    .get(index + 1)
+                    .is_some_and(|next| next.is_ui_operation);
+                let approach_interaction = next_is_ui
+                    && !step.is_ui_operation
+                    && step.coordinate.is_some()
+                    && (step.screen_point.is_some() || map_aware);
                 let node = StepNode::new(
                     stage.id.clone(),
                     stage.map_name.clone(),
@@ -83,6 +117,7 @@ fn compile_route_branch(
                     u32::try_from(index).unwrap_or(u32::MAX),
                     step.clone(),
                     max_attempts_u32,
+                    approach_interaction,
                 );
                 Box::new(node) as BoxedNode<ExecutionWorld>
             })

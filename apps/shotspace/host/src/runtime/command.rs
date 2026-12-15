@@ -31,6 +31,8 @@ pub enum RuntimeCommand {
         screen_point: Option<Point>,
         /// 当前步骤所属环节要求的地图名，用于步骤切换后确认地图已切换。
         stage_map_name: String,
+        /// 该步骤紧接 UI 弹窗步骤时需更靠近目标点，确保 NPC/传送阵点击能触发弹窗。
+        approach_interaction: bool,
     },
 }
 

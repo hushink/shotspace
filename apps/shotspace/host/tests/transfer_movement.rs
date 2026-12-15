@@ -2714,6 +2714,80 @@ fn click_triggered_map_change_resyncs_position_after_teleport() {
 }
 
 #[test]
+fn interaction_step_before_popup_approaches_closer_than_four_tiles() {
+    let input = RecordingInput::new();
+    let mut players = vec![Some((100, 100))];
+    players.extend(vec![Some((102, 100)); 8]);
+    let snapshot = ScriptedSnapshot::new(players);
+    let interaction_step = Step {
+        id: "step-portal".into(),
+        name: "点击传送阵".into(),
+        is_ui_operation: false,
+        screen_point: Some(Point { x: 600, y: 302 }),
+        coordinate: Some(Point { x: 104, y: 100 }),
+        delay_ms: None,
+        input: None,
+    };
+    let popup_step = Step {
+        id: "step-popup".into(),
+        name: "点击弹窗".into(),
+        is_ui_operation: true,
+        screen_point: Some(Point { x: 800, y: 200 }),
+        coordinate: Some(Point { x: 100, y: 100 }),
+        delay_ms: None,
+        input: None,
+    };
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![interaction_step, popup_step],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        input.calls().first(),
+        Some(&InputCall::Right(screen_for(
+            MapPoint::new(100, 100),
+            MapPoint::new(102, 100)
+        ))),
+        "后接 UI 弹窗的交互步骤在 4 格处仍应继续靠近，而不是直接点击"
+    );
+    assert_eq!(
+        executor.tick(TRANSFER_MOVE_INTERVAL_MS, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        executor.tick(
+            TRANSFER_MOVE_INTERVAL_MS + TRANSFER_SETTLE_POLL_MS,
+            noexcept()
+        ),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        executor.tick(MOVEMENT_ACTION_READY_MS, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        input.calls(),
+        vec![
+            InputCall::Right(screen_for(
+                MapPoint::new(100, 100),
+                MapPoint::new(102, 100)
+            )),
+            InputCall::Left(ScreenPoint::new(648, 302)),
+        ],
+        "进入 2 格内后才以录制精确屏幕偏移点击交互目标"
+    );
+}
+
+#[test]
 fn auto_grinding_skips_all_game_operations_until_disabled() {
     let input = RecordingInput::new();
     let snapshot = ScriptedSnapshot::in_auto_grind(vec![Some((100, 100)); 10]);

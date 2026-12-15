@@ -25,6 +25,7 @@ pub(crate) struct StepNode {
     step_index: u32,
     step: Step,
     max_attempts: u32,
+    approach_interaction: bool,
     phase: StepPhase,
     failures: u32,
 }
@@ -45,6 +46,7 @@ impl StepNode {
         step_index: u32,
         step: Step,
         max_attempts: u32,
+        approach_interaction: bool,
     ) -> Self {
         Self {
             name: format!("step:{}", step.id.0),
@@ -54,6 +56,7 @@ impl StepNode {
             step_index,
             step,
             max_attempts,
+            approach_interaction,
             phase: StepPhase::Idle,
             failures: 0,
         }
@@ -154,6 +157,7 @@ impl StepNode {
             is_ui_operation: self.step.is_ui_operation,
             screen_point: self.step.screen_point,
             stage_map_name: self.stage_map_name.clone(),
+            approach_interaction: self.approach_interaction,
         });
         self.phase = StepPhase::WaitingInput;
         Status::Running
