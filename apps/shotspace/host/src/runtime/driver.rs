@@ -417,7 +417,7 @@ impl ExecutionDriver {
     }
 
     /// 停稳等待结束后重新识别决策快照，确保下一步使用点击/传送后的最新地图与坐标。
-    fn refresh_decision_snapshot(&self, world: &mut ExecutionWorld, now_ms: i64) {
+    pub(super) fn refresh_decision_snapshot(&self, world: &mut ExecutionWorld, now_ms: i64) {
         let template_id = world.active_template_id.clone().or_else(|| {
             world
                 .plan
@@ -453,6 +453,11 @@ impl ExecutionDriver {
                 return true;
             }
         };
+        // 已确认角色处于自动挂机状态时不再接管键鼠：不移动、不点击、不按键。
+        if world.is_auto_grinding() {
+            self.pending_input = Some(pending);
+            return false;
+        }
 
         let lease = self.acquire_lease(world, now_ms);
         match lease {

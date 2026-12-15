@@ -81,6 +81,7 @@ pub struct InstanceExecutor {
     current_route_index: Option<usize>,
     death_pending_switch: bool,
     switch_next_route: bool,
+    auto_grind_suspended: bool,
 }
 
 struct ActiveRound {
@@ -138,6 +139,7 @@ impl InstanceExecutor {
             current_route_index: None,
             death_pending_switch: false,
             switch_next_route: false,
+            auto_grind_suspended: false,
         })
     }
 
@@ -175,6 +177,14 @@ impl InstanceExecutor {
         self.observe_death_and_revive(now_ms);
         if self.death_pending_switch {
             return ExecutorTick::Running;
+        }
+        if self.is_auto_grinding_active() {
+            self.auto_grind_suspended = true;
+            return ExecutorTick::Running;
+        }
+        if self.auto_grind_suspended {
+            self.auto_grind_suspended = false;
+            self.driver.refresh_decision_snapshot(&mut self.world, now_ms);
         }
         if self.active_round.is_none() && self.pending_resume.is_some() && !self.resume_validated {
             self.validate_resume_checkpoint(now_ms, time_of_day);
@@ -319,6 +329,7 @@ impl InstanceExecutor {
         self.hud_snapshot = None;
         self.death_pending_switch = false;
         self.switch_next_route = false;
+        self.auto_grind_suspended = false;
         let instance_id = self.world.instance_id.clone();
         self.driver.cancel(&instance_id, now_ms);
     }
@@ -566,6 +577,13 @@ impl InstanceExecutor {
         self.resume_validated = false;
         self.death_pending_switch = false;
         self.switch_next_route = false;
+        self.auto_grind_suspended = false;
+    }
+
+    /// 最近快照是否确认角色已处于自动挂机状态。
+    fn is_auto_grinding_active(&self) -> bool {
+        self.snapshot()
+            .is_some_and(|snapshot| snapshot_auto_grinding(snapshot))
     }
 
     /// 读取最近快照中的生命状态：(是否死亡, 是否已在城中复活)。
@@ -983,6 +1001,16 @@ fn stage_template_id(plan: &Plan, stage: &Stage) -> Option<TemplateId> {
         .template_id
         .clone()
         .or_else(|| plan.default_template().map(|template| template.id.clone()))
+}
+
+/// 从快照读取自动挂机识别结果；仅明确识别为真时视为已挂机。
+fn snapshot_auto_grinding(snapshot: &Snapshot) -> bool {
+    matches!(
+        snapshot.get(RecognitionItemId::AutoGrind),
+        Some(RecognitionResult::Boolean {
+            value: BooleanOutcome::True
+        })
+    )
 }
 
 /// 从快照中读取有效的当前地图文本。

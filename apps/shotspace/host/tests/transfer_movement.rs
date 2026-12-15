@@ -81,7 +81,7 @@ impl InputDriver for RecordingInput {
 #[derive(Clone)]
 struct ScriptedSnapshot {
     players: Arc<Mutex<VecDeque<Option<(u32, u32)>>>>,
-    auto_grind: bool,
+    auto_grind: Arc<Mutex<bool>>,
     calls: Arc<Mutex<Vec<(i64, Vec<RecognitionItemId>)>>>,
 }
 
@@ -89,7 +89,7 @@ impl ScriptedSnapshot {
     fn new(players: Vec<Option<(u32, u32)>>) -> Self {
         Self {
             players: Arc::new(Mutex::new(players.into())),
-            auto_grind: false,
+            auto_grind: Arc::new(Mutex::new(false)),
             calls: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -97,9 +97,13 @@ impl ScriptedSnapshot {
     fn in_auto_grind(players: Vec<Option<(u32, u32)>>) -> Self {
         Self {
             players: Arc::new(Mutex::new(players.into())),
-            auto_grind: true,
+            auto_grind: Arc::new(Mutex::new(true)),
             calls: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    fn set_auto_grind(&self, enabled: bool) {
+        *self.auto_grind.lock().expect("锁可用") = enabled;
     }
 
     fn calls(&self) -> Vec<(i64, Vec<RecognitionItemId>)> {
@@ -123,8 +127,9 @@ impl SnapshotRecognizer for ScriptedSnapshot {
             .expect("锁可用")
             .push((now_ms, items.to_vec()));
         let mut snapshot = Snapshot::new(window_fingerprint, now_ms);
+        let auto_grind_enabled = *self.auto_grind.lock().expect("锁可用");
         let auto_grind = RecognitionResult::Boolean {
-            value: if self.auto_grind {
+            value: if auto_grind_enabled {
                 BooleanOutcome::True
             } else {
                 BooleanOutcome::False
@@ -418,7 +423,7 @@ fn transfer_stage_stops_immediately_when_target_is_within_four_tiles() {
 #[test]
 fn recognition_failure_moves_toward_target_using_estimate_until_position_recognized() {
     let input = RecordingInput::new();
-    let snapshot = ScriptedSnapshot::in_auto_grind(vec![
+    let snapshot = ScriptedSnapshot::new(vec![
         Some((100, 100)),
         None,
         None,
@@ -1007,7 +1012,7 @@ fn transfer_dead_reckoning_predicts_two_map_steps_in_click_direction() {
     let input = RecordingInput::new();
     let mut players = vec![Some((100, 100))];
     players.extend(vec![None; 40]);
-    let snapshot = ScriptedSnapshot::in_auto_grind(players);
+    let snapshot = ScriptedSnapshot::new(players);
     let plan = plan_with(vec![route(
         "r1",
         vec![stage(
@@ -1800,7 +1805,7 @@ fn transfer_ignores_implausible_ocr_jump_while_dead_reckoning() {
     let input = RecordingInput::new();
     let mut players = vec![Some((100, 100))];
     players.extend(vec![Some((110, 100)); 60]);
-    let snapshot = ScriptedSnapshot::in_auto_grind(players);
+    let snapshot = ScriptedSnapshot::new(players);
     let plan = plan_with(vec![route(
         "r1",
         vec![stage(
@@ -2683,4 +2688,142 @@ fn click_triggered_map_change_resyncs_position_after_teleport() {
         ],
         "新地图人物位置 (10,10) 应被接受并用于点击目标 (12,10)"
     );
+}
+
+#[test]
+fn auto_grinding_skips_all_game_operations_until_disabled() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::in_auto_grind(vec![Some((100, 100)); 10]);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 101, 100)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot.clone());
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert!(
+        input.calls().is_empty(),
+        "快照确认识别到自动挂机为真后，不应执行寻路或点击等操作"
+    );
+    assert_eq!(
+        executor.tick(100, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert!(input.calls().is_empty());
+    let events = executor.take_events();
+    assert!(!events.iter().any(|event| matches!(
+        event.kind,
+        RuntimeEventKind::StepSucceeded { .. } | RuntimeEventKind::RoundSettled { .. }
+    )));
+
+    snapshot.set_auto_grind(false);
+    executor.refresh_hud_snapshot(200);
+    assert_eq!(
+        executor.tick(200, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::RoundCompleted {
+            route_id: "r1".into(),
+            round: 1,
+        }
+    );
+    assert_eq!(
+        input.calls(),
+        vec![InputCall::Left(screen_for(
+            MapPoint::new(100, 100),
+            MapPoint::new(101, 100)
+        ))],
+        "自动挂机结束后应恢复按当前步骤执行操作"
+    );
+}
+
+#[test]
+fn auto_grinding_confirmed_mid_round_freezes_steps_until_disabled() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![Some((100, 100)); 10]);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![
+                Step {
+                    id: "st1".into(),
+                    name: "st1".into(),
+                    is_ui_operation: false,
+                    screen_point: None,
+                    coordinate: None,
+                    delay_ms: Some(500),
+                    input: Some(vec![
+                        InputEvent::Key {
+                            key: "F2".into(),
+                            pressed: true,
+                        },
+                        InputEvent::Key {
+                            key: "F2".into(),
+                            pressed: false,
+                        },
+                    ]),
+                },
+                Step {
+                    id: "st2".into(),
+                    name: "st2".into(),
+                    is_ui_operation: false,
+                    screen_point: None,
+                    coordinate: None,
+                    delay_ms: None,
+                    input: Some(vec![
+                        InputEvent::Key {
+                            key: "F3".into(),
+                            pressed: true,
+                        },
+                        InputEvent::Key {
+                            key: "F3".into(),
+                            pressed: false,
+                        },
+                    ]),
+                },
+            ],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot.clone());
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(input.calls().len(), 2, "第一步已执行");
+    snapshot.set_auto_grind(true);
+    executor.refresh_hud_snapshot(100);
+    assert_eq!(
+        executor.tick(100, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        executor.tick(600, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        input.calls().len(),
+        2,
+        "自动挂机确认期间不应继续执行后续键鼠操作或推进步骤"
+    );
+
+    snapshot.set_auto_grind(false);
+    executor.refresh_hud_snapshot(700);
+    assert_eq!(
+        executor.tick(700, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::RoundCompleted {
+            route_id: "r1".into(),
+            round: 1,
+        }
+    );
+    let calls = input.calls();
+    assert_eq!(calls.len(), 4);
+    assert!(matches!(&calls[2], InputCall::Key(key, true) if key == "F3"));
 }
