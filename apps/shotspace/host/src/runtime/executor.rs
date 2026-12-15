@@ -77,6 +77,7 @@ pub struct InstanceExecutor {
     resume_validated: bool,
     progress_sink: Option<Arc<dyn Fn(&RuntimeCheckpoint) + Send + Sync>>,
     last_persisted_progress: Option<RuntimeCheckpoint>,
+    hud_snapshot: Option<Snapshot>,
 }
 
 struct ActiveRound {
@@ -130,6 +131,7 @@ impl InstanceExecutor {
             resume_validated: false,
             progress_sink: None,
             last_persisted_progress: None,
+            hud_snapshot: None,
         })
     }
 
@@ -226,9 +228,36 @@ impl InstanceExecutor {
         self.world.progress.as_ref()
     }
 
-    /// 最近一次决策点识别快照。
+    /// 最近一次 HUD 识别快照；尚无 HUD 刷新时回落到最近一次决策点快照。
     pub fn snapshot(&self) -> Option<&super::recognition::Snapshot> {
-        self.world.snapshot.as_ref()
+        match (self.hud_snapshot.as_ref(), self.world.snapshot.as_ref()) {
+            (Some(hud), Some(decision)) if decision.captured_at_ms > hud.captured_at_ms => {
+                Some(decision)
+            }
+            (Some(hud), _) => Some(hud),
+            (None, decision) => decision,
+        }
+    }
+
+    /// 低频刷新 HUD 快照（不影响路径决策使用的执行世界快照）。
+    pub fn refresh_hud_snapshot(&mut self, now_ms: i64) {
+        let template_id = self
+            .world
+            .active_template_id
+            .clone()
+            .or_else(|| {
+                self.world
+                    .plan
+                    .default_template()
+                    .map(|template| template.id.clone())
+            });
+        let Some(template_id) = template_id else {
+            return;
+        };
+        let snapshot = self
+            .driver
+            .recognize_hud(&mut self.world, &template_id, now_ms);
+        self.hud_snapshot = Some(snapshot);
     }
 
     /// 更新窗口句柄与视图（同一指纹的窗口重启或移动后由扫描同步）。
@@ -253,6 +282,7 @@ impl InstanceExecutor {
         self.tree.reset();
         self.world.commands.clear();
         self.world.feedback = None;
+        self.hud_snapshot = None;
         let instance_id = self.world.instance_id.clone();
         self.driver.cancel(&instance_id, now_ms);
     }
@@ -1136,6 +1166,56 @@ mod tests {
             Some(&RecognitionResult::Text {
                 value: "100:100".into()
             })
+        );
+    }
+
+    #[test]
+    fn refresh_hud_snapshot_updates_display_snapshot_without_overwriting_decision_snapshot() {
+        let input = RecordingInput::new();
+        let snapshot = TestSnapshot::with_player(100, 100);
+        let services = services(&input, &snapshot);
+        let plan = plan_with(vec![route(
+            "r1",
+            vec![stage("s1", vec![coordinate_step("st1", 102, 101)])],
+        )]);
+        let mut executor = executor_with(plan, services);
+        executor.tick(0, noon());
+        assert_eq!(
+            executor
+                .world
+                .snapshot
+                .as_ref()
+                .expect("决策快照")
+                .captured_at_ms,
+            0
+        );
+
+        executor.refresh_hud_snapshot(1_500);
+        let latest = executor.snapshot().expect("HUD 快照");
+        assert_eq!(latest.captured_at_ms, 1_500);
+        assert_eq!(
+            latest.get(crate::plan::RecognitionItemId::CharacterPosition),
+            Some(&RecognitionResult::Text {
+                value: "100:100".into()
+            })
+        );
+        assert_eq!(
+            executor
+                .world
+                .snapshot
+                .as_ref()
+                .expect("决策快照")
+                .captured_at_ms,
+            0,
+            "HUD 刷新不得覆盖决策快照"
+        );
+
+        let fresh_decision = Snapshot::new("fp-1", 1_700);
+        executor.world.snapshot = Some(fresh_decision);
+        assert_eq!(
+            executor.snapshot().expect("展示快照").captured_at_ms,
+            1_700,
+            "决策快照更新时界面应展示更新的快照"
         );
     }
 

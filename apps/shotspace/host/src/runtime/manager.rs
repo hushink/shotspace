@@ -381,6 +381,25 @@ impl RuntimeManager {
             .and_then(|executor| executor.snapshot().cloned())
     }
 
+    /// 低频刷新所有运行中实例的 HUD 识别快照（1–2 Hz，仅供界面展示）。
+    pub fn refresh_hud_snapshots(&mut self, now_ms: i64) {
+        if self.runtime.state() != RuntimeState::Running {
+            return;
+        }
+        let ids: Vec<InstanceId> = self.executors.keys().cloned().collect();
+        for id in ids {
+            let running = self.runtime.instance(&id).is_some_and(|instance| {
+                instance.state == InstanceState::Running && !instance.frozen
+            });
+            if !running {
+                continue;
+            }
+            if let Some(executor) = self.executors.get_mut(&id) {
+                executor.refresh_hud_snapshot(now_ms);
+            }
+        }
+    }
+
     /// 启动指定实例：待运行 / 异常 / 冻结实例恢复到运行态（保留检查点）。
     pub fn start_instance(&mut self, id: &InstanceId, now_ms: i64) -> Result<(), RuntimeError> {
         let Some(instance) = self.runtime.instance(id) else {
@@ -2203,6 +2222,40 @@ mod tests {
                 .manager
                 .snapshot(&InstanceId::from("missing"))
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn refresh_hud_snapshots_updates_running_instances_only() {
+        let mut harness = harness(
+            vec![plan_with("Mir2", click_step(Some(500)))],
+            vec![runtime_window("A", "Mir2.exe", "0x1")],
+            true,
+        );
+        harness.manager.tick(0, noon());
+        assert_eq!(
+            harness.manager.status().instances[0].state,
+            InstanceState::Running
+        );
+        let before = harness.snapshot.calls().len();
+
+        harness.manager.refresh_hud_snapshots(1_500);
+        let calls = harness.snapshot.calls();
+        assert!(calls.len() > before, "运行中实例应刷新 HUD");
+        assert_eq!(calls.last().expect("HUD 识别调用").now_ms, 1_500);
+        let hud = harness
+            .manager
+            .snapshot(&InstanceId::from("i-1"))
+            .expect("HUD 快照");
+        assert_eq!(hud.captured_at_ms, 1_500);
+
+        harness.manager.apply_service_action("pause", 1_600);
+        let paused_calls = harness.snapshot.calls().len();
+        harness.manager.refresh_hud_snapshots(1_700);
+        assert_eq!(
+            harness.snapshot.calls().len(),
+            paused_calls,
+            "服务暂停时不刷新 HUD"
         );
     }
 

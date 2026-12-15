@@ -34,6 +34,8 @@ pub const RUNTIME_STATUS_EVENT: &str = "runtime-status";
 const TICK_INTERVAL_MS: u64 = 50;
 /// 状态推送间隔（毫秒）。
 const STATUS_EMIT_INTERVAL_MS: u64 = 200;
+/// HUD 低频刷新间隔（毫秒，1–2 Hz）。
+const HUD_REFRESH_INTERVAL_MS: u64 = 500;
 /// 方案自动刷新间隔（秒）。
 const PLAN_RELOAD_INTERVAL_SECS: u64 = 2;
 /// 恢复运行后忽略真实用户输入的宽限时间（毫秒），避免“点击继续”本身再次触发暂停。
@@ -166,6 +168,7 @@ fn runtime_loop(
 ) {
     let mut last_status_emit = Instant::now() - Duration::from_secs(1);
     let mut last_plan_reload = Instant::now() - Duration::from_secs(PLAN_RELOAD_INTERVAL_SECS);
+    let mut last_hud_refresh = Instant::now() - Duration::from_secs(1);
     let mut last_emitted_status: Option<super::instance::RuntimeStatus> = None;
     let mut gate = InterventionGate::new();
 
@@ -212,6 +215,12 @@ fn runtime_loop(
                 }
             }
             manager.tick(now_ms, time_of_day);
+            if current_state == RuntimeState::Running
+                && last_hud_refresh.elapsed() >= Duration::from_millis(HUD_REFRESH_INTERVAL_MS)
+            {
+                manager.refresh_hud_snapshots(now_ms);
+                last_hud_refresh = Instant::now();
+            }
             manager.status()
         };
 

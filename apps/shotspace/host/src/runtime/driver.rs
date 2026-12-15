@@ -12,6 +12,7 @@ use crate::plan::{InputEvent, Point, RecognitionItemId, TemplateId};
 
 use super::command::{ExecutionFeedback, RuntimeCommand};
 use super::instance::InstanceId;
+use super::recognition::Snapshot;
 use super::recognizer::SnapshotRecognizer;
 use super::scheduler::{ForegroundScheduler, LeaseDecision, LeaseRequest, LeaseStep};
 use super::world::{ExecutionWorld, snapshot_position};
@@ -332,6 +333,31 @@ impl ExecutionDriver {
         if let Ok(mut scheduler) = self.services.scheduler.lock() {
             scheduler.cancel(instance_id, now_ms);
         }
+    }
+
+    /// HUD 低频刷新：按模板批量识别识别项，返回新快照但不改写决策层的执行世界。
+    pub fn recognize_hud(
+        &mut self,
+        world: &mut ExecutionWorld,
+        template_id: &TemplateId,
+        now_ms: i64,
+    ) -> Snapshot {
+        let ExecutionWorld {
+            plan,
+            recognition,
+            window_handle,
+            window_fingerprint,
+            ..
+        } = world;
+        self.services.recognizer.snapshot(
+            plan.as_ref(),
+            template_id,
+            &crate::plan::RECOGNITION_ITEMS,
+            window_handle,
+            window_fingerprint,
+            recognition,
+            now_ms,
+        )
     }
 
     /// 执行识别命令：按模板批量识别并把快照写入执行世界。
