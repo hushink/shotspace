@@ -11,8 +11,7 @@ use shotspace_lib::runtime::{
     ACTION_STOP_CONFIRM_MS, BooleanOutcome, ExecutionServices, ExecutionWorld, ForegroundGuard,
     InputDriver, InstanceConfig, InstanceExecutor, InstanceId, RecognitionHistory,
     RecognitionResult, RuntimeCheckpoint, RuntimeEventKind, Snapshot, SnapshotRecognizer,
-    MOVEMENT_ACTION_READY_MS, TRANSFER_MOVE_INTERVAL_MS, TRANSFER_SETTLE_POLL_MS,
-    TRANSFER_SETTLE_STUCK_POLLS, WindowView,
+    TRANSFER_MOVE_INTERVAL_MS, TRANSFER_SETTLE_POLL_MS, TRANSFER_SETTLE_STUCK_POLLS, WindowView,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -297,7 +296,7 @@ fn transfer_stage_right_clicks_until_within_four_tiles_then_clicks_target() {
         input.calls(),
         vec![InputCall::Right(screen_for(
             MapPoint::new(100, 100),
-            MapPoint::new(102, 100)
+            MapPoint::new(106, 100)
         ))]
     );
 
@@ -386,22 +385,11 @@ fn transfer_stage_right_clicks_until_within_four_tiles_then_clicks_target() {
     );
     assert_eq!(
         executor.tick(t10, noexcept()),
-        shotspace_lib::runtime::ExecutorTick::Running,
-        "到达目标范围后还需等待移动动画完成，人物停稳后再执行步骤动作"
-    );
-    assert!(
-        !input
-            .calls()
-            .iter()
-            .any(|call| matches!(call, InputCall::Left(_))),
-        "移动后未到停稳等待时间前不应执行步骤动作"
-    );
-    assert_eq!(
-        executor.tick(t8 + MOVEMENT_ACTION_READY_MS, noexcept()),
         shotspace_lib::runtime::ExecutorTick::RoundCompleted {
             route_id: "r1".into(),
             round: 1,
-        }
+        },
+        "人物停稳确认完成后应立即执行步骤动作，不再额外等待动作就绪时间"
     );
     let calls = input.calls();
     assert_eq!(
@@ -484,7 +472,7 @@ fn recognition_failure_moves_toward_target_using_estimate_until_position_recogni
         calls,
         vec![
             InputCall::Left(screen_for(MapPoint::new(100, 100), MapPoint::new(104, 100))),
-            InputCall::Right(screen_for(MapPoint::new(100, 100), MapPoint::new(102, 100))),
+            InputCall::Right(screen_for(MapPoint::new(100, 100), MapPoint::new(106, 100))),
         ]
     );
 
@@ -543,7 +531,7 @@ fn recognition_failure_keeps_moving_toward_nearby_target_until_position_recogniz
         calls,
         vec![
             InputCall::Left(screen_for(MapPoint::new(100, 100), MapPoint::new(100, 100))),
-            InputCall::Right(screen_for(MapPoint::new(100, 100), MapPoint::new(102, 100))),
+            InputCall::Right(screen_for(MapPoint::new(100, 100), MapPoint::new(104, 100))),
         ],
         "目标虽在 4 格内，但人物坐标识别失败时应先朝目标方向移动等待重新识别，不能直接执行动作"
     );
@@ -552,24 +540,17 @@ fn recognition_failure_keeps_moving_toward_nearby_target_until_position_recogniz
         executor.tick(TRANSFER_MOVE_INTERVAL_MS, noexcept()),
         shotspace_lib::runtime::ExecutorTick::Running
     );
+    assert_eq!(input.calls().len(), 2);
     assert_eq!(
         executor.tick(
             TRANSFER_MOVE_INTERVAL_MS + TRANSFER_SETTLE_POLL_MS,
             noexcept()
         ),
-        shotspace_lib::runtime::ExecutorTick::Running
-    );
-    assert_eq!(
-        input.calls().len(),
-        2,
-        "刚识别到坐标但移动动画未到停稳等待时间前不应执行步骤动作"
-    );
-    assert_eq!(
-        executor.tick(MOVEMENT_ACTION_READY_MS, noexcept()),
         shotspace_lib::runtime::ExecutorTick::RoundCompleted {
             route_id: "r1".into(),
             round: 1,
-        }
+        },
+        "识别到新坐标并确认停稳后应立即执行步骤动作"
     );
     assert_eq!(
         input.calls().last(),
@@ -694,7 +675,7 @@ fn non_ui_operation_step_pathfinds_before_acting_even_in_grind_stage() {
         input.calls(),
         vec![InputCall::Right(screen_for(
             MapPoint::new(100, 100),
-            MapPoint::new(102, 100)
+            MapPoint::new(106, 100)
         ))],
         "非 UI 操作步骤必须先向目标附近移动，与环节类型无关"
     );
@@ -736,7 +717,7 @@ fn non_ui_operation_step_with_recorded_input_approaches_target_before_replaying(
         input.calls(),
         vec![InputCall::Right(screen_for(
             MapPoint::new(100, 100),
-            MapPoint::new(102, 100)
+            MapPoint::new(106, 100)
         ))],
         "非 UI 操作步骤即使录入了键鼠，也应先向目标附近移动"
     );
@@ -838,12 +819,12 @@ fn obstacle_detour_success_keeps_side_direction_without_backtracking() {
         .collect();
     assert_eq!(
         rights[1],
-        screen_for(MapPoint::new(100, 100), MapPoint::new(100, 102)),
+        screen_for(MapPoint::new(100, 100), MapPoint::new(100, 106)),
         "第一次绕障应尝试垂直侧移方向 1"
     );
     assert_eq!(
         rights[3],
-        screen_for(MapPoint::new(100, 102), MapPoint::new(100, 104)),
+        screen_for(MapPoint::new(100, 102), MapPoint::new(101, 107)),
         "侧移成功不应被记为不能走，再次受阻后应继续沿同一侧绕行，而不是反向回到上一坐标"
     );
 }
@@ -893,12 +874,12 @@ fn obstacle_memory_skips_failed_detour_direction() {
         .collect();
     assert_eq!(
         rights[1],
-        screen_for(MapPoint::new(100, 100), MapPoint::new(100, 102)),
+        screen_for(MapPoint::new(100, 100), MapPoint::new(100, 106)),
         "受阻后先尝试侧移方向 1"
     );
     assert_eq!(
         rights[2],
-        screen_for(MapPoint::new(100, 100), MapPoint::new(100, 98)),
+        screen_for(MapPoint::new(100, 100), MapPoint::new(100, 94)),
         "方向 1 移动失败后应记为不能走，下一步改试相反侧方向"
     );
 }
@@ -948,7 +929,7 @@ fn obstacle_memory_clears_after_direct_progress() {
         .collect();
     assert_eq!(
         rights[4],
-        screen_for(MapPoint::new(102, 102), MapPoint::new(102, 104)),
+        screen_for(MapPoint::new(102, 102), MapPoint::new(104, 107)),
         "绕过障碍并直行推进后应清除绕障记录，下次受阻重新从方向 1 尝试"
     );
 }
@@ -980,7 +961,7 @@ fn transfer_stage_detours_sideways_when_blocked_by_obstacle() {
         input.calls().last(),
         Some(&InputCall::Right(screen_for(
             MapPoint::new(100, 100),
-            MapPoint::new(102, 100)
+            MapPoint::new(106, 100)
         )))
     );
 
@@ -1005,7 +986,7 @@ fn transfer_stage_detours_sideways_when_blocked_by_obstacle() {
         input.calls().last(),
         Some(&InputCall::Right(screen_for(
             MapPoint::new(100, 100),
-            MapPoint::new(100, 102)
+            MapPoint::new(100, 106)
         ))),
         "被障碍挡住时应右键侧移绕行"
     );
@@ -1024,7 +1005,7 @@ fn transfer_stage_detours_sideways_when_blocked_by_obstacle() {
         input.calls().last(),
         Some(&InputCall::Right(screen_for(
             MapPoint::new(100, 102),
-            MapPoint::new(102, 102)
+            MapPoint::new(105, 101)
         ))),
         "绕过障碍后应恢复朝目标方向移动"
     );
@@ -1050,7 +1031,7 @@ fn transfer_dead_reckoning_predicts_two_map_steps_in_click_direction() {
         executor.tick(0, noexcept()),
         shotspace_lib::runtime::ExecutorTick::Running
     );
-    let first_waypoint = screen_for(MapPoint::new(100, 100), MapPoint::new(101, 101));
+    let first_waypoint = screen_for(MapPoint::new(100, 100), MapPoint::new(105, 103));
     assert_eq!(input.calls(), vec![InputCall::Right(first_waypoint)]);
 
     let mut now = 0;
@@ -1069,10 +1050,15 @@ fn transfer_dead_reckoning_predicts_two_map_steps_in_click_direction() {
     assert_eq!(
         calls.last(),
         Some(&InputCall::Right(screen_for(
-            MapPoint::new(102, 102),
-            MapPoint::new(104, 102)
+            MapPoint::new(102, 100),
+            MapPoint::new(107, 103)
         ))),
-        "斜向点击一次移动 2 个地图格到 (102,102)，而不是点击点 (101,101)"
+        "点击方向按屏幕主轴（向东）推算移动 2 格到 (102,100)，而不是点击点 (105,103)"
+    );
+    assert_eq!(
+        input.targets().last(),
+        Some(&screen_for(MapPoint::new(102, 100), MapPoint::new(108, 104))),
+        "目标标记投影应基于推算后的当前位置 (102,100)"
     );
 }
 
@@ -1207,7 +1193,7 @@ fn transfer_right_click_uses_global_screen_coordinates_with_window_origin() {
         executor.tick(0, noexcept()),
         shotspace_lib::runtime::ExecutorTick::Running
     );
-    let relative = screen_for(MapPoint::new(100, 100), MapPoint::new(102, 100));
+    let relative = screen_for(MapPoint::new(100, 100), MapPoint::new(106, 100));
     assert_eq!(
         input.calls(),
         vec![InputCall::Right(ScreenPoint::new(
@@ -1386,14 +1372,14 @@ fn transfer_pathfinding_tries_all_eight_unique_directions_before_failing() {
         .collect();
     let anchor = MapPoint::new(100, 100);
     let expected: Vec<ScreenPoint> = [
-        (98, 100),
-        (102, 100),
-        (100, 98),
-        (100, 102),
-        (98, 98),
-        (98, 102),
-        (102, 98),
-        (102, 102),
+        (94, 100),
+        (100, 94),
+        (100, 106),
+        (96, 104),
+        (96, 96),
+        (104, 104),
+        (104, 96),
+        (106, 100),
     ]
     .into_iter()
     .map(|(x, y)| screen_for(anchor, MapPoint::new(x, y)))
@@ -1458,12 +1444,12 @@ fn transfer_pathfinding_does_not_immediately_return_to_stuck_anchor() {
         .collect();
     assert_eq!(
         rights[5],
-        screen_for(MapPoint::new(100, 100), MapPoint::new(102, 100)),
-        "三面受阻后应尝试反方向退开"
+        screen_for(MapPoint::new(100, 100), MapPoint::new(104, 104)),
+        "五次受阻后应继续尝试尚未使用且更接近目标的绕行方向"
     );
     assert_ne!(
         rights[6],
-        screen_for(MapPoint::new(102, 100), MapPoint::new(100, 100)),
+        screen_for(MapPoint::new(102, 100), MapPoint::new(96, 100)),
         "退开后不应立刻直线走回已知卡死位置，应继续侧移绕行"
     );
 }
@@ -1739,9 +1725,9 @@ fn transfer_pathfinding_marks_visible_step_target_for_debug_overlay() {
         calls,
         vec![InputCall::Right(screen_for(
             MapPoint::new(100, 100),
-            MapPoint::new(102, 100)
+            MapPoint::new(106, 100)
         ))],
-        "随后右键点击朝目标方向的中间点"
+        "随后右键点击朝目标方向的连线中间点（6 格）"
     );
 }
 
@@ -1815,7 +1801,7 @@ fn transfer_pathfinding_uses_transfer_move_click() {
     );
     assert_eq!(
         input.moves.lock().expect("锁可用").as_slice(),
-        &[screen_for(MapPoint::new(100, 100), MapPoint::new(102, 100))]
+        &[screen_for(MapPoint::new(100, 100), MapPoint::new(106, 100))]
     );
     assert!(input.clicks.lock().expect("锁可用").is_empty());
 }
@@ -1856,13 +1842,13 @@ fn transfer_pathfinding_falls_back_to_axis_detours_when_side_detours_are_blocked
     assert_eq!(
         rights,
         vec![
-            screen_for(MapPoint::new(100, 100), MapPoint::new(101, 101)),
-            screen_for(MapPoint::new(100, 100), MapPoint::new(99, 101)),
-            screen_for(MapPoint::new(100, 100), MapPoint::new(101, 99)),
-            screen_for(MapPoint::new(100, 100), MapPoint::new(102, 100)),
-            screen_for(MapPoint::new(100, 100), MapPoint::new(100, 102)),
+            screen_for(MapPoint::new(100, 100), MapPoint::new(105, 103)),
+            screen_for(MapPoint::new(100, 100), MapPoint::new(97, 105)),
+            screen_for(MapPoint::new(100, 100), MapPoint::new(103, 95)),
+            screen_for(MapPoint::new(100, 100), MapPoint::new(100, 104)),
+            screen_for(MapPoint::new(100, 100), MapPoint::new(104, 104)),
         ],
-        "垂直侧移两个方向都被挡住后，应依次尝试沿目标主轴/次轴方向绕行"
+        "垂直侧移受阻后，应继续尝试沿目标轴线/斜向绕行方向"
     );
 }
 
@@ -1965,7 +1951,7 @@ fn transfer_ignores_implausible_ocr_jump_while_dead_reckoning() {
         executor.tick(0, noexcept()),
         shotspace_lib::runtime::ExecutorTick::Running
     );
-    let first_waypoint = screen_for(MapPoint::new(100, 100), MapPoint::new(102, 100));
+    let first_waypoint = screen_for(MapPoint::new(100, 100), MapPoint::new(106, 100));
     assert_eq!(input.calls(), vec![InputCall::Right(first_waypoint)]);
 
     let mut now = 0;
@@ -1988,7 +1974,7 @@ fn transfer_ignores_implausible_ocr_jump_while_dead_reckoning() {
         calls.last(),
         Some(&InputCall::Right(screen_for(
             MapPoint::new(102, 100),
-            MapPoint::new(104, 100)
+            MapPoint::new(108, 100)
         ))),
         "跳变过大的 OCR 误读应被忽略，按已推算位置继续移动"
     );
@@ -2148,7 +2134,7 @@ fn non_grind_recognition_failure_moves_randomly_then_resumes_pathfinding() {
         input.calls().last(),
         Some(&InputCall::Right(screen_for(
             MapPoint::new(102, 100),
-            MapPoint::new(104, 100)
+            MapPoint::new(108, 100)
         ))),
         "识别恢复后应从新位置继续寻路"
     );
@@ -2208,7 +2194,7 @@ fn random_moves_continue_until_position_recognized_then_follow_target_direction(
         input.calls().last(),
         Some(&InputCall::Right(screen_for(
             MapPoint::new(104, 100),
-            MapPoint::new(106, 100)
+            MapPoint::new(110, 100)
         ))),
         "识别到新人物坐标后应按规则 1 朝目标方向移动"
     );
@@ -2287,7 +2273,7 @@ fn known_position_pathfinding_recognition_failure_continues_dead_reckoning_witho
         input.calls(),
         vec![InputCall::Right(screen_for(
             MapPoint::new(100, 100),
-            MapPoint::new(102, 100)
+            MapPoint::new(106, 100)
         ))]
     );
 
@@ -2317,7 +2303,7 @@ fn known_position_pathfinding_recognition_failure_continues_dead_reckoning_witho
     let second_right = second_right.expect("已有位置估算时应继续沿路径移动");
     assert_eq!(
         second_right,
-        screen_for(MapPoint::new(102, 100), MapPoint::new(104, 100)),
+        screen_for(MapPoint::new(102, 100), MapPoint::new(108, 100)),
         "已知位置且已在寻路中时，识别失败不应随机移动把角色带离目标附近"
     );
     assert!(
@@ -2460,23 +2446,24 @@ fn next_step_action_waits_for_character_stop_after_previous_click() {
         shotspace_lib::runtime::ExecutorTick::Running
     );
     assert_eq!(
-        executor.tick(TRANSFER_MOVE_INTERVAL_MS, noexcept()),
-        shotspace_lib::runtime::ExecutorTick::Running
+        input.calls(),
+        vec![InputCall::Right(screen_for(
+            MapPoint::new(100, 100),
+            MapPoint::new(106, 100)
+        ))]
     );
     assert_eq!(
-        executor.tick(
-            TRANSFER_MOVE_INTERVAL_MS + TRANSFER_SETTLE_POLL_MS,
-            noexcept()
-        ),
+        executor.tick(TRANSFER_MOVE_INTERVAL_MS, noexcept()),
         shotspace_lib::runtime::ExecutorTick::Running
     );
     assert_eq!(
         input.calls().len(),
         1,
-        "移动后未到停稳等待时间前不应执行第一步点击动作"
+        "移动后未确认停稳前不应执行第一步点击动作"
     );
+    let action_at = TRANSFER_MOVE_INTERVAL_MS + TRANSFER_SETTLE_POLL_MS;
     assert_eq!(
-        executor.tick(MOVEMENT_ACTION_READY_MS, noexcept()),
+        executor.tick(action_at, noexcept()),
         shotspace_lib::runtime::ExecutorTick::Running
     );
     assert_eq!(
@@ -2484,17 +2471,16 @@ fn next_step_action_waits_for_character_stop_after_previous_click() {
         vec![
             InputCall::Right(screen_for(
                 MapPoint::new(100, 100),
-                MapPoint::new(102, 100)
+                MapPoint::new(106, 100)
             )),
             InputCall::Left(screen_for(
                 MapPoint::new(102, 100),
                 MapPoint::new(106, 100)
             )),
         ],
-        "第一步点击动作完成后不应立刻执行下一步 UI 点击"
+        "人物停稳后应立即执行第一步点击动作，完成后等待人物停稳再执行下一步 UI 点击"
     );
 
-    let action_at = MOVEMENT_ACTION_READY_MS;
     let first_poll = action_at + TRANSFER_MOVE_INTERVAL_MS;
     for now in [first_poll, first_poll + TRANSFER_SETTLE_POLL_MS] {
         assert_eq!(
@@ -2836,7 +2822,7 @@ fn click_triggered_map_change_resyncs_position_after_teleport() {
 }
 
 #[test]
-fn interaction_step_before_popup_approaches_closer_than_four_tiles() {
+fn interaction_step_before_popup_uses_unified_four_tile_approach_distance() {
     let input = RecordingInput::new();
     let mut players = vec![Some((100, 100))];
     players.extend(vec![Some((102, 100)); 8]);
@@ -2871,41 +2857,22 @@ fn interaction_step_before_popup_approaches_closer_than_four_tiles() {
 
     assert_eq!(
         executor.tick(0, noexcept()),
-        shotspace_lib::runtime::ExecutorTick::Running
+        shotspace_lib::runtime::ExecutorTick::RoundCompleted {
+            route_id: "r1".into(),
+            round: 1,
+        }
     );
+    let calls = input.calls();
     assert_eq!(
-        input.calls().first(),
-        Some(&InputCall::Right(screen_for(
-            MapPoint::new(100, 100),
-            MapPoint::new(102, 100)
-        ))),
-        "后接 UI 弹窗的交互步骤在 4 格处仍应继续靠近，而不是直接点击"
+        calls.first(),
+        Some(&InputCall::Left(ScreenPoint::new(744, 302))),
+        "交互步骤与普通步骤统一使用 4 格接近距离，已在 4 格内时直接以录制精确屏幕偏移点击"
     );
-    assert_eq!(
-        executor.tick(TRANSFER_MOVE_INTERVAL_MS, noexcept()),
-        shotspace_lib::runtime::ExecutorTick::Running
-    );
-    assert_eq!(
-        executor.tick(
-            TRANSFER_MOVE_INTERVAL_MS + TRANSFER_SETTLE_POLL_MS,
-            noexcept()
-        ),
-        shotspace_lib::runtime::ExecutorTick::Running
-    );
-    assert_eq!(
-        executor.tick(MOVEMENT_ACTION_READY_MS, noexcept()),
-        shotspace_lib::runtime::ExecutorTick::Running
-    );
-    assert_eq!(
-        input.calls(),
-        vec![
-            InputCall::Right(screen_for(
-                MapPoint::new(100, 100),
-                MapPoint::new(102, 100)
-            )),
-            InputCall::Left(ScreenPoint::new(648, 302)),
-        ],
-        "进入 2 格内后才以录制精确屏幕偏移点击交互目标"
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, InputCall::Right(_) | InputCall::Move(_))),
+        "统一 4 格接近距离后不应再为交互步骤触发额外靠近移动：{calls:?}"
     );
 }
 

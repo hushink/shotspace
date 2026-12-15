@@ -31,8 +31,10 @@ pub const DEFAULT_RECOGNITION_TIMEOUT_MS: i64 = 15_000;
 
 /// 传送环节：目标距离大于该值（地图格）时先自动寻路靠近，进入 4 格后执行原步骤动作。
 pub const TRANSFER_APPROACH_DISTANCE: f64 = 4.0;
-/// 后接弹窗 UI 操作的交互步骤需要更靠近目标（NPC/传送阵交互距离），避免点击落空。
-pub const TRANSFER_INTERACTION_APPROACH_DISTANCE: f64 = 2.0;
+/// 交互步骤的接近距离；已与普通接近距离统一。
+pub const TRANSFER_INTERACTION_APPROACH_DISTANCE: f64 = TRANSFER_APPROACH_DISTANCE;
+/// 寻路右键点击目标与人物之间的期望距离（地图格）；点击过近（小于 4 格）游戏可能不移动。
+pub const TRANSFER_MOVE_CLICK_DISTANCE: f64 = 6.0;
 /// 当前游戏每次右键点击只移动 2 个地图格。
 pub const TRANSFER_STEP_TILES: f64 = 2.0;
 /// 右键移动后的初始等待时间（毫秒），之后开始轮询人物是否停稳。
@@ -50,9 +52,6 @@ pub const MAX_RANDOM_RECOVERY_MOVES: u32 = 16;
 pub const ACTION_STOP_CONFIRM_MS: i64 = 600;
 /// 上一步动作后等待停稳的超时上限（毫秒）。
 pub const ACTION_STOP_TIMEOUT_MS: i64 = 5_000;
-/// 右键移动后，在执行步骤动作（点击/键鼠）前至少等待的时间（毫秒），
-/// 确保人物完成 2 格移动动画并真正停稳。
-pub const MOVEMENT_ACTION_READY_MS: i64 = 1_000;
 /// 单个传送步骤内最多右键寻路次数，覆盖跨地图长距离（每次仅移动 2 格）。
 pub const MAX_TRANSFER_MOVE_CLICKS: usize = 512;
 /// 人物连续多次未移动（原地不动）后判定寻路被卡住。
@@ -208,7 +207,6 @@ struct PendingInput {
     map_wait_started_at: Option<i64>,
     map_wait_next_poll_ms: Option<i64>,
     last_move_at_ms: Option<i64>,
-    last_movement_click_at_ms: Option<i64>,
     settle_last_position: Option<MapPoint>,
     settle_next_poll_ms: Option<i64>,
     settle_origin_polls: u32,
@@ -476,7 +474,6 @@ impl ExecutionDriver {
                         map_wait_started_at: None,
                         map_wait_next_poll_ms: None,
                         last_move_at_ms: None,
-                        last_movement_click_at_ms: None,
                         settle_last_position: None,
                         settle_next_poll_ms: None,
                         settle_origin_polls: 0,
@@ -1347,7 +1344,6 @@ impl ExecutionDriver {
                 let predicted = predicted_after_move(origin, waypoint);
                 world.update_estimated_position(predicted);
                 pending.last_move_at_ms = Some(now_ms);
-                pending.last_movement_click_at_ms = Some(now_ms);
                 pending.settle_last_position = None;
                 pending.settle_next_poll_ms = None;
                 pending.settle_origin_polls = 0;
@@ -1414,7 +1410,6 @@ impl ExecutionDriver {
                     world.set_feedback(ExecutionFeedback::InputDone(Err(reason)));
                     return true;
                 }
-                pending.last_movement_click_at_ms = Some(now_ms);
                 if let Some(recovery) = pending.position_recovery.as_mut() {
                     recovery.last_move_at_ms = Some(now_ms);
                     recovery.last_position = None;
@@ -1612,11 +1607,7 @@ impl ExecutionDriver {
             }
             let anchor = world.player_anchor()?;
             let distance = map_distance(anchor, target);
-            let approach_distance = if pending.approach_interaction {
-                TRANSFER_INTERACTION_APPROACH_DISTANCE
-            } else {
-                TRANSFER_APPROACH_DISTANCE
-            };
+            let approach_distance = TRANSFER_APPROACH_DISTANCE;
             if distance > approach_distance || !world.position_recognized {
                 if pending.move_clicks >= MAX_TRANSFER_MOVE_CLICKS {
                     return Err(format!(
@@ -1628,14 +1619,15 @@ impl ExecutionDriver {
                     next_move_waypoint(pending, anchor, target)?
                 } else if anchor != target {
                     (
-                        approach_waypoint(anchor, target, TRANSFER_STEP_TILES),
+                        approach_waypoint(anchor, target, TRANSFER_MOVE_CLICK_DISTANCE),
                         MoveKind::Direct,
                     )
                 } else {
                     let (dx, dy) = self.next_random_direction();
+                    let far = TRANSFER_MOVE_CLICK_DISTANCE as i64;
                     let waypoint = MapPoint::new(
-                        (i64::from(anchor.x) + i64::from(dx) * 2).max(0) as u32,
-                        (i64::from(anchor.y) + i64::from(dy) * 2).max(0) as u32,
+                        (i64::from(anchor.x) + i64::from(dx) * far).max(0) as u32,
+                        (i64::from(anchor.y) + i64::from(dy) * far).max(0) as u32,
                     );
                     (waypoint, MoveKind::Direct)
                 };
@@ -1649,11 +1641,6 @@ impl ExecutionDriver {
                     waypoint,
                     kind,
                 }));
-            }
-            if let Some(last_move) = pending.last_movement_click_at_ms
-                && now_ms.saturating_sub(last_move) < MOVEMENT_ACTION_READY_MS
-            {
-                return Ok(ActionPlan::Wait);
             }
             let screen = resolve_step_screen_point_from(
                 world,
@@ -2024,7 +2011,7 @@ impl ExecutionDriver {
         DIRECTIONS[(state as usize) % DIRECTIONS.len()]
     }
 
-    /// 以人物屏幕锚点为中心随机选一个方向，偏移 3 个地图格生成右键移动点。
+    /// 以人物屏幕锚点为中心随机选一个方向，偏移 6 个地图格生成右键移动点。
     /// 若已有估算位置，同时按 8 方向推算本次移动 2 格后的落点。
     fn random_move_screen_point(
         &mut self,
@@ -2035,7 +2022,7 @@ impl ExecutionDriver {
         let layout = mapper.layout();
         let origin_x = i64::from(layout.anchor_x + layout.tile_width);
         let origin_y = i64::from(layout.anchor_y + layout.tile_height);
-        let step_tiles = 3i64;
+        let step_tiles = TRANSFER_MOVE_CLICK_DISTANCE as i64;
         let internal = InternalPoint::new(
             origin_x + i64::from(dx) * step_tiles * i64::from(layout.tile_width),
             origin_y + i64::from(dy) * step_tiles * i64::from(layout.tile_height),
@@ -2362,40 +2349,23 @@ fn detour_candidates(current: MapPoint, target: MapPoint) -> Vec<MapPoint> {
             candidates.push(waypoint);
         }
     };
-    push(perpendicular_detour_waypoint(
-        current,
-        target,
-        1,
-        TRANSFER_STEP_TILES,
-    ));
-    push(perpendicular_detour_waypoint(
-        current,
-        target,
-        -1,
-        TRANSFER_STEP_TILES,
-    ));
-    push(axis_detour_waypoint(
-        current,
-        target,
-        true,
-        TRANSFER_STEP_TILES,
-    ));
-    push(axis_detour_waypoint(
-        current,
-        target,
-        false,
-        TRANSFER_STEP_TILES,
-    ));
+    let step = TRANSFER_MOVE_CLICK_DISTANCE;
+    push(perpendicular_detour_waypoint(current, target, 1, step));
+    push(perpendicular_detour_waypoint(current, target, -1, step));
+    push(axis_detour_waypoint(current, target, true, step));
+    push(axis_detour_waypoint(current, target, false, step));
+    let far = step.round() as i64;
+    let diagonal = (step / 2.0_f64.sqrt()).round() as i64;
     let mut extra = Vec::new();
     for (dx, dy) in [
-        (2i64, 0i64),
-        (-2, 0),
-        (0, 2),
-        (0, -2),
-        (2, 2),
-        (2, -2),
-        (-2, 2),
-        (-2, -2),
+        (far, 0i64),
+        (-far, 0),
+        (0, far),
+        (0, -far),
+        (diagonal, diagonal),
+        (diagonal, -diagonal),
+        (-diagonal, diagonal),
+        (-diagonal, -diagonal),
     ] {
         let x = (i64::from(current.x) + dx).clamp(0, i64::from(u32::MAX)) as u32;
         let y = (i64::from(current.y) + dy).clamp(0, i64::from(u32::MAX)) as u32;
@@ -2427,14 +2397,14 @@ fn is_blocked_landing(
     landing != target && landing != anchor && pending.stuck_anchors.contains(&key)
 }
 
-/// 计算下一步移动点：正常朝目标走 2 格；受阻时从未尝试且未落入受阻区域的
+/// 计算下一步移动点：正常沿人物与目标连线前进到约 6 格处；受阻时从未尝试且未落入受阻区域的
 /// 方向候选中选择距离目标最近的一个，避免重复点击同一无效方向。
 fn next_move_waypoint(
     pending: &mut PendingInput,
     anchor: MapPoint,
     target: MapPoint,
 ) -> Result<(MapPoint, MoveKind), String> {
-    let direct = approach_waypoint(anchor, target, TRANSFER_STEP_TILES);
+    let direct = approach_waypoint(anchor, target, TRANSFER_MOVE_CLICK_DISTANCE);
     let direct_landing = predicted_after_move(anchor, direct);
     let direct_blocked = pending.detour_side != 0
         || direct == anchor
@@ -2573,7 +2543,7 @@ fn axis_detour_waypoint(
     }
 }
 
-/// 在不超过 `max_step` 的相邻格点中找最接近理想坐标的点，确保每次移动不超过 2 格。
+/// 在不超过 `max_step` 的相邻格点中找最接近理想坐标的点，确保每次点击不超过目标距离。
 fn nearest_step_point(current: MapPoint, ideal_x: f64, ideal_y: f64, max_step: f64) -> MapPoint {
     let base_x = ideal_x.round() as i64;
     let base_y = ideal_y.round() as i64;
