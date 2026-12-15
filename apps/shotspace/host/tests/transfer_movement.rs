@@ -752,6 +752,113 @@ fn ui_operation_step_with_recorded_keyboard_moves_and_replays_at_target() {
 }
 
 #[test]
+fn obstacle_memory_skips_tried_detour_direction_until_bypassed() {
+    let input = RecordingInput::new();
+    let mut players = vec![Some((100, 100))];
+    // direct 1 原地未动，确认受阻
+    players.extend(vec![Some((100, 100)); TRANSFER_SETTLE_STUCK_POLLS as usize]);
+    // side 1 成功侧移 2 格
+    players.extend(vec![Some((100, 102)), Some((100, 102))]);
+    // 再次直行仍受阻
+    players.extend(vec![Some((100, 102)); TRANSFER_SETTLE_STUCK_POLLS as usize]);
+    let snapshot = ScriptedSnapshot::new(players);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 108, 100)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    let mut now = 0;
+    while input
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, InputCall::Right(_)))
+        .count()
+        < 4
+    {
+        now += 50;
+        let _ = executor.tick(now, noexcept());
+        assert!(now < 30_000, "应完成障碍绕行尝试");
+    }
+    let rights: Vec<ScreenPoint> = input
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            InputCall::Right(point) => Some(point),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        rights[1],
+        screen_for(MapPoint::new(100, 100), MapPoint::new(100, 102)),
+        "第一次绕障应尝试垂直侧移方向 1"
+    );
+    assert_eq!(
+        rights[3],
+        screen_for(MapPoint::new(100, 102), MapPoint::new(100, 100)),
+        "同一障碍再次受阻时不应重复尝试已试过的方向 1，应换个方向"
+    );
+}
+
+#[test]
+fn obstacle_memory_clears_after_direct_progress() {
+    let input = RecordingInput::new();
+    let mut players = vec![Some((100, 100))];
+    players.extend(vec![Some((100, 100)); TRANSFER_SETTLE_STUCK_POLLS as usize]);
+    players.extend(vec![Some((100, 102)), Some((100, 102))]);
+    players.extend(vec![Some((102, 102)), Some((102, 102))]);
+    players.extend(vec![Some((102, 102)); TRANSFER_SETTLE_STUCK_POLLS as usize]);
+    let snapshot = ScriptedSnapshot::new(players);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 108, 100)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    let mut now = 0;
+    while input
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, InputCall::Right(_)))
+        .count()
+        < 5
+    {
+        now += 50;
+        let _ = executor.tick(now, noexcept());
+        assert!(now < 30_000, "应完成障碍绕行与直行推进");
+    }
+    let rights: Vec<ScreenPoint> = input
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            InputCall::Right(point) => Some(point),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        rights[4],
+        screen_for(MapPoint::new(102, 102), MapPoint::new(102, 104)),
+        "绕过障碍并直行推进后应清除绕障记录，下次受阻重新从方向 1 尝试"
+    );
+}
+
+#[test]
 fn transfer_stage_detours_sideways_when_blocked_by_obstacle() {
     let input = RecordingInput::new();
     // 第一次识别在 (100,100)；移动后多次仍识别到 (100,100)，确认前方被阻挡；

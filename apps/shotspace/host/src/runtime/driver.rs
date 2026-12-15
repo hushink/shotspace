@@ -161,6 +161,7 @@ struct PendingInput {
     last_click_from: Option<MapPoint>,
     last_click_kind: Option<MoveKind>,
     detour_side: i8,
+    tried_detour_sides: u8,
     move_clicks: usize,
     stuck_moves: u32,
     best_target_distance: Option<f64>,
@@ -305,6 +306,7 @@ impl ExecutionDriver {
                         last_click_from: None,
                         last_click_kind: None,
                         detour_side: 0,
+                        tried_detour_sides: 0,
                         move_clicks: 0,
                         stuck_moves: 0,
                         best_target_distance: None,
@@ -1056,20 +1058,57 @@ fn resolve_obstacle(
         MoveKind::Direct => {
             let before = map_distance(from, target);
             if moved && after <= before - 0.5 {
+                // 直行成功接近目标，说明已绕过当前障碍，清除绕障记忆。
                 pending.detour_side = 0;
-            } else if pending.detour_side == 0 {
-                pending.detour_side = 1;
+                pending.tried_detour_sides = 0;
+            } else if let Some(side) =
+                next_untried_detour_side(pending.tried_detour_sides)
+            {
+                pending.detour_side = side;
+            } else {
+                return Err(format!(
+                    "传送寻路无进展：障碍物各绕行方向均已尝试，人物停在 ({}, {})，目标 ({}, {})",
+                    actual.x, actual.y, target.x, target.y
+                ));
             }
         }
         MoveKind::Detour => {
-            if !moved {
-                pending.detour_side = next_detour_side(pending.detour_side);
-            } else {
+            let side = pending.detour_side;
+            pending.tried_detour_sides |= detour_side_bit(side);
+            if moved {
+                // 侧移成功，先尝试直行；若仍受阻会跳过已试过的方向。
                 pending.detour_side = 0;
+            } else if let Some(next) =
+                next_untried_detour_side(pending.tried_detour_sides)
+            {
+                pending.detour_side = next;
+            } else {
+                return Err(format!(
+                    "传送寻路无进展：障碍物各绕行方向均已尝试，人物停在 ({}, {})，目标 ({}, {})",
+                    actual.x, actual.y, target.x, target.y
+                ));
             }
         }
     }
     Ok(())
+}
+
+/// 绕障方向记录：1 / -1 / 2 / -2 分别对应一个位。
+fn detour_side_bit(side: i8) -> u8 {
+    match side {
+        1 => 0b0001,
+        -1 => 0b0010,
+        2 => 0b0100,
+        -2 => 0b1000,
+        _ => 0,
+    }
+}
+
+/// 当前障碍尚未尝试过的下一个绕行方向：垂直正向 → 垂直反向 → 主轴 → 次轴。
+fn next_untried_detour_side(tried: u8) -> Option<i8> {
+    [1i8, -1, 2, -2]
+        .into_iter()
+        .find(|side| tried & detour_side_bit(*side) == 0)
 }
 
 /// 侧移候选顺序：垂直正向 → 垂直反向 → 沿目标主轴 → 沿目标次轴，循环尝试。
