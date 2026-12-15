@@ -236,6 +236,7 @@ pub struct ExecutionDriver {
     await_stop: Option<StopWait>,
     allow_position_jump: bool,
     position_jump_candidate: Option<MapPoint>,
+    retry_position_before_recovery: bool,
     random_state: u64,
 }
 
@@ -258,6 +259,7 @@ impl ExecutionDriver {
             await_stop: None,
             allow_position_jump: false,
             position_jump_candidate: None,
+            retry_position_before_recovery: false,
             random_state,
         }
     }
@@ -329,9 +331,15 @@ impl ExecutionDriver {
         self.pending_input = None;
         self.allow_position_jump = false;
         self.position_jump_candidate = None;
+        self.retry_position_before_recovery = false;
         if let Ok(mut scheduler) = self.services.scheduler.lock() {
             scheduler.cancel(instance_id, now_ms);
         }
+    }
+
+    /// 恢复检查点后，首次动作前若快照缺少人物坐标，先单点重新识别再决定是否随机移动。
+    pub fn request_recovery_position_check(&mut self) {
+        self.retry_position_before_recovery = true;
     }
 
     /// 暂停执行：取消实例的排队 / 持有租约，但保留挂起输入批次供解冻后继续。
@@ -614,11 +622,21 @@ impl ExecutionDriver {
             self.refresh_decision_snapshot(world, now_ms);
         }
         let uses_fixed_screen_point = pending.is_ui_operation && pending.screen_point.is_some();
-        if !uses_fixed_screen_point
+        let mut should_recover = !uses_fixed_screen_point
             && pending.click.is_some()
             && !world.is_auto_grinding()
             && (pending.position_recovery.is_some()
-                || (!world.position_recognized && world.estimated_position.is_none()))
+                || (!world.position_recognized && world.estimated_position.is_none()));
+        if should_recover
+            && pending.position_recovery.is_none()
+            && self.retry_position_before_recovery
+        {
+            self.retry_position_before_recovery = false;
+            if self.observe_position(world, now_ms).is_some() {
+                should_recover = false;
+            }
+        }
+        if should_recover
             && let Some(action) = self.plan_random_position_recovery(pending, world, now_ms)?
         {
             return Ok(action);

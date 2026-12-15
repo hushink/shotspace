@@ -3,13 +3,14 @@ use std::sync::{Arc, Mutex};
 
 use legend_coords::{CoordinateMapper, MapPoint, ScreenPoint, ViewContext};
 use shotspace_lib::plan::{
-    InputEvent, MouseButton, Plan, Point, RecognitionItemId, Route, Stage, StageKind, Step,
-    TimeOfDay,
+    FailureFallback, InputEvent, MouseButton, Plan, Point, RecognitionConfig, RecognitionItemConfig,
+    RecognitionItemId, Rect, Route, Stage, StageKind, Step, TemplateId, TextParseRule,
+    TextRecognition, TimeOfDay,
 };
 use shotspace_lib::runtime::{
     ACTION_STOP_CONFIRM_MS, BooleanOutcome, ExecutionServices, ExecutionWorld, ForegroundGuard,
     InputDriver, InstanceConfig, InstanceExecutor, InstanceId, RecognitionHistory,
-    RecognitionResult, RuntimeEventKind, Snapshot, SnapshotRecognizer,
+    RecognitionResult, RuntimeCheckpoint, RuntimeEventKind, Snapshot, SnapshotRecognizer,
     MOVEMENT_ACTION_READY_MS, TRANSFER_MOVE_INTERVAL_MS, TRANSFER_SETTLE_POLL_MS,
     TRANSFER_SETTLE_STUCK_POLLS, WindowView,
 };
@@ -2376,6 +2377,148 @@ fn next_step_action_waits_for_character_stop_after_previous_click() {
         input.calls().last(),
         Some(&InputCall::Left(ScreenPoint::new(900, 300))),
         "人物停稳后才执行下一步固定屏幕点击"
+    );
+}
+
+#[derive(Clone)]
+struct RecoverySnapshot {
+    players: Arc<Mutex<VecDeque<Option<(u32, u32)>>>>,
+    map_name: String,
+}
+
+impl SnapshotRecognizer for RecoverySnapshot {
+    fn snapshot(
+        &self,
+        _plan: &Plan,
+        _template_id: &TemplateId,
+        items: &[RecognitionItemId],
+        window_fingerprint: &str,
+        _window_handle: &str,
+        history: &mut RecognitionHistory,
+        now_ms: i64,
+    ) -> Snapshot {
+        let mut snapshot = Snapshot::new(window_fingerprint, now_ms);
+        if items.contains(&RecognitionItemId::CurrentMap) {
+            let map = RecognitionResult::Text {
+                value: self.map_name.clone(),
+            };
+            snapshot.insert(RecognitionItemId::CurrentMap, map.clone());
+            let _ = history.resolve(RecognitionItemId::CurrentMap, Some(map), Default::default());
+        }
+        if items.contains(&RecognitionItemId::CharacterPosition) {
+            let next = self.players.lock().expect("锁可用").pop_front().flatten();
+            if let Some((x, y)) = next {
+                let value = RecognitionResult::Text {
+                    value: format!("{x}:{y}"),
+                };
+                snapshot.insert(RecognitionItemId::CharacterPosition, value.clone());
+                let _ = history.resolve(
+                    RecognitionItemId::CharacterPosition,
+                    Some(value),
+                    Default::default(),
+                );
+            }
+        }
+        let _ = _window_handle;
+        snapshot
+    }
+}
+
+#[test]
+fn recovery_retries_character_position_before_random_movement() {
+    let input = RecordingInput::new();
+    // 第一次完整快照缺少人物坐标；随后单点重试识别到实际位置 (24,30)。
+    let snapshot = RecoverySnapshot {
+        players: Arc::new(Mutex::new(
+            vec![None, Some((24, 30)), Some((24, 30))]
+                .into_iter()
+                .collect(),
+        )),
+        map_name: "魔灵大陆".into(),
+    };
+    let services = Arc::new(ExecutionServices::new(input.clone(), snapshot, 5_000));
+    let mut plan = plan_with(vec![route(
+        "r1",
+        vec![Stage {
+            id: "s1".into(),
+            name: "新环节".into(),
+            kind: StageKind::Transfer,
+            map_name: "魔灵大陆".into(),
+            template_id: None,
+            steps: vec![coordinate_step("step-1", 26, 32)],
+        }],
+    )]);
+    let template = plan
+        .map_templates
+        .iter_mut()
+        .find(|template| template.is_default)
+        .expect("默认模板");
+    template.recognition_items.push(RecognitionItemConfig {
+        item: RecognitionItemId::CurrentMap,
+        config: RecognitionConfig::Text(TextRecognition {
+            roi: Rect {
+                x: 0,
+                y: 0,
+                width: 10,
+                height: 10,
+            },
+            parse: TextParseRule::Whole {
+                trim: true,
+                strip_wrapper: None,
+                max_chars: None,
+            },
+        }),
+        fallback: FailureFallback::default(),
+    });
+    let checkpoint = RuntimeCheckpoint {
+        plan_id: "p1".into(),
+        route_id: "r1".into(),
+        stage_id: "s1".into(),
+        step_index: 0,
+        round: 47,
+        saved_at: 100,
+    };
+    let mut executor = InstanceExecutor::new_with_checkpoint(
+        InstanceConfig {
+            instance_id: InstanceId::from("i-1"),
+            plan: Arc::new(plan),
+            window_handle: "0x1234".into(),
+            window_fingerprint: "fp-1".into(),
+            view: WindowView {
+                width: 1024,
+                height: 768,
+                origin_x: 0,
+                origin_y: 0,
+            },
+            seed: 42,
+        },
+        services,
+        Some(checkpoint),
+    )
+    .expect("编译方案");
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::RoundCompleted {
+            route_id: "r1".into(),
+            round: 47,
+        }
+    );
+    assert_eq!(
+        input.calls(),
+        vec![InputCall::Left(screen_for(
+            MapPoint::new(24, 30),
+            MapPoint::new(26, 32)
+        ))],
+        "恢复后人物坐标识别缺失时应先重新识别，而不是直接随机移动"
+    );
+    let events = executor.take_events();
+    assert!(
+        !events.iter().any(|event| matches!(
+            &event.kind,
+            RuntimeEventKind::Log { message, .. } if message.contains("随机移动")
+        )),
+        "识别到人物坐标后不应触发随机移动：{events:?}"
     );
 }
 

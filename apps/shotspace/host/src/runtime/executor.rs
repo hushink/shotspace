@@ -300,6 +300,7 @@ impl InstanceExecutor {
     /// 恢复前结合当前地图与方案信息确认检查点；冲突时重开路线或按策略切换路线。
     fn validate_resume_checkpoint(&mut self, now_ms: i64, time_of_day: TimeOfDay) {
         self.resume_validated = true;
+        self.driver.request_recovery_position_check();
         let Some(checkpoint) = self.pending_resume.clone() else {
             return;
         };

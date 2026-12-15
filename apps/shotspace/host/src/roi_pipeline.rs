@@ -446,8 +446,21 @@ pub type Recognitions = BTreeMap<String, RawRecognition>;
 
 /// 按 ROI 切分，并把每个 ROI 交给它自己的识别实现并行处理。
 pub fn recognize_tasks(image: &RgbaImage, tasks: &[RoiTask]) -> Result<Recognitions, String> {
+    let (outputs, failures) = recognize_tasks_tolerant(image, tasks)?;
+    if let Some(error) = failures.into_iter().next() {
+        return Err(error);
+    }
+    Ok(outputs)
+}
+
+/// 与 [`recognize_tasks`] 相同，但单项识别失败不会丢弃同批次其他成功结果；
+/// 返回成功结果与失败项错误列表，供调用方仅重试失败项。
+pub fn recognize_tasks_tolerant(
+    image: &RgbaImage,
+    tasks: &[RoiTask],
+) -> Result<(Recognitions, Vec<String>), String> {
     if tasks.is_empty() {
-        return Ok(Recognitions::new());
+        return Ok((Recognitions::new(), Vec::new()));
     }
 
     let geometry = CaptureGeometry::detect(image.width(), image.height());
@@ -468,12 +481,17 @@ pub fn recognize_tasks(image: &RgbaImage, tasks: &[RoiTask]) -> Result<Recogniti
             .collect::<Vec<_>>();
 
         let mut outputs = Recognitions::new();
+        let mut failures = Vec::new();
         for handle in handles {
-            let (id, result) = handle.join().map_err(|_| "识别线程异常退出".to_string())?;
-            let output = result.map_err(|error| format!("{id} 识别失败：{error}"))?;
-            outputs.insert(id, output);
+            match handle.join() {
+                Ok((id, Ok(output))) => {
+                    outputs.insert(id, output);
+                }
+                Ok((id, Err(error))) => failures.push(format!("{id} 识别失败：{error}")),
+                Err(_) => failures.push("识别线程异常退出".to_string()),
+            }
         }
-        Ok(outputs)
+        Ok((outputs, failures))
     })
 }
 

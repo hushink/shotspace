@@ -127,7 +127,8 @@ where
                 }
 
                 if !tasks.is_empty()
-                    && let Ok(recognitions) = roi_pipeline::recognize_tasks(&frame, &tasks)
+                    && let Ok((recognitions, _failures)) =
+                        roi_pipeline::recognize_tasks_tolerant(&frame, &tasks)
                 {
                     for item_index in task_indices {
                         let item_config = &pending[item_index].config;
@@ -263,7 +264,9 @@ where
             }
             _ => {
                 let text = raw.text().ok_or_else(|| "识别结果不是文本".to_string())?;
-                let value = evaluate(&config.config, text).map_err(|error| error.to_string())?;
+                let normalized = normalize_ocr_text(text);
+                let value =
+                    evaluate(&config.config, &normalized).map_err(|error| error.to_string())?;
                 Ok(evaluated_result(value))
             }
         }
@@ -303,6 +306,21 @@ struct PendingItem {
     item: RecognitionItemId,
     config: RecognitionItemConfig,
     attempts: u8,
+}
+
+/// OCR 偶尔会把数字/标点识别为全角字符；统一成模板解析规则使用的半角形式。
+fn normalize_ocr_text(text: &str) -> String {
+    text.chars()
+        .map(|ch| match ch {
+            '０'..='９' => char::from_u32(ch as u32 - '０' as u32 + '0' as u32).unwrap_or(ch),
+            '：' => ':',
+            '，' => ',',
+            '．' => '.',
+            '／' => '/',
+            '－' => '-',
+            _ => ch,
+        })
+        .collect()
 }
 
 fn evaluated_result(value: EvaluatedValue) -> RecognitionResult {
@@ -1035,6 +1053,103 @@ mod tests {
         assert!(snapshot.get(RecognitionItemId::Hp).is_none());
         assert_eq!(templates.calls(), 0);
         assert_eq!(frames.capture_count(), 1);
+    }
+
+    #[test]
+    fn recognizer_normalizes_fullwidth_ocr_punctuation_and_digits() {
+        let config = RecognitionItemConfig {
+            item: RecognitionItemId::CharacterPosition,
+            config: RecognitionConfig::Text(TextRecognition {
+                roi: rect(0, 0, 100, 50),
+                parse: TextParseRule::Regex {
+                    pattern: r"((\d+):(\d+))".into(),
+                    capture_group: 1,
+                    trim: true,
+                },
+            }),
+            fallback: FailureFallback::default(),
+        };
+        let plan = plan_with(vec![config]);
+        let ocr = ScriptedOcr::new(vec![Ok("魔灵大陆 ２４：３０".into())]);
+        let recognizer = RuntimeRecognizer::new(
+            TestFrames::with_image(base_image()),
+            ocr,
+            TestTemplates::new(loot_template()),
+            RecognitionCache::default(),
+        );
+        let mut history = RecognitionHistory::default();
+
+        let snapshot = recognizer.recognize_snapshot(
+            &plan,
+            &TemplateId::from("default"),
+            &[RecognitionItemId::CharacterPosition],
+            "0x1",
+            "fp",
+            &mut history,
+            100,
+        );
+
+        assert_eq!(
+            snapshot.get(RecognitionItemId::CharacterPosition),
+            Some(&RecognitionResult::Text {
+                value: "24:30".into()
+            })
+        );
+    }
+
+    #[derive(Clone)]
+    struct FailingOneOcr;
+
+    impl OcrText for FailingOneOcr {
+        fn recognize_png(&self, png: Vec<u8>) -> Result<String, String> {
+            let image = image::load_from_memory(&png)
+                .map_err(|error| error.to_string())?
+                .to_luma8();
+            let (width, height) = image.dimensions();
+            let gray = image.get_pixel(width / 2, height / 2)[0];
+            if gray <= 40 {
+                Err("模拟单项 OCR 失败".into())
+            } else {
+                Ok("500".into())
+            }
+        }
+    }
+
+    #[test]
+    fn recognizer_keeps_successful_items_when_another_item_fails() {
+        let plan = plan_with(vec![
+            text_config(RecognitionItemId::Hp, rect(0, 0, 100, 50)),
+            text_config(RecognitionItemId::CurrentMap, rect(0, 200, 100, 50)),
+        ]);
+        let recognizer = RuntimeRecognizer::new(
+            TestFrames::with_image(base_image()),
+            FailingOneOcr,
+            TestTemplates::new(loot_template()),
+            RecognitionCache::default(),
+        );
+        let mut history = RecognitionHistory::default();
+
+        let snapshot = recognizer.recognize_snapshot(
+            &plan,
+            &TemplateId::from("default"),
+            &[RecognitionItemId::Hp, RecognitionItemId::CurrentMap],
+            "0x1",
+            "fp",
+            &mut history,
+            100,
+        );
+
+        assert_eq!(
+            snapshot.get(RecognitionItemId::CurrentMap),
+            Some(&RecognitionResult::Text {
+                value: "500".into()
+            }),
+            "单项 OCR 失败不应丢弃同批次其他识别项结果"
+        );
+        assert_eq!(
+            snapshot.get(RecognitionItemId::Hp),
+            Some(&RecognitionResult::Unknown)
+        );
     }
 
     #[test]
