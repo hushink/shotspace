@@ -118,6 +118,7 @@ mod tests {
             id: id.into(),
             name: id.into(),
             is_ui_operation: false,
+            screen_point: None,
             coordinate: None,
             delay_ms: Some(delay_ms),
             input: None,

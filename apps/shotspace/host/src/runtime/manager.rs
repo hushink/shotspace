@@ -1210,6 +1210,7 @@ mod tests {
             id: "st1".into(),
             name: "点击".into(),
             is_ui_operation: false,
+            screen_point: None,
             coordinate: Some(Point { x: 102, y: 101 }),
             delay_ms,
             input: None,
@@ -1259,6 +1260,7 @@ mod tests {
                 id: format!("{id}-step").into(),
                 name: format!("{id}-step").into(),
                 is_ui_operation: false,
+                screen_point: None,
                 coordinate: None,
                 delay_ms,
                 input: Some(vec![
@@ -2306,6 +2308,7 @@ mod tests {
                 id: format!("{id}-step").into(),
                 name: format!("{id}-step").into(),
                 is_ui_operation: false,
+                screen_point: None,
                 coordinate: None,
                 delay_ms,
                 input: Some(vec![

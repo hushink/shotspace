@@ -935,6 +935,43 @@ describe('stage recording', () => {
     }
   });
 
+  test('records the fixed screen point with a coordinate step', async () => {
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      value: {},
+      configurable: true,
+    });
+    const restore = installMockInvoke(createMockInvoke());
+    let confirmed: { steps: Step[] } | null = null;
+    try {
+      render(
+        <ChakraProvider value={system}>
+          <ToastProvider>
+            <StageDialog
+              mode="new"
+              planId={PRIMARY_PLAN_ID}
+              templates={makePlanFixture().mapTemplates}
+              onClose={() => undefined}
+              onConfirm={(value) => {
+                confirmed = value;
+              }}
+            />
+          </ToastProvider>
+        </ChakraProvider>,
+      );
+      await settle();
+
+      dispatch(COORDINATE_RESULT_EVENT, {
+        point: { x: 512, y: 384 },
+        ratio: { x: 0.5, y: 0.5 },
+      });
+      await screen.findByLabelText('步骤 1 动作');
+      fireEvent.click(screen.getByRole('button', { name: '创建环节' }));
+      expect(confirmed?.steps[0].screenPoint).toEqual({ x: 512, y: 384 });
+    } finally {
+      restore();
+    }
+  });
+
   test('reads the current map through the selected template', async () => {
     Object.defineProperty(window, '__TAURI_INTERNALS__', {
       value: {},

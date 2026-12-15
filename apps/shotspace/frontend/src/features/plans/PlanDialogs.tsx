@@ -53,6 +53,8 @@ import {
   type CoordinateSelectionResult,
   openCoordinateOverlay,
   openCoordinateOverlayWithResult,
+  ROI_BASE_HEIGHT,
+  ROI_BASE_WIDTH,
 } from '../../app/roiOverlay';
 import { resolveTemplateConfig } from '../../app/templateDraft';
 import type { RouteRow } from '../../app/types';
@@ -947,6 +949,7 @@ export function StageDialog({
           {
             ...step,
             coordinate,
+            screenPoint: coordinate ? (step.screenPoint ?? null) : null,
             input: rawInput,
             delayMs,
             isUiOperation: coordinate ? Boolean(step.isUiOperation) : false,
@@ -1248,6 +1251,14 @@ export function StageDialog({
                   ratio.y,
                 );
                 const newStepId = `step-${Date.now().toString(36)}-${steps.length}`;
+                const screenPoint = {
+                  x: Math.round(
+                    Math.min(1, Math.max(0, ratio.x)) * ROI_BASE_WIDTH,
+                  ),
+                  y: Math.round(
+                    Math.min(1, Math.max(0, ratio.y)) * ROI_BASE_HEIGHT,
+                  ),
+                };
                 setSteps((current) => {
                   if (targetId) {
                     return current.map((item) =>
@@ -1255,6 +1266,7 @@ export function StageDialog({
                         ? {
                             ...item,
                             coordinate: { x: map.x, y: map.y },
+                            screenPoint,
                           }
                         : item,
                     );
@@ -1266,6 +1278,7 @@ export function StageDialog({
                       name: '点击地图坐标',
                       isUiOperation: false,
                       coordinate: { x: map.x, y: map.y },
+                      screenPoint,
                       input: null,
                     },
                   ];

@@ -849,6 +849,7 @@ mod tests {
             id: id.into(),
             name: id.into(),
             is_ui_operation: false,
+            screen_point: None,
             coordinate: Some(Point { x, y }),
             delay_ms: None,
             input: None,
@@ -860,6 +861,7 @@ mod tests {
             id: id.into(),
             name: id.into(),
             is_ui_operation: false,
+            screen_point: None,
             coordinate: None,
             delay_ms,
             input: Some(events),
@@ -1287,6 +1289,7 @@ mod tests {
             id: "st1".into(),
             name: "st1".into(),
             is_ui_operation: false,
+            screen_point: None,
             coordinate: None,
             delay_ms: Some(200),
             input: None,
@@ -1723,6 +1726,7 @@ mod tests {
                 "s1",
                 vec![Step {
                     is_ui_operation: true,
+                    screen_point: None,
                     ..coordinate_step("st1", 300, 100)
                 }],
             )],

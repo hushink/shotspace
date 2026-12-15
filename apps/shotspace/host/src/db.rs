@@ -84,6 +84,12 @@ async fn ensure_schema(db: &DatabaseConnection) -> Result<(), DbErr> {
             "ALTER TABLE steps ADD COLUMN is_ui_operation boolean NOT NULL DEFAULT 0",
         )
         .await;
+    let _ = db
+        .execute_unprepared("ALTER TABLE steps ADD COLUMN screen_x bigint")
+        .await;
+    let _ = db
+        .execute_unprepared("ALTER TABLE steps ADD COLUMN screen_y bigint")
+        .await;
     db.get_schema_builder()
         .register(plan_entity::Entity)
         .register(plan_settings::Entity)
@@ -363,6 +369,10 @@ async fn insert_steps<C: ConnectionTrait>(
             Some(point) => (Some(i64::from(point.x)), Some(i64::from(point.y))),
             None => (None, None),
         };
+        let (screen_x, screen_y) = match &step.screen_point {
+            Some(point) => (Some(i64::from(point.x)), Some(i64::from(point.y))),
+            None => (None, None),
+        };
         let input_json = step.input.as_ref().map(to_json).transpose()?;
         let delay_ms = step.delay_ms.map(delay_to_i64).transpose()?;
         step::ActiveModel {
@@ -373,6 +383,8 @@ async fn insert_steps<C: ConnectionTrait>(
             position: Set(position as i64),
             coordinate_x: Set(coordinate_x),
             coordinate_y: Set(coordinate_y),
+            screen_x: Set(screen_x),
+            screen_y: Set(screen_y),
             delay_ms: Set(delay_ms),
             input_json: Set(input_json),
             ..Default::default()
@@ -461,6 +473,14 @@ fn step_from_row(row: step::Model) -> Result<Step, StoreError> {
         (None, None) => None,
         _ => return Err(StoreError::InvalidData("步骤坐标不完整".into())),
     };
+    let screen_point = match (row.screen_x, row.screen_y) {
+        (Some(x), Some(y)) => Some(Point {
+            x: to_u32(x, "步骤屏幕 X")?,
+            y: to_u32(y, "步骤屏幕 Y")?,
+        }),
+        (None, None) => None,
+        _ => return Err(StoreError::InvalidData("步骤屏幕坐标不完整".into())),
+    };
     let input = row
         .input_json
         .map(|json| from_json::<Vec<InputEvent>>(&json))
@@ -475,6 +495,7 @@ fn step_from_row(row: step::Model) -> Result<Step, StoreError> {
         name: row.name,
         is_ui_operation: row.is_ui_operation,
         coordinate,
+        screen_point,
         delay_ms,
         input,
     })
@@ -1116,6 +1137,10 @@ impl Database {
             Some(point) => (Some(i64::from(point.x)), Some(i64::from(point.y))),
             None => (None, None),
         };
+        let (screen_x, screen_y) = match &step.screen_point {
+            Some(point) => (Some(i64::from(point.x)), Some(i64::from(point.y))),
+            None => (None, None),
+        };
         let input_json = step.input.as_ref().map(to_json).transpose()?;
         let delay_ms = step.delay_ms.map(delay_to_i64).transpose()?;
 
@@ -1130,6 +1155,8 @@ impl Database {
             active.is_ui_operation = Set(step.is_ui_operation);
             active.coordinate_x = Set(coordinate_x);
             active.coordinate_y = Set(coordinate_y);
+            active.screen_x = Set(screen_x);
+            active.screen_y = Set(screen_y);
             active.delay_ms = Set(delay_ms);
             active.input_json = Set(input_json);
             active.update(&transaction).await?;
@@ -1148,6 +1175,8 @@ impl Database {
                 position: Set(position),
                 coordinate_x: Set(coordinate_x),
                 coordinate_y: Set(coordinate_y),
+                screen_x: Set(screen_x),
+                screen_y: Set(screen_y),
                 delay_ms: Set(delay_ms),
                 input_json: Set(input_json),
                 ..Default::default()
@@ -1501,6 +1530,7 @@ mod tests {
                     id: StepId::from("step-1"),
                     name: "点击".into(),
                     is_ui_operation: false,
+                    screen_point: None,
                     coordinate: Some(Point { x: 10, y: 20 }),
                     delay_ms: Some(500),
                     input: None,
@@ -1509,6 +1539,7 @@ mod tests {
                     id: StepId::from("step-2"),
                     name: "按键".into(),
                     is_ui_operation: false,
+                    screen_point: None,
                     coordinate: None,
                     delay_ms: None,
                     input: Some(vec![InputEvent::Key {
@@ -1594,6 +1625,7 @@ mod tests {
                     id: StepId::from("step-1"),
                     name: "一".into(),
                     is_ui_operation: false,
+                    screen_point: None,
                     coordinate: Some(Point { x: 1, y: 2 }),
                     delay_ms: None,
                     input: None,
@@ -1602,6 +1634,7 @@ mod tests {
                     id: StepId::from("step-1"),
                     name: "二".into(),
                     is_ui_operation: false,
+                    screen_point: None,
                     coordinate: Some(Point { x: 3, y: 4 }),
                     delay_ms: None,
                     input: None,
@@ -1646,6 +1679,7 @@ mod tests {
             id: StepId::from("step-1"),
             name: "点击".into(),
             is_ui_operation: false,
+            screen_point: None,
             coordinate: Some(Point { x: 1, y: 2 }),
             delay_ms: Some(300),
             input: None,
@@ -1654,6 +1688,7 @@ mod tests {
             id: StepId::from("step-2"),
             name: "按键".into(),
             is_ui_operation: false,
+            screen_point: None,
             coordinate: None,
             delay_ms: None,
             input: Some(vec![InputEvent::Key {
@@ -1748,6 +1783,7 @@ mod tests {
             id: StepId::from("step-ui"),
             name: "UI 点击".into(),
             is_ui_operation: true,
+            screen_point: None,
             coordinate: Some(Point { x: 10, y: 20 }),
             delay_ms: None,
             input: None,
@@ -1769,6 +1805,47 @@ mod tests {
         assert_eq!(
             loaded.route_plan.routes[0].stages[0].steps[0],
             step
+        );
+    }
+
+    #[tokio::test]
+    async fn save_step_persists_recorded_screen_point() {
+        let db = open().await;
+        db.create_plan("plan-1", "方案一").await.unwrap();
+        let route = Route {
+            id: RouteId::from("route-1"),
+            name: "路线一".into(),
+            enabled: true,
+            time_window: None,
+            stages: Vec::new(),
+        };
+        db.save_route("plan-1", &route).await.unwrap();
+        let stage = Stage {
+            id: StageId::from("stage-1"),
+            name: "待录制".into(),
+            kind: StageKind::Transfer,
+            map_name: "盟重省".into(),
+            template_id: None,
+            steps: Vec::new(),
+        };
+        db.save_stage("plan-1", "route-1", &stage).await.unwrap();
+
+        let step = Step {
+            id: StepId::from("step-ui"),
+            name: "弹窗按钮".into(),
+            is_ui_operation: true,
+            screen_point: Some(Point { x: 800, y: 300 }),
+            coordinate: Some(Point { x: 132, y: 152 }),
+            delay_ms: None,
+            input: None,
+        };
+        db.save_step("plan-1", "route-1", "stage-1", &step)
+            .await
+            .unwrap();
+        let loaded = db.load_plan("plan-1").await.unwrap().unwrap();
+        assert_eq!(
+            loaded.route_plan.routes[0].stages[0].steps,
+            vec![step]
         );
     }
 
@@ -1798,6 +1875,7 @@ mod tests {
             id: StepId::from(""),
             name: "空 ID".into(),
             is_ui_operation: false,
+            screen_point: None,
             coordinate: Some(Point { x: 1, y: 2 }),
             delay_ms: None,
             input: None,
@@ -1813,6 +1891,7 @@ mod tests {
             id: StepId::from("step-1"),
             name: "无动作".into(),
             is_ui_operation: false,
+            screen_point: None,
             coordinate: None,
             delay_ms: None,
             input: Some(Vec::new()),

@@ -25,6 +25,10 @@ pub struct Model {
     pub coordinate_x: Option<i64>,
     /// 点击坐标 Y。
     pub coordinate_y: Option<i64>,
+    /// 录制时的固定屏幕内部 X（1024×768）。
+    pub screen_x: Option<i64>,
+    /// 录制时的固定屏幕内部 Y（1024×768）。
+    pub screen_y: Option<i64>,
     /// 步骤执行后等待（毫秒）。
     pub delay_ms: Option<i64>,
     /// 键鼠事件（JSON 数组）。

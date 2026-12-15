@@ -6,7 +6,7 @@
 
 use legend_coords::MapPoint;
 
-use crate::plan::{InputEvent, RecognitionItemId, TemplateId};
+use crate::plan::{InputEvent, Point, RecognitionItemId, TemplateId};
 
 /// 决策层要求执行层完成的一次动作。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,6 +27,8 @@ pub enum RuntimeCommand {
         events: Vec<InputEvent>,
         /// 是否为 UI 操作：直接换算屏幕坐标执行，不向目标附近移动。
         is_ui_operation: bool,
+        /// 坐标录制时的固定屏幕内部坐标（1024×768），供 UI 操作直接点击。
+        screen_point: Option<Point>,
     },
 }
 

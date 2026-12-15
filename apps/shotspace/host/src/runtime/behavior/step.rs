@@ -149,6 +149,7 @@ impl StepNode {
             click,
             events,
             is_ui_operation: self.step.is_ui_operation,
+            screen_point: self.step.screen_point,
         });
         self.phase = StepPhase::WaitingInput;
         Status::Running

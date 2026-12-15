@@ -216,6 +216,9 @@ pub struct Step {
     pub is_ui_operation: bool,
     /// 叠层圈选经人物坐标锚点换算后的地图格坐标。
     pub coordinate: Option<Point>,
+    /// 叠层圈选录制时的固定屏幕内部坐标（1024×768），UI 操作直接点击该点。
+    #[serde(default)]
+    pub screen_point: Option<Point>,
     /// 执行后等待的毫秒数；与坐标、键鼠平级。
     #[serde(default)]
     pub delay_ms: Option<u64>,

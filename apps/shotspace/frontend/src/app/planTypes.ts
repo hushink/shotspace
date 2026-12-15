@@ -287,6 +287,7 @@ export interface Step {
   name: string;
   isUiOperation?: boolean;
   coordinate?: Point | null;
+  screenPoint?: Point | null;
   delayMs?: number | null;
   input?: InputEvent[] | null;
 }

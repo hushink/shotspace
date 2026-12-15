@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use legend_coords::{CoordinateMapper, InternalPoint, MapPoint, ScreenPoint, ViewContext};
 
-use crate::plan::{InputEvent, RecognitionItemId, TemplateId};
+use crate::plan::{InputEvent, Point, RecognitionItemId, TemplateId};
 
 use super::command::{ExecutionFeedback, RuntimeCommand};
 use super::instance::InstanceId;
@@ -143,6 +143,7 @@ struct PendingInput {
     click: Option<MapPoint>,
     events: Vec<InputEvent>,
     is_ui_operation: bool,
+    screen_point: Option<Point>,
     last_move_at_ms: Option<i64>,
     settle_last_position: Option<MapPoint>,
     settle_next_poll_ms: Option<i64>,
@@ -265,11 +266,13 @@ impl ExecutionDriver {
                     click,
                     events,
                     is_ui_operation,
+                    screen_point,
                 } => {
                     self.pending_input = Some(PendingInput {
                         click,
                         events,
                         is_ui_operation,
+                        screen_point,
                         last_move_at_ms: None,
                         settle_last_position: None,
                         settle_next_poll_ms: None,
@@ -391,6 +394,7 @@ impl ExecutionDriver {
                 PendingAction::Standard {
                     click,
                     target_marker,
+                    ..
                 } => {
                     if let Some(target_point) = target_marker {
                         self.services.input.mark_target(*target_point);
@@ -494,9 +498,12 @@ impl ExecutionDriver {
         world: &mut ExecutionWorld,
         now_ms: i64,
     ) -> Result<ActionPlan, String> {
-        if pending.click.is_some()
+        let uses_fixed_screen_point = pending.is_ui_operation && pending.screen_point.is_some();
+        if !uses_fixed_screen_point
+            && pending.click.is_some()
             && !world.is_auto_grinding()
-            && (pending.position_recovery.is_some() || !world.position_recognized)
+            && (pending.position_recovery.is_some()
+                || (!world.position_recognized && world.estimated_position.is_none()))
             && let Some(action) = self.plan_random_position_recovery(pending, world, now_ms)?
         {
             return Ok(action);
@@ -560,13 +567,6 @@ impl ExecutionDriver {
                     pending.settle_last_position = None;
                     pending.settle_next_poll_ms = None;
                     pending.settle_origin_polls = 0;
-                    if !world.is_auto_grinding()
-                        && !world.position_recognized
-                        && let Some(action) =
-                            self.plan_random_position_recovery(pending, world, now_ms)?
-                    {
-                        return Ok(action);
-                    }
                 } else {
                     pending.settle_next_poll_ms =
                         Some(now_ms.saturating_add(TRANSFER_SETTLE_POLL_MS));
@@ -601,9 +601,33 @@ impl ExecutionDriver {
             }));
         }
 
-        let click = match pending.click {
-            Some(target) => Some(resolve_screen_point(world, target)?),
-            None => None,
+        let click = if pending.is_ui_operation {
+            if let Some(point) = pending.screen_point {
+                Some(resolve_fixed_screen_point(world, point))
+            } else {
+                let click = pending
+                    .click
+                    .map(|target| resolve_screen_point(world, target))
+                    .transpose()?;
+                if click.is_some() {
+                    let step_label = transfer_step_label(world);
+                    world.emit(
+                        now_ms,
+                        super::event::RuntimeEventKind::Log {
+                            level: super::event::EventLevel::Warn,
+                            message: format!(
+                                "{step_label}UI 操作缺少固定屏幕坐标，当前按人物位置换算；请重新录制该步骤坐标以固定界面点击位置"
+                            ),
+                        },
+                    );
+                }
+                click
+            }
+        } else {
+            pending
+                .click
+                .map(|target| resolve_screen_point(world, target))
+                .transpose()?
         };
         Ok(ActionPlan::Execute(PendingAction::Standard {
             click,
@@ -621,7 +645,10 @@ impl ExecutionDriver {
         world: &mut ExecutionWorld,
         now_ms: i64,
     ) -> Result<Option<ActionPlan>, String> {
-        if pending.click.is_none() || world.is_auto_grinding() {
+        if pending.click.is_none()
+            || (pending.is_ui_operation && pending.screen_point.is_some())
+            || world.is_auto_grinding()
+        {
             pending.position_recovery = None;
             return Ok(None);
         }
@@ -1099,6 +1126,22 @@ fn nearest_step_point(current: MapPoint, ideal_x: f64, ideal_y: f64, max_step: f
 fn resolve_screen_point(world: &ExecutionWorld, target: MapPoint) -> Result<ScreenPoint, String> {
     let player = world.player_anchor()?;
     resolve_screen_point_from(world, player, target)
+}
+
+/// 把 UI 操作录制时保存的固定屏幕内部坐标换算为桌面屏幕坐标。
+fn resolve_fixed_screen_point(world: &ExecutionWorld, point: Point) -> ScreenPoint {
+    let mapper = CoordinateMapper::default();
+    let context = ViewContext::new(
+        MapPoint::new(0, 0),
+        world.view.width,
+        world.view.height,
+        world.view.origin_x,
+        world.view.origin_y,
+    );
+    mapper.internal_to_screen(
+        InternalPoint::new(i64::from(point.x), i64::from(point.y)),
+        context,
+    )
 }
 
 fn resolve_screen_point_from(

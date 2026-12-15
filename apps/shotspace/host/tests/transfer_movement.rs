@@ -145,6 +145,7 @@ fn coordinate_step(id: &str, x: u32, y: u32) -> Step {
         id: id.into(),
         name: id.into(),
         is_ui_operation: false,
+        screen_point: None,
         coordinate: Some(Point { x, y }),
         delay_ms: None,
         input: None,
@@ -154,6 +155,7 @@ fn coordinate_step(id: &str, x: u32, y: u32) -> Step {
 fn ui_coordinate_step(id: &str, x: u32, y: u32) -> Step {
     Step {
         is_ui_operation: true,
+        screen_point: None,
         ..coordinate_step(id, x, y)
     }
 }
@@ -334,12 +336,20 @@ fn transfer_stage_right_clicks_until_within_four_tiles_then_clicks_target() {
         executor.tick(t9, noexcept()),
         shotspace_lib::runtime::ExecutorTick::Running
     );
+    assert!(
+        !input
+            .calls()
+            .iter()
+            .any(|call| matches!(call, InputCall::Left(_))),
+        "进入目标附近范围后仍需确认人物停稳，才能执行步骤动作"
+    );
     assert_eq!(
         executor.tick(t10, noexcept()),
         shotspace_lib::runtime::ExecutorTick::RoundCompleted {
             route_id: "r1".into(),
             round: 1,
-        }
+        },
+        "到达目标范围后应等待人物停稳，再执行步骤动作并完成步骤"
     );
     let calls = input.calls();
     assert_eq!(
@@ -564,6 +574,7 @@ fn non_ui_operation_step_with_recorded_input_approaches_target_before_replaying(
         id: "step-1".into(),
         name: "靠近后按键".into(),
         is_ui_operation: false,
+        screen_point: None,
         coordinate: Some(Point { x: 108, y: 100 }),
         delay_ms: None,
         input: Some(vec![
@@ -605,6 +616,7 @@ fn ui_operation_step_with_recorded_keyboard_moves_and_replays_at_target() {
         id: "step-1".into(),
         name: "UI 按键".into(),
         is_ui_operation: true,
+        screen_point: None,
         coordinate: Some(Point { x: 108, y: 100 }),
         delay_ms: None,
         input: Some(vec![
@@ -1134,6 +1146,7 @@ fn coordinate_with_recorded_keyboard_moves_pointer_and_replays_keys_without_defa
         id: "step-1".into(),
         name: "点击并按键".into(),
         is_ui_operation: false,
+        screen_point: None,
         coordinate: Some(Point { x: 102, y: 100 }),
         delay_ms: None,
         input: Some(vec![
@@ -1179,6 +1192,7 @@ fn coordinate_with_recorded_mouse_uses_recorded_buttons_at_that_point() {
         id: "step-1".into(),
         name: "右键动作".into(),
         is_ui_operation: false,
+        screen_point: None,
         coordinate: Some(Point { x: 102, y: 100 }),
         delay_ms: None,
         input: Some(vec![
@@ -1224,6 +1238,7 @@ fn recorded_delay_waits_before_next_step_operation() {
         id: "step-1".into(),
         name: "带延迟步骤".into(),
         is_ui_operation: false,
+        screen_point: None,
         coordinate: Some(Point { x: 102, y: 100 }),
         delay_ms: Some(500),
         input: Some(vec![
@@ -1580,6 +1595,7 @@ fn transfer_dialog_step_clicks_directly_without_pathfinding_or_movement() {
         id: "step-2".into(),
         name: "点击弹窗-第二大陆".into(),
         is_ui_operation: true,
+        screen_point: None,
         coordinate: Some(Point { x: 108, y: 100 }),
         delay_ms: None,
         input: None,
@@ -1770,7 +1786,7 @@ fn non_grind_recognition_failure_eventually_fails_after_random_moves() {
 }
 
 #[test]
-fn non_grind_pathfinding_recognition_failure_moves_randomly() {
+fn known_position_pathfinding_recognition_failure_continues_dead_reckoning_without_leaving_path() {
     let input = RecordingInput::new();
     let mut players = vec![Some((100, 100))];
     players.extend(vec![None; 200]);
@@ -1820,15 +1836,77 @@ fn non_grind_pathfinding_recognition_failure_moves_randomly() {
         }
     }
 
-    let second_right = second_right.expect("非挂机状态寻路识别失败后应随机移动");
-    assert_ne!(
+    let second_right = second_right.expect("已有位置估算时应继续沿路径移动");
+    assert_eq!(
         second_right,
         screen_for(MapPoint::new(102, 100), MapPoint::new(104, 100)),
-        "寻路中识别失败后不应直接按盲推位置继续移动，而应先随机移动"
+        "已知位置且已在寻路中时，识别失败不应随机移动把角色带离目标附近"
     );
     assert!(
-        logs.iter().any(|message| message.contains("随机移动")),
-        "随机移动应写入日志：{logs:?}"
+        !logs.iter().any(|message| message.contains("随机移动")),
+        "已有位置估算时不应触发随机移动：{logs:?}"
+    );
+}
+
+#[test]
+fn ui_operation_step_clicks_recorded_fixed_screen_point_without_player_position() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![]);
+    let step = Step {
+        id: "step-ui".into(),
+        name: "弹窗按钮".into(),
+        is_ui_operation: true,
+        screen_point: Some(Point { x: 800, y: 200 }),
+        coordinate: Some(Point { x: 132, y: 152 }),
+        delay_ms: None,
+        input: None,
+    };
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage("s1", StageKind::Transfer, vec![step])],
+    )]);
+    let services = Arc::new(ExecutionServices::new(
+        input.clone(),
+        snapshot,
+        5_000,
+    ));
+    let mut executor = InstanceExecutor::new(
+        InstanceConfig {
+            instance_id: InstanceId::from("i-1"),
+            plan: Arc::new(plan),
+            window_handle: "0x1234".into(),
+            window_fingerprint: "fp-1".into(),
+            view: WindowView {
+                width: 1024,
+                height: 768,
+                origin_x: 120,
+                origin_y: 80,
+            },
+            seed: 42,
+        },
+        services,
+    )
+    .expect("编译方案");
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::RoundCompleted {
+            route_id: "r1".into(),
+            round: 1,
+        }
+    );
+    assert_eq!(
+        input.calls(),
+        vec![InputCall::Left(ScreenPoint::new(920, 280))],
+        "UI 操作应直接点击录制时的固定屏幕坐标，不依赖人物位置，也不随机移动"
+    );
+    let events = executor.take_events();
+    assert!(
+        !events.iter().any(|event| matches!(
+            &event.kind,
+            RuntimeEventKind::Log { message, .. } if message.contains("随机移动")
+        )),
+        "固定屏幕坐标的 UI 操作不应触发随机移动：{events:?}"
     );
 }
 
