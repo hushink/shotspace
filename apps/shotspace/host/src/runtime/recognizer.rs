@@ -47,6 +47,99 @@ pub trait SnapshotRecognizer: Send + Sync {
         history: &mut RecognitionHistory,
         now_ms: i64,
     ) -> Snapshot;
+
+    /// 采集窗口低分辨率画面签名（用于等待弹窗出现）；不支持或采集失败返回 `None`。
+    fn frame_signature(&self, _window_handle: &str) -> Option<FrameSignature> {
+        None
+    }
+}
+
+/// 画面签名网格宽度（低分辨率采样列数）。
+pub const FRAME_SIGNATURE_WIDTH: u32 = 64;
+/// 画面签名网格高度（低分辨率采样行数）。
+pub const FRAME_SIGNATURE_HEIGHT: u32 = 48;
+/// 单个采样格判为明显变化的亮度差阈值（0..=255）。
+pub const POPUP_LUMA_DELTA: u8 = 24;
+/// 判定弹窗等大范围界面出现所需的变化采样格比例阈值。
+pub const POPUP_CHANGE_RATIO: f32 = 0.015;
+
+/// 窗口画面低分辨率灰度签名，用于判断弹窗等大范围界面变化是否出现。
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrameSignature {
+    width: u32,
+    height: u32,
+    cells: Vec<u8>,
+}
+
+impl FrameSignature {
+    /// 从一帧 RGBA 图像采样生成画面签名。
+    pub fn from_image(image: &RgbaImage) -> Self {
+        let width = FRAME_SIGNATURE_WIDTH;
+        let height = FRAME_SIGNATURE_HEIGHT;
+        let image_width = image.width().max(1);
+        let image_height = image.height().max(1);
+        let mut cells = Vec::with_capacity((width * height) as usize);
+        for gy in 0..height {
+            let cell_top = gy * image_height / height;
+            let cell_bottom = ((gy + 1) * image_height / height).max(cell_top + 1);
+            let center_y = ((cell_top + cell_bottom) / 2).min(image_height - 1);
+            let offset_y = ((cell_bottom - cell_top) / 4).max(1) as i64;
+            for gx in 0..width {
+                let cell_left = gx * image_width / width;
+                let cell_right = ((gx + 1) * image_width / width).max(cell_left + 1);
+                let center_x = ((cell_left + cell_right) / 2).min(image_width - 1);
+                let offset_x = ((cell_right - cell_left) / 4).max(1) as i64;
+                let mut sum = 0u32;
+                let mut count = 0u32;
+                for dy in [-offset_y, 0, offset_y] {
+                    let y = (i64::from(center_y) + dy).clamp(0, i64::from(image_height - 1)) as u32;
+                    for dx in [-offset_x, 0, offset_x] {
+                        let x =
+                            (i64::from(center_x) + dx).clamp(0, i64::from(image_width - 1)) as u32;
+                        let pixel = image.get_pixel(x, y);
+                        let luma = (u32::from(pixel[0]) * 299
+                            + u32::from(pixel[1]) * 587
+                            + u32::from(pixel[2]) * 114)
+                            / 1000;
+                        sum += luma;
+                        count += 1;
+                    }
+                }
+                cells.push((sum / count.max(1)) as u8);
+            }
+        }
+        Self {
+            width,
+            height,
+            cells,
+        }
+    }
+
+    /// 与基线相比发生明显亮度变化的采样格数量。
+    pub fn changed_cells(&self, baseline: &Self, luma_delta: u8) -> usize {
+        if self.cells.len() != baseline.cells.len() {
+            return self.cells.len().max(baseline.cells.len());
+        }
+        self.cells
+            .iter()
+            .zip(&baseline.cells)
+            .filter(|(current, reference)| current.abs_diff(**reference) >= luma_delta)
+            .count()
+    }
+
+    /// 变化采样格占全部采样格的比例。
+    pub fn changed_ratio(&self, baseline: &Self, luma_delta: u8) -> f32 {
+        let total = self.cells.len().max(baseline.cells.len());
+        if total == 0 {
+            return 0.0;
+        }
+        self.changed_cells(baseline, luma_delta) as f32 / total as f32
+    }
+
+    /// 画面是否发生足以判定弹窗出现的显著变化。
+    pub fn is_significantly_changed_from(&self, baseline: &Self) -> bool {
+        self.changed_ratio(baseline, POPUP_LUMA_DELTA) >= POPUP_CHANGE_RATIO
+    }
 }
 
 /// 运行时识别器：按方案模板配置批量识别识别项并产出快照。
@@ -342,6 +435,11 @@ where
             history,
             now_ms,
         )
+    }
+
+    fn frame_signature(&self, window_handle: &str) -> Option<FrameSignature> {
+        let frame = self.frames.capture_frame(window_handle).ok()?;
+        Some(FrameSignature::from_image(&frame))
     }
 }
 
@@ -1410,5 +1508,104 @@ mod tests {
             })
         );
         assert_eq!(snapshot.captured_at_ms, 42);
+    }
+}
+
+#[cfg(test)]
+mod frame_signature_tests {
+    use image::{Rgba, RgbaImage};
+
+    use super::*;
+
+    struct StaticFrames(RgbaImage);
+
+    impl FrameSource for StaticFrames {
+        fn capture_frame(&self, _handle: &str) -> Result<RgbaImage, String> {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[derive(Clone)]
+    struct NoOcr;
+
+    impl OcrText for NoOcr {
+        fn recognize_png(&self, _png: Vec<u8>) -> Result<String, String> {
+            Ok(String::new())
+        }
+    }
+
+    struct NoTemplates;
+
+    impl TemplateSource for NoTemplates {
+        fn load_template(&self, _name: &str) -> Result<RgbaImage, String> {
+            Err("未使用模板图".to_string())
+        }
+    }
+
+    fn solid_frame(width: u32, height: u32) -> RgbaImage {
+        RgbaImage::from_pixel(width, height, Rgba([0, 0, 0, 255]))
+    }
+
+    fn with_white_rect(
+        mut image: RgbaImage,
+        x: u32,
+        y: u32,
+        width: u32,
+        height: u32,
+    ) -> RgbaImage {
+        for py in y..y + height {
+            for px in x..x + width {
+                image.put_pixel(px, py, Rgba([255, 255, 255, 255]));
+            }
+        }
+        image
+    }
+
+    #[test]
+    fn frame_signature_ignores_small_animation_patch() {
+        let baseline = FrameSignature::from_image(&solid_frame(128, 96));
+        let small_change = FrameSignature::from_image(&with_white_rect(
+            solid_frame(128, 96),
+            10,
+            10,
+            4,
+            4,
+        ));
+        assert!(
+            !small_change.is_significantly_changed_from(&baseline),
+            "小范围画面变化不应判定为弹窗出现"
+        );
+    }
+
+    #[test]
+    fn frame_signature_detects_large_popup_region_change() {
+        let baseline = FrameSignature::from_image(&solid_frame(128, 96));
+        let popup = FrameSignature::from_image(&with_white_rect(
+            solid_frame(128, 96),
+            20,
+            16,
+            80,
+            60,
+        ));
+        let cells = popup.changed_cells(&baseline, POPUP_LUMA_DELTA);
+        let ratio = popup.changed_ratio(&baseline, POPUP_LUMA_DELTA);
+        assert!(cells > 0);
+        assert!(ratio >= POPUP_CHANGE_RATIO, "ratio={ratio}");
+        assert!(popup.is_significantly_changed_from(&baseline));
+        assert!(!baseline.is_significantly_changed_from(&baseline));
+    }
+
+    #[test]
+    fn runtime_recognizer_frame_signature_captures_window_frame() {
+        let recognizer = RuntimeRecognizer::new(
+            StaticFrames(with_white_rect(solid_frame(128, 96), 20, 16, 80, 60)),
+            NoOcr,
+            NoTemplates,
+            RecognitionCache::default(),
+        );
+        let signature = SnapshotRecognizer::frame_signature(&recognizer, "0x1")
+            .expect("应能从帧来源采集画面签名");
+        let baseline = FrameSignature::from_image(&solid_frame(128, 96));
+        assert!(signature.is_significantly_changed_from(&baseline));
     }
 }

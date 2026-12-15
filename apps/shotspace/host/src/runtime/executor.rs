@@ -1403,9 +1403,9 @@ mod tests {
         TextParseRule, TextRecognition, TimeOfDay, TimeWindow,
     };
     use crate::runtime::{
-        BooleanOutcome, InputDriver, InstanceId, RecognitionAck, RecognitionDispatcher,
-        RecognitionHistory, RecognitionHub, RecognitionJob, RecognitionLane, RecognitionResult,
-        RuntimeEventKind, Snapshot, SnapshotRecognizer,
+        BooleanOutcome, FrameSignature, InputDriver, InstanceId, RecognitionAck,
+        RecognitionDispatcher, RecognitionHistory, RecognitionHub, RecognitionJob,
+        RecognitionLane, RecognitionResult, RuntimeEventKind, Snapshot, SnapshotRecognizer,
     };
 
     use super::*;
@@ -2419,6 +2419,209 @@ mod tests {
             logs.iter()
                 .any(|line| line.contains("[i-1]") && line.contains("注入输入") && line.contains("点击")),
             "缺少输入注入日志: {logs:?}"
+        );
+    }
+
+    #[derive(Clone)]
+    struct PopupSnapshot {
+        signatures: Arc<Mutex<VecDeque<Option<FrameSignature>>>>,
+    }
+
+    impl PopupSnapshot {
+        fn new(signatures: Vec<Option<FrameSignature>>) -> Self {
+            Self {
+                signatures: Arc::new(Mutex::new(signatures.into())),
+            }
+        }
+    }
+
+    impl SnapshotRecognizer for PopupSnapshot {
+        fn snapshot(
+            &self,
+            _plan: &Plan,
+            _template_id: &crate::plan::TemplateId,
+            _items: &[RecognitionItemId],
+            _window_handle: &str,
+            window_fingerprint: &str,
+            history: &mut RecognitionHistory,
+            now_ms: i64,
+        ) -> Snapshot {
+            let mut snapshot = Snapshot::new(window_fingerprint, now_ms);
+            let value = player_value(100, 100);
+            snapshot.insert(RecognitionItemId::CharacterPosition, value.clone());
+            let _ = history.resolve(
+                RecognitionItemId::CharacterPosition,
+                Some(value),
+                Default::default(),
+            );
+            snapshot
+        }
+
+        fn frame_signature(&self, _window_handle: &str) -> Option<FrameSignature> {
+            self.signatures
+                .lock()
+                .expect("锁可用")
+                .pop_front()
+                .flatten()
+        }
+    }
+
+    fn frame_signature_with_rect(rect: Option<(u32, u32, u32, u32)>) -> FrameSignature {
+        let mut image = image::RgbaImage::from_pixel(128, 96, image::Rgba([0, 0, 0, 255]));
+        if let Some((x, y, width, height)) = rect {
+            for py in y..y + height {
+                for px in x..x + width {
+                    image.put_pixel(px, py, image::Rgba([255, 255, 255, 255]));
+                }
+            }
+        }
+        FrameSignature::from_image(&image)
+    }
+
+    fn flat_frame() -> FrameSignature {
+        frame_signature_with_rect(None)
+    }
+
+    fn popup_frame() -> FrameSignature {
+        frame_signature_with_rect(Some((20, 16, 80, 60)))
+    }
+
+    fn popup_plan() -> Plan {
+        let interact = Step {
+            id: "st-interact".into(),
+            name: "点击传送阵".into(),
+            is_ui_operation: false,
+            screen_point: Some(Point { x: 242, y: 265 }),
+            coordinate: Some(Point { x: 101, y: 100 }),
+            delay_ms: None,
+            input: None,
+        };
+        let ui = Step {
+            id: "st-popup".into(),
+            name: "点击弹窗".into(),
+            is_ui_operation: true,
+            screen_point: Some(Point { x: 616, y: 232 }),
+            coordinate: Some(Point { x: 101, y: 100 }),
+            delay_ms: None,
+            input: None,
+        };
+        plan_with(vec![route("r1", vec![stage("s1", vec![interact, ui])])])
+    }
+
+    #[test]
+    fn popup_click_waits_for_screen_change_after_interaction_click() {
+        let input = RecordingInput::new();
+        let snapshot = PopupSnapshot::new(vec![
+            Some(flat_frame()),
+            Some(flat_frame()),
+            Some(popup_frame()),
+        ]);
+        let services = Arc::new(ExecutionServices::new(
+            input.clone(),
+            snapshot,
+            super::super::driver::DEFAULT_LEASE_DURATION_MS,
+        ));
+        let mut executor = executor_with(popup_plan(), services);
+
+        assert_eq!(executor.tick(0, noon()), ExecutorTick::Running);
+        assert_eq!(
+            input.calls().len(),
+            1,
+            "交互步骤点击应立即执行，弹窗点击必须等待画面变化"
+        );
+        assert!(executor.take_events().iter().all(|event| !matches!(
+            &event.kind,
+            RuntimeEventKind::StepSucceeded { step_index: 1, .. }
+        )));
+
+        assert_eq!(executor.tick(100, noon()), ExecutorTick::Running);
+        assert_eq!(
+            input.calls().len(),
+            1,
+            "弹窗画面尚未变化前不得执行 UI 点击"
+        );
+
+        assert_eq!(
+            executor.tick(200, noon()),
+            ExecutorTick::RoundCompleted {
+                route_id: RouteId::from("r1"),
+                round: 1
+            }
+        );
+        assert_eq!(input.calls().len(), 2);
+        assert_eq!(
+            input.calls()[1],
+            InputCall::Click(ScreenPoint::new(616, 232))
+        );
+    }
+
+    #[test]
+    fn popup_click_fails_without_clicking_world_when_popup_never_appears() {
+        let input = RecordingInput::new();
+        let mut signatures = vec![Some(flat_frame())];
+        signatures.extend(std::iter::repeat_with(|| Some(flat_frame())).take(100));
+        let snapshot = PopupSnapshot::new(signatures);
+        let services = Arc::new(ExecutionServices::new(
+            input.clone(),
+            snapshot,
+            super::super::driver::DEFAULT_LEASE_DURATION_MS,
+        ));
+        let mut plan = popup_plan();
+        plan.route_plan.rotation.retries = 0;
+        let mut executor = executor_with(plan, services);
+
+        assert_eq!(executor.tick(0, noon()), ExecutorTick::Running);
+        assert_eq!(input.calls().len(), 1);
+        let mut now_ms = 0;
+        loop {
+            now_ms += 150;
+            let result = executor.tick(now_ms, noon());
+            if matches!(result, ExecutorTick::RoundFailed { .. }) {
+                break;
+            }
+            assert!(
+                now_ms <= crate::runtime::POPUP_WAIT_TIMEOUT_MS + 300,
+                "等待弹窗超时后应失败而不是无限等待"
+            );
+        }
+        assert_eq!(
+            input.calls().len(),
+            1,
+            "弹窗未出现时不得在游戏世界执行 UI 点击"
+        );
+        let events = executor.take_events();
+        assert!(
+            events.iter().any(|event| matches!(
+                &event.kind,
+                RuntimeEventKind::StepFailed { reason, .. }
+                    if reason.contains("等待弹窗出现超时")
+            )),
+            "超时原因应写入步骤失败事件: {events:?}"
+        );
+    }
+
+    #[test]
+    fn popup_click_falls_back_when_frame_signature_is_unavailable() {
+        let input = RecordingInput::new();
+        let snapshot = PopupSnapshot::new(vec![None]);
+        let services = Arc::new(ExecutionServices::new(
+            input.clone(),
+            snapshot,
+            super::super::driver::DEFAULT_LEASE_DURATION_MS,
+        ));
+        let mut executor = executor_with(popup_plan(), services);
+
+        assert_eq!(
+            executor.tick(0, noon()),
+            ExecutorTick::RoundCompleted {
+                route_id: RouteId::from("r1"),
+                round: 1
+            }
+        );
+        assert_eq!(
+            input.calls().len(),
+            2,
+            "无法采集画面签名时保持原有直接点击行为"
         );
     }
 

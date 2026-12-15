@@ -17,9 +17,9 @@ use super::instance::InstanceId;
 use super::logging;
 use super::recognition::{RecognitionHistory, Snapshot};
 use super::recognition_jobs::{
-    RecognitionAck, RecognitionHub, RecognitionLane, RecognitionRequest,
+    RecognitionAck, RecognitionHub, RecognitionLane, RecognitionRequest, SignatureSubmitError,
 };
-use super::recognizer::SnapshotRecognizer;
+use super::recognizer::{FrameSignature, POPUP_LUMA_DELTA, SnapshotRecognizer};
 use super::scheduler::{ForegroundScheduler, LeaseDecision, LeaseRequest, LeaseStep};
 use super::world::{ExecutionWorld, snapshot_position};
 
@@ -68,6 +68,10 @@ pub const TRANSFER_MAX_OBSERVATION_JUMP_TILES: f64 = 4.0;
 pub const STAGE_MAP_WAIT_TIMEOUT_MS: i64 = 5_000;
 /// 等待切图期间重新识别当前地图的轮询间隔（毫秒）。
 pub const STAGE_MAP_WAIT_POLL_MS: i64 = 250;
+/// 交互点击后等待弹窗画面出现的最长时间（毫秒）。
+pub const POPUP_WAIT_TIMEOUT_MS: i64 = 5_000;
+/// 等待弹窗期间画面签名探测的轮询间隔（毫秒）。
+pub const POPUP_WAIT_POLL_MS: i64 = 150;
 
 /// 输入注入抽象：坐标点击与键鼠事件。
 ///
@@ -330,6 +334,37 @@ enum PositionProbe {
     Ready(Option<MapPoint>),
 }
 
+/// 交互点击前的弹窗基线画面采集状态。
+enum PopupBaselineState {
+    Idle,
+    InFlight {
+        job_id: u64,
+        epoch: u64,
+        requested_at_ms: i64,
+    },
+    Ready(Option<FrameSignature>),
+}
+
+/// 基线画面采集轮询结果。
+enum PopupBaselinePoll {
+    Wait,
+    Ready(Option<FrameSignature>),
+}
+
+/// 等待弹窗出现的画面签名探测状态。
+struct PopupWait {
+    baseline: FrameSignature,
+    started_at_ms: i64,
+    next_poll_ms: Option<i64>,
+    job: Option<(u64, u64)>,
+}
+
+/// 弹窗画面等待轮询结果。
+enum PopupWaitPoll {
+    Pending,
+    Ready,
+}
+
 /// 每实例一个的执行驱动：持有共享资源与待执行输入批次。
 pub struct ExecutionDriver {
     services: Arc<ExecutionServices>,
@@ -345,6 +380,8 @@ pub struct ExecutionDriver {
     position_result: Option<(PositionPurpose, Option<MapPoint>)>,
     refresh_done: Option<RefreshPurpose>,
     recognition_epoch: u64,
+    popup_baseline: PopupBaselineState,
+    popup_wait: Option<PopupWait>,
 }
 
 impl ExecutionDriver {
@@ -374,6 +411,8 @@ impl ExecutionDriver {
             position_result: None,
             refresh_done: None,
             recognition_epoch: 1,
+            popup_baseline: PopupBaselineState::Idle,
+            popup_wait: None,
         }
     }
 
@@ -513,6 +552,7 @@ impl ExecutionDriver {
         }
         self.position_result = None;
         self.refresh_done = None;
+        self.reset_popup_tracking();
     }
 
     /// 丢弃当前在途决策识别（例如轮次边界条件变化，不再需要本次地图识别）。
@@ -529,6 +569,12 @@ impl ExecutionDriver {
         self.queued_recognize = None;
         self.position_result = None;
         self.refresh_done = None;
+        self.reset_popup_tracking();
+    }
+
+    fn reset_popup_tracking(&mut self) {
+        self.popup_baseline = PopupBaselineState::Idle;
+        self.popup_wait = None;
     }
 
     /// 把识别命令放入单飞槽；若已有识别在途则暂存，当前识别结束后再启动。
@@ -883,6 +929,243 @@ impl ExecutionDriver {
         false
     }
 
+    /// 交互点击前采集弹窗基线画面签名（异步）；等待期间返回 `Wait` 且不执行点击。
+    fn poll_popup_baseline(
+        &mut self,
+        world: &ExecutionWorld,
+        now_ms: i64,
+    ) -> PopupBaselinePoll {
+        loop {
+            let state = std::mem::replace(&mut self.popup_baseline, PopupBaselineState::Idle);
+            match state {
+                PopupBaselineState::Ready(signature) => {
+                    self.popup_baseline = PopupBaselineState::Ready(signature.clone());
+                    return PopupBaselinePoll::Ready(signature);
+                }
+                PopupBaselineState::Idle => {
+                    let epoch = self.recognition_epoch;
+                    match self.services.recognition.submit_frame_signature(
+                        world.instance_id.clone(),
+                        epoch,
+                        world.window_handle.clone(),
+                        now_ms,
+                    ) {
+                        Ok(job_id) => {
+                            logging::debug(
+                                Some(&world.instance_id),
+                                format!(
+                                    "提交弹窗基线画面签名作业：job={job_id} epoch={epoch} now={now_ms}"
+                                ),
+                            );
+                            self.popup_baseline = PopupBaselineState::InFlight {
+                                job_id,
+                                epoch,
+                                requested_at_ms: now_ms,
+                            };
+                        }
+                        Err(SignatureSubmitError::Unsupported) => {
+                            logging::debug(
+                                Some(&world.instance_id),
+                                "识别后端不支持画面签名，跳过弹窗画面等待",
+                            );
+                            self.popup_baseline = PopupBaselineState::Ready(None);
+                        }
+                        Err(SignatureSubmitError::Stopped) => {
+                            logging::warn(
+                                Some(&world.instance_id),
+                                "画面签名执行线程已停止，跳过弹窗画面等待",
+                            );
+                            self.popup_baseline = PopupBaselineState::Ready(None);
+                        }
+                        Err(SignatureSubmitError::QueueFull) => {
+                            logging::warn(
+                                Some(&world.instance_id),
+                                format!("画面签名队列已满，暂缓交互点击 now={now_ms}"),
+                            );
+                            return PopupBaselinePoll::Wait;
+                        }
+                    }
+                }
+                PopupBaselineState::InFlight {
+                    job_id,
+                    epoch,
+                    requested_at_ms,
+                } => {
+                    let mut resolved = None;
+                    while let Some(ack) = self
+                        .services
+                        .recognition
+                        .try_recv_frame_signature(&world.instance_id)
+                    {
+                        if ack.job_id != job_id || ack.epoch != epoch {
+                            logging::debug(
+                                Some(&world.instance_id),
+                                format!(
+                                    "丢弃过期弹窗基线 Ack：job={} ack_epoch={} expected_job={job_id}",
+                                    ack.job_id, ack.epoch
+                                ),
+                            );
+                            continue;
+                        }
+                        logging::debug(
+                            Some(&world.instance_id),
+                            format!(
+                                "收到弹窗基线画面签名：job={} 成功={} 耗时={}ms",
+                                ack.job_id,
+                                ack.signature.is_some(),
+                                now_ms.saturating_sub(requested_at_ms)
+                            ),
+                        );
+                        resolved = Some(ack.signature);
+                        break;
+                    }
+                    if let Some(signature) = resolved {
+                        self.popup_baseline = PopupBaselineState::Ready(signature.clone());
+                        return PopupBaselinePoll::Ready(signature);
+                    }
+                    if now_ms.saturating_sub(requested_at_ms) >= POPUP_WAIT_TIMEOUT_MS {
+                        logging::warn(
+                            Some(&world.instance_id),
+                            format!(
+                                "采集弹窗基线画面签名超时（{}ms），跳过弹窗画面等待",
+                                now_ms.saturating_sub(requested_at_ms)
+                            ),
+                        );
+                        self.popup_baseline = PopupBaselineState::Ready(None);
+                        return PopupBaselinePoll::Ready(None);
+                    }
+                    self.popup_baseline = PopupBaselineState::InFlight {
+                        job_id,
+                        epoch,
+                        requested_at_ms,
+                    };
+                    return PopupBaselinePoll::Wait;
+                }
+            }
+        }
+    }
+
+    /// 推进 UI 步骤前的弹窗画面等待；`Pending` 时调用方应暂缓 UI 点击。
+    fn poll_popup_wait(
+        &mut self,
+        world: &ExecutionWorld,
+        now_ms: i64,
+    ) -> Result<PopupWaitPoll, String> {
+        let Some(mut wait) = self.popup_wait.take() else {
+            return Ok(PopupWaitPoll::Ready);
+        };
+        let waited_ms = now_ms.saturating_sub(wait.started_at_ms);
+        if waited_ms >= POPUP_WAIT_TIMEOUT_MS {
+            logging::warn(
+                Some(&world.instance_id),
+                format!(
+                    "等待弹窗画面出现超时（{waited_ms}ms），放弃 UI 点击以避免误点游戏世界"
+                ),
+            );
+            return Err(format!("等待弹窗出现超时（{waited_ms}ms）"));
+        }
+        if let Some(next_poll) = wait.next_poll_ms
+            && now_ms < next_poll
+        {
+            self.popup_wait = Some(wait);
+            return Ok(PopupWaitPoll::Pending);
+        }
+        if wait.job.is_none() {
+            let epoch = self.recognition_epoch;
+            match self.services.recognition.submit_frame_signature(
+                world.instance_id.clone(),
+                epoch,
+                world.window_handle.clone(),
+                now_ms,
+            ) {
+                Ok(job_id) => {
+                    logging::debug(
+                        Some(&world.instance_id),
+                        format!(
+                            "提交弹窗画面探测作业：job={job_id} epoch={epoch} 已等待={waited_ms}ms now={now_ms}"
+                        ),
+                    );
+                    wait.job = Some((job_id, epoch));
+                }
+                Err(SignatureSubmitError::QueueFull) => {
+                    logging::warn(
+                        Some(&world.instance_id),
+                        "画面签名队列已满，弹窗探测稍后重试",
+                    );
+                    wait.next_poll_ms = Some(now_ms.saturating_add(POPUP_WAIT_POLL_MS));
+                    self.popup_wait = Some(wait);
+                    return Ok(PopupWaitPoll::Pending);
+                }
+                Err(SignatureSubmitError::Unsupported | SignatureSubmitError::Stopped) => {
+                    logging::warn(
+                        Some(&world.instance_id),
+                        "画面签名后端不可用，放弃弹窗画面等待并继续执行 UI 点击",
+                    );
+                    return Ok(PopupWaitPoll::Ready);
+                }
+            }
+        }
+        if let Some((job_id, epoch)) = wait.job {
+            while let Some(ack) = self
+                .services
+                .recognition
+                .try_recv_frame_signature(&world.instance_id)
+            {
+                if ack.job_id != job_id || ack.epoch != epoch {
+                    logging::debug(
+                        Some(&world.instance_id),
+                        format!(
+                            "丢弃过期弹窗探测 Ack：job={} ack_epoch={} expected_job={job_id}",
+                            ack.job_id, ack.epoch
+                        ),
+                    );
+                    continue;
+                }
+                wait.job = None;
+                if let Some(signature) = ack.signature {
+                    let changed_cells = signature.changed_cells(&wait.baseline, POPUP_LUMA_DELTA);
+                    let ratio = signature.changed_ratio(&wait.baseline, POPUP_LUMA_DELTA);
+                    if signature.is_significantly_changed_from(&wait.baseline) {
+                        logging::info(
+                            Some(&world.instance_id),
+                            format!(
+                                "检测到弹窗画面出现：变化格数={changed_cells} 比例={:.2}% 等待={waited_ms}ms",
+                                ratio * 100.0
+                            ),
+                        );
+                        return Ok(PopupWaitPoll::Ready);
+                    }
+                    logging::debug(
+                        Some(&world.instance_id),
+                        format!(
+                            "弹窗画面尚未出现：变化格数={changed_cells} 比例={:.2}% 已等待={waited_ms}ms",
+                            ratio * 100.0
+                        ),
+                    );
+                } else {
+                    logging::debug(
+                        Some(&world.instance_id),
+                        format!("弹窗探测画面采集失败，继续等待 now={now_ms}"),
+                    );
+                }
+                break;
+            }
+        }
+        let waited_ms = now_ms.saturating_sub(wait.started_at_ms);
+        if waited_ms >= POPUP_WAIT_TIMEOUT_MS {
+            logging::warn(
+                Some(&world.instance_id),
+                format!(
+                    "等待弹窗画面出现超时（{waited_ms}ms），放弃 UI 点击以避免误点游戏世界"
+                ),
+            );
+            return Err(format!("等待弹窗出现超时（{waited_ms}ms）"));
+        }
+        wait.next_poll_ms = Some(now_ms.saturating_add(POPUP_WAIT_POLL_MS));
+        self.popup_wait = Some(wait);
+        Ok(PopupWaitPoll::Pending)
+    }
+
     /// 尝试执行挂起的输入批次：先解析坐标，再申请租约并注入。
     fn run_pending_input(&mut self, world: &mut ExecutionWorld, now_ms: i64) -> bool {
         let Some(mut pending) = self.pending_input.take() else {
@@ -901,6 +1184,7 @@ impl ExecutionDriver {
                     Some(&world.instance_id),
                     format!("输入批次规划失败：{reason}"),
                 );
+                self.reset_popup_tracking();
                 world.set_feedback(ExecutionFeedback::InputDone(Err(reason)));
                 return true;
             }
@@ -914,6 +1198,24 @@ impl ExecutionDriver {
             self.pending_input = Some(pending);
             return false;
         }
+
+        // 交互步骤（紧接 UI 弹窗步骤的点击）在注入前先异步采集弹窗基线画面。
+        let needs_popup_baseline = !pending.is_ui_operation
+            && pending.click.is_some()
+            && pending.events.is_empty()
+            && pending.approach_interaction
+            && matches!(action, PendingAction::Standard { .. });
+        let popup_baseline = if needs_popup_baseline {
+            match self.poll_popup_baseline(world, now_ms) {
+                PopupBaselinePoll::Wait => {
+                    self.pending_input = Some(pending);
+                    return false;
+                }
+                PopupBaselinePoll::Ready(signature) => Some(signature),
+            }
+        } else {
+            None
+        };
 
         let lease = self.acquire_lease(world, now_ms);
         match lease {
@@ -931,6 +1233,7 @@ impl ExecutionDriver {
                     Some(&world.instance_id),
                     format!("前台租约申请失败：{reason}"),
                 );
+                self.reset_popup_tracking();
                 world.set_feedback(ExecutionFeedback::InputDone(Err(reason)));
                 return true;
             }
@@ -1021,6 +1324,7 @@ impl ExecutionDriver {
             );
         }
 
+        let popup_baseline_signature = popup_baseline.flatten();
         match action {
             PendingAction::RightClick {
                 origin,
@@ -1118,6 +1422,7 @@ impl ExecutionDriver {
             PendingAction::Standard {
                 await_stop_after, ..
             } => {
+                self.popup_baseline = PopupBaselineState::Idle;
                 let input_ok = result.is_ok();
                 if input_ok && await_stop_after {
                     logging::debug(
@@ -1132,9 +1437,25 @@ impl ExecutionDriver {
                     });
                 }
                 if input_ok {
+                    if let Some(signature) = popup_baseline_signature {
+                        logging::info(
+                            Some(&world.instance_id),
+                            format!(
+                                "交互点击完成，开始等待弹窗画面出现 now={now_ms} 超时={POPUP_WAIT_TIMEOUT_MS}ms"
+                            ),
+                        );
+                        self.popup_wait = Some(PopupWait {
+                            baseline: signature,
+                            started_at_ms: now_ms,
+                            next_poll_ms: None,
+                            job: None,
+                        });
+                    }
                     // 步骤点击可能触发传送/切换地图，允许随后确认到的大坐标跳变。
                     self.allow_position_jump = true;
                     self.position_jump_candidate = None;
+                } else {
+                    self.popup_wait = None;
                 }
                 world.set_feedback(ExecutionFeedback::InputDone(result));
                 true
@@ -1337,6 +1658,13 @@ impl ExecutionDriver {
                 target_marker: Some(screen),
                 await_stop_after: pending.move_clicks > 0 && pending.events.is_empty(),
             }));
+        }
+
+        if pending.is_ui_operation && self.popup_wait.is_some() {
+            match self.poll_popup_wait(world, now_ms)? {
+                PopupWaitPoll::Pending => return Ok(ActionPlan::Wait),
+                PopupWaitPoll::Ready => {}
+            }
         }
 
         let click = if pending.is_ui_operation {

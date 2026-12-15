@@ -17,7 +17,7 @@ use crate::plan::{Plan, RecognitionItemId, TemplateId};
 use super::instance::InstanceId;
 use super::logging;
 use super::recognition::{RecognitionHistory, Snapshot};
-use super::recognizer::SnapshotRecognizer;
+use super::recognizer::{FrameSignature, SnapshotRecognizer};
 
 /// 识别任务所属的结果通道：决策识别与 HUD 展示刷新互不抢占 Ack。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -97,6 +97,45 @@ pub struct RecognitionAck {
     pub history: RecognitionHistory,
 }
 
+/// 画面签名作业的提交错误。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignatureSubmitError {
+    /// 当前识别后端不支持画面签名采集。
+    Unsupported,
+    /// 有界队列已满。
+    QueueFull,
+    /// 执行线程已停止。
+    Stopped,
+}
+
+/// 画面签名作业：仅采集窗口低分辨率画面签名。
+#[derive(Debug, Clone)]
+pub struct FrameSignatureJob {
+    /// 作业编号。
+    pub job_id: u64,
+    /// 所属实例。
+    pub instance_id: InstanceId,
+    /// 识别代次。
+    pub epoch: u64,
+    /// 目标窗口句柄。
+    pub window_handle: String,
+    /// 发起时间（Unix 毫秒）。
+    pub requested_at_ms: i64,
+}
+
+/// 画面签名回执。
+#[derive(Debug, Clone)]
+pub struct FrameSignatureAck {
+    /// 对应作业编号。
+    pub job_id: u64,
+    /// 所属实例。
+    pub instance_id: InstanceId,
+    /// 识别代次。
+    pub epoch: u64,
+    /// 画面签名；采集失败时为 `None`。
+    pub signature: Option<FrameSignature>,
+}
+
 /// 识别作业执行后端。
 pub trait RecognitionDispatcher: Send + Sync {
     /// 尝试提交作业；队列满或后端不可用时立即返回错误，绝不阻塞调用线程。
@@ -104,6 +143,16 @@ pub trait RecognitionDispatcher: Send + Sync {
 
     /// 非阻塞收取一个已完成回执。
     fn try_recv(&self) -> Option<RecognitionAck>;
+
+    /// 尝试提交画面签名作业；默认不支持。
+    fn submit_signature(&self, _job: FrameSignatureJob) -> Result<(), SignatureSubmitError> {
+        Err(SignatureSubmitError::Unsupported)
+    }
+
+    /// 非阻塞收取画面签名回执。
+    fn try_recv_signature(&self) -> Option<FrameSignatureAck> {
+        None
+    }
 }
 
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -118,6 +167,7 @@ fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct InlineRecognitionDispatcher {
     recognizer: Arc<dyn SnapshotRecognizer>,
     acks: Mutex<VecDeque<RecognitionAck>>,
+    signature_acks: Mutex<VecDeque<FrameSignatureAck>>,
 }
 
 impl InlineRecognitionDispatcher {
@@ -126,6 +176,7 @@ impl InlineRecognitionDispatcher {
         Self {
             recognizer,
             acks: Mutex::new(VecDeque::new()),
+            signature_acks: Mutex::new(VecDeque::new()),
         }
     }
 }
@@ -175,12 +226,50 @@ impl RecognitionDispatcher for InlineRecognitionDispatcher {
     fn try_recv(&self) -> Option<RecognitionAck> {
         lock_unpoisoned(&self.acks).pop_front()
     }
+
+    fn submit_signature(&self, job: FrameSignatureJob) -> Result<(), SignatureSubmitError> {
+        logging::debug(
+            Some(&job.instance_id),
+            format!(
+                "内联画面签名开始：job={} epoch={} handle={}",
+                job.job_id, job.epoch, job.window_handle
+            ),
+        );
+        let started = Instant::now();
+        let signature = self.recognizer.frame_signature(&job.window_handle);
+        logging::debug(
+            Some(&job.instance_id),
+            format!(
+                "内联画面签名完成：job={} 耗时={}ms 成功={}",
+                job.job_id,
+                started.elapsed().as_millis(),
+                signature.is_some()
+            ),
+        );
+        lock_unpoisoned(&self.signature_acks).push_back(FrameSignatureAck {
+            job_id: job.job_id,
+            instance_id: job.instance_id,
+            epoch: job.epoch,
+            signature,
+        });
+        Ok(())
+    }
+
+    fn try_recv_signature(&self) -> Option<FrameSignatureAck> {
+        lock_unpoisoned(&self.signature_acks).pop_front()
+    }
+}
+
+enum WorkerJob {
+    Recognition(RecognitionJob),
+    Signature(FrameSignatureJob),
 }
 
 /// 有界队列 + 固定工作线程池后端。
 pub struct ThreadedRecognitionDispatcher {
-    job_tx: SyncSender<RecognitionJob>,
+    job_tx: SyncSender<WorkerJob>,
     ack_rx: Mutex<Receiver<RecognitionAck>>,
+    signature_ack_rx: Mutex<Receiver<FrameSignatureAck>>,
     _workers: Vec<JoinHandle<()>>,
 }
 
@@ -197,8 +286,9 @@ impl ThreadedRecognitionDispatcher {
         if queue_capacity == 0 {
             return Err("识别队列容量必须大于 0".to_string());
         }
-        let (job_tx, job_rx) = mpsc::sync_channel::<RecognitionJob>(queue_capacity);
+        let (job_tx, job_rx) = mpsc::sync_channel::<WorkerJob>(queue_capacity);
         let (ack_tx, ack_rx) = mpsc::channel::<RecognitionAck>();
+        let (signature_ack_tx, signature_ack_rx) = mpsc::channel::<FrameSignatureAck>();
         let job_rx = Arc::new(Mutex::new(job_rx));
         logging::info(
             None,
@@ -208,6 +298,7 @@ impl ThreadedRecognitionDispatcher {
         for index in 0..workers {
             let receiver = Arc::clone(&job_rx);
             let ack_sender = ack_tx.clone();
+            let signature_sender = signature_ack_tx.clone();
             let recognizer = Arc::clone(&recognizer);
             let thread_name = format!("shotspace-ocr-{index}");
             let worker_name = thread_name.clone();
@@ -223,22 +314,60 @@ impl ThreadedRecognitionDispatcher {
                         let Ok(job) = job else {
                             break;
                         };
-                        logging::debug(
-                            Some(&job.instance_id),
-                            format!(
-                                "开始识别作业：job={} lane={:?} template={:?} items={:?} epoch={} requested_at={}",
-                                job.job_id,
-                                job.lane,
-                                job.template_id,
-                                job.items,
-                                job.epoch,
-                                job.requested_at_ms
-                            ),
-                        );
-                        let ack = execute_job(recognizer.as_ref(), job);
-                        if ack_sender.send(ack).is_err() {
-                            logging::warn(None, "识别结果通道已关闭，工作线程退出");
-                            break;
+                        match job {
+                            WorkerJob::Recognition(job) => {
+                                logging::debug(
+                                    Some(&job.instance_id),
+                                    format!(
+                                        "开始识别作业：job={} lane={:?} template={:?} items={:?} epoch={} requested_at={}",
+                                        job.job_id,
+                                        job.lane,
+                                        job.template_id,
+                                        job.items,
+                                        job.epoch,
+                                        job.requested_at_ms
+                                    ),
+                                );
+                                let ack = execute_job(recognizer.as_ref(), job);
+                                if ack_sender.send(ack).is_err() {
+                                    logging::warn(None, "识别结果通道已关闭，工作线程退出");
+                                    break;
+                                }
+                            }
+                            WorkerJob::Signature(job) => {
+                                logging::debug(
+                                    Some(&job.instance_id),
+                                    format!(
+                                        "开始画面签名作业：job={} epoch={} handle={}",
+                                        job.job_id, job.epoch, job.window_handle
+                                    ),
+                                );
+                                let started = Instant::now();
+                                let signature = catch_unwind(AssertUnwindSafe(|| {
+                                    recognizer.frame_signature(&job.window_handle)
+                                }))
+                                .ok()
+                                .flatten();
+                                logging::debug(
+                                    Some(&job.instance_id),
+                                    format!(
+                                        "画面签名作业完成：job={} 耗时={}ms 成功={}",
+                                        job.job_id,
+                                        started.elapsed().as_millis(),
+                                        signature.is_some()
+                                    ),
+                                );
+                                let ack = FrameSignatureAck {
+                                    job_id: job.job_id,
+                                    instance_id: job.instance_id,
+                                    epoch: job.epoch,
+                                    signature,
+                                };
+                                if signature_sender.send(ack).is_err() {
+                                    logging::warn(None, "画面签名结果通道已关闭，工作线程退出");
+                                    break;
+                                }
+                            }
                         }
                     }
                     logging::debug(None, format!("识别工作线程退出：name={worker_name}"));
@@ -249,6 +378,7 @@ impl ThreadedRecognitionDispatcher {
         Ok(Self {
             job_tx,
             ack_rx: Mutex::new(ack_rx),
+            signature_ack_rx: Mutex::new(signature_ack_rx),
             _workers: handles,
         })
     }
@@ -256,9 +386,9 @@ impl ThreadedRecognitionDispatcher {
 
 impl RecognitionDispatcher for ThreadedRecognitionDispatcher {
     fn submit(&self, job: RecognitionJob) -> Result<(), String> {
-        match self.job_tx.try_send(job) {
+        match self.job_tx.try_send(WorkerJob::Recognition(job)) {
             Ok(()) => Ok(()),
-            Err(TrySendError::Full(job)) => {
+            Err(TrySendError::Full(WorkerJob::Recognition(job))) => {
                 logging::warn(
                     Some(&job.instance_id),
                     format!(
@@ -268,7 +398,7 @@ impl RecognitionDispatcher for ThreadedRecognitionDispatcher {
                 );
                 Err("识别队列已满".to_string())
             }
-            Err(TrySendError::Disconnected(job)) => {
+            Err(TrySendError::Disconnected(WorkerJob::Recognition(job))) => {
                 logging::error(
                     Some(&job.instance_id),
                     format!(
@@ -278,11 +408,43 @@ impl RecognitionDispatcher for ThreadedRecognitionDispatcher {
                 );
                 Err("识别执行线程已停止".to_string())
             }
+            Err(_) => Err("识别队列状态异常".to_string()),
         }
     }
 
     fn try_recv(&self) -> Option<RecognitionAck> {
         lock_unpoisoned(&self.ack_rx).try_recv().ok()
+    }
+
+    fn submit_signature(&self, job: FrameSignatureJob) -> Result<(), SignatureSubmitError> {
+        match self.job_tx.try_send(WorkerJob::Signature(job)) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(WorkerJob::Signature(job))) => {
+                logging::warn(
+                    Some(&job.instance_id),
+                    format!(
+                        "识别队列已满，拒绝画面签名作业：job={} epoch={}",
+                        job.job_id, job.epoch
+                    ),
+                );
+                Err(SignatureSubmitError::QueueFull)
+            }
+            Err(TrySendError::Disconnected(WorkerJob::Signature(job))) => {
+                logging::error(
+                    Some(&job.instance_id),
+                    format!(
+                        "识别执行线程已停止，拒绝画面签名作业：job={} epoch={}",
+                        job.job_id, job.epoch
+                    ),
+                );
+                Err(SignatureSubmitError::Stopped)
+            }
+            Err(_) => Err(SignatureSubmitError::Stopped),
+        }
+    }
+
+    fn try_recv_signature(&self) -> Option<FrameSignatureAck> {
+        lock_unpoisoned(&self.signature_ack_rx).try_recv().ok()
     }
 }
 
@@ -291,6 +453,7 @@ pub struct RecognitionHub {
     dispatcher: Arc<dyn RecognitionDispatcher>,
     next_job_id: AtomicU64,
     inboxes: Mutex<HashMap<(InstanceId, RecognitionLane), VecDeque<RecognitionAck>>>,
+    signature_inboxes: Mutex<HashMap<InstanceId, VecDeque<FrameSignatureAck>>>,
 }
 
 impl RecognitionHub {
@@ -300,6 +463,7 @@ impl RecognitionHub {
             dispatcher,
             next_job_id: AtomicU64::new(1),
             inboxes: Mutex::new(HashMap::new()),
+            signature_inboxes: Mutex::new(HashMap::new()),
         }
     }
 
@@ -336,6 +500,49 @@ impl RecognitionHub {
         };
         self.dispatcher.submit(job)?;
         Ok(job_id)
+    }
+
+    /// 尝试提交画面签名采集作业并返回作业编号；后端拒绝时不阻塞。
+    pub fn submit_frame_signature(
+        &self,
+        instance_id: InstanceId,
+        epoch: u64,
+        window_handle: String,
+        requested_at_ms: i64,
+    ) -> Result<u64, SignatureSubmitError> {
+        let job_id = self.next_job_id.fetch_add(1, Ordering::Relaxed);
+        let job = FrameSignatureJob {
+            job_id,
+            instance_id,
+            epoch,
+            window_handle,
+            requested_at_ms,
+        };
+        self.dispatcher.submit_signature(job)?;
+        Ok(job_id)
+    }
+
+    /// 非阻塞收取指定实例的画面签名回执。
+    pub fn try_recv_frame_signature(
+        &self,
+        instance_id: &InstanceId,
+    ) -> Option<FrameSignatureAck> {
+        let mut inboxes = lock_unpoisoned(&self.signature_inboxes);
+        if let Some(inbox) = inboxes.get_mut(instance_id)
+            && let Some(ack) = inbox.pop_front()
+        {
+            return Some(ack);
+        }
+        while let Some(ack) = self.dispatcher.try_recv_signature() {
+            if ack.instance_id == *instance_id {
+                return Some(ack);
+            }
+            inboxes
+                .entry(ack.instance_id.clone())
+                .or_default()
+                .push_back(ack);
+        }
+        None
     }
 
     /// 非阻塞收取指定实例与通道的 Ack；其他实例/通道的 Ack 暂存到各自收件箱。
@@ -511,6 +718,7 @@ mod tests {
         started: Option<Arc<Gate>>,
         release: Option<Arc<Gate>>,
         value: String,
+        signature: Option<FrameSignature>,
     }
 
     impl CountingRecognizer {
@@ -521,6 +729,14 @@ mod tests {
                 started: None,
                 release: None,
                 value: "100:100".to_string(),
+                signature: None,
+            }
+        }
+
+        fn with_signature(signature: FrameSignature) -> Self {
+            Self {
+                signature: Some(signature),
+                ..Self::new()
             }
         }
 
@@ -577,6 +793,14 @@ mod tests {
                 Default::default(),
             );
             snapshot
+        }
+
+        fn frame_signature(&self, _window_handle: &str) -> Option<FrameSignature> {
+            self.threads
+                .lock()
+                .expect("锁可用")
+                .push(std::thread::current().id());
+            self.signature.clone()
         }
     }
 
@@ -838,6 +1062,64 @@ mod tests {
         let recognizer: Arc<dyn SnapshotRecognizer> = Arc::new(CountingRecognizer::new());
         assert!(RecognitionHub::threaded(Arc::clone(&recognizer), 0, 4).is_err());
         assert!(RecognitionHub::threaded(recognizer, 1, 0).is_err());
+    }
+
+    #[test]
+    fn threaded_hub_collects_frame_signature_ack_without_crossing_snapshot_lane() {
+        let baseline = FrameSignature::from_image(&image::RgbaImage::from_pixel(
+            64,
+            48,
+            image::Rgba([0, 0, 0, 255]),
+        ));
+        let recognizer = Arc::new(CountingRecognizer::with_signature(baseline.clone()));
+        let hub = RecognitionHub::threaded(recognizer, 1, 4).expect("启动线程池");
+        let instance = InstanceId::from("sig-i");
+        let job_id = hub
+            .submit_frame_signature(instance.clone(), 0, "0x1234".into(), 100)
+            .expect("提交画面签名作业");
+        let ack = {
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            loop {
+                if let Some(ack) = hub.try_recv_frame_signature(&instance) {
+                    break ack;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "等待画面签名 Ack 超时"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        assert_eq!(ack.job_id, job_id);
+        assert_eq!(ack.epoch, 0);
+        assert_eq!(ack.signature, Some(baseline));
+        assert!(
+            hub.try_recv(&instance, RecognitionLane::Decision)
+                .is_none(),
+            "画面签名 Ack 不得进入快照通道"
+        );
+    }
+
+    #[test]
+    fn inline_hub_frame_signature_returns_signature_immediately() {
+        let signature = FrameSignature::from_image(&image::RgbaImage::from_pixel(
+            64,
+            48,
+            image::Rgba([255, 255, 255, 255]),
+        ));
+        let recognizer: Arc<dyn SnapshotRecognizer> =
+            Arc::new(CountingRecognizer::with_signature(signature.clone()));
+        let hub = RecognitionHub::inline(recognizer);
+        let instance = InstanceId::from("sig-inline");
+        let job_id = hub
+            .submit_frame_signature(instance.clone(), 3, "0x1234".into(), 42)
+            .expect("提交画面签名作业");
+        let ack = hub
+            .try_recv_frame_signature(&instance)
+            .expect("内联 Ack 应立即可取");
+        assert_eq!(ack.job_id, job_id);
+        assert_eq!(ack.epoch, 3);
+        assert_eq!(ack.signature, Some(signature));
     }
 
     #[test]
