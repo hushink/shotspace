@@ -82,6 +82,7 @@ impl InputDriver for RecordingInput {
 struct ScriptedSnapshot {
     players: Arc<Mutex<VecDeque<Option<(u32, u32)>>>>,
     auto_grind: Arc<Mutex<bool>>,
+    map_name: Arc<Mutex<String>>,
     calls: Arc<Mutex<Vec<(i64, Vec<RecognitionItemId>)>>>,
 }
 
@@ -90,6 +91,7 @@ impl ScriptedSnapshot {
         Self {
             players: Arc::new(Mutex::new(players.into())),
             auto_grind: Arc::new(Mutex::new(false)),
+            map_name: Arc::new(Mutex::new("测试地图".to_string())),
             calls: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -98,12 +100,17 @@ impl ScriptedSnapshot {
         Self {
             players: Arc::new(Mutex::new(players.into())),
             auto_grind: Arc::new(Mutex::new(true)),
+            map_name: Arc::new(Mutex::new("测试地图".to_string())),
             calls: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
     fn set_auto_grind(&self, enabled: bool) {
         *self.auto_grind.lock().expect("锁可用") = enabled;
+    }
+
+    fn set_map(&self, map_name: &str) {
+        *self.map_name.lock().expect("锁可用") = map_name.to_string();
     }
 
     fn calls(&self) -> Vec<(i64, Vec<RecognitionItemId>)> {
@@ -127,6 +134,11 @@ impl SnapshotRecognizer for ScriptedSnapshot {
             .expect("锁可用")
             .push((now_ms, items.to_vec()));
         let mut snapshot = Snapshot::new(window_fingerprint, now_ms);
+        let map = RecognitionResult::Text {
+            value: self.map_name.lock().expect("锁可用").clone(),
+        };
+        snapshot.insert(RecognitionItemId::CurrentMap, map.clone());
+        let _ = history.resolve(RecognitionItemId::CurrentMap, Some(map), Default::default());
         let auto_grind_enabled = *self.auto_grind.lock().expect("锁可用");
         let auto_grind = RecognitionResult::Boolean {
             value: if auto_grind_enabled {
@@ -184,6 +196,17 @@ fn stage(id: &str, kind: StageKind, steps: Vec<Step>) -> Stage {
         name: id.into(),
         kind,
         map_name: "测试地图".into(),
+        template_id: None,
+        steps,
+    }
+}
+
+fn stage_on_map_with_steps(id: &str, name: &str, map_name: &str, steps: Vec<Step>) -> Stage {
+    Stage {
+        id: id.into(),
+        name: name.into(),
+        kind: StageKind::Transfer,
+        map_name: map_name.into(),
         template_id: None,
         steps,
     }
@@ -2826,4 +2849,85 @@ fn auto_grinding_confirmed_mid_round_freezes_steps_until_disabled() {
     let calls = input.calls();
     assert_eq!(calls.len(), 4);
     assert!(matches!(&calls[2], InputCall::Key(key, true) if key == "F3"));
+}
+
+#[test]
+fn stage_waits_for_map_transition_after_click_before_pathfinding() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![Some((100, 100)); 40]);
+    snapshot.set_map("盟重省");
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![
+            stage_on_map_with_steps(
+                "s1",
+                "盟重省传送",
+                "盟重省",
+                vec![Step {
+                    id: "step-ui".into(),
+                    name: "点击弹窗".into(),
+                    is_ui_operation: true,
+                    screen_point: Some(Point { x: 900, y: 300 }),
+                    coordinate: Some(Point { x: 100, y: 100 }),
+                    delay_ms: None,
+                    input: None,
+                }],
+            ),
+            stage_on_map_with_steps(
+                "s2",
+                "魔灵大陆",
+                "魔灵大陆",
+                vec![coordinate_step("step-target", 104, 100)],
+            ),
+        ],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot.clone());
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        input.calls(),
+        vec![InputCall::Left(ScreenPoint::new(900, 300))],
+        "第一步固定屏幕点击已完成"
+    );
+    let mut now = 0;
+    let mut completed = false;
+    while now < 1_000 {
+        now += 50;
+        if matches!(
+            executor.tick(now, noexcept()),
+            shotspace_lib::runtime::ExecutorTick::RoundCompleted { .. }
+        ) {
+            completed = true;
+            break;
+        }
+    }
+    assert!(!completed);
+    assert_eq!(
+        input.calls(),
+        vec![InputCall::Left(ScreenPoint::new(900, 300))],
+        "等待人物停稳后地图仍为盟重省时，不应在旧地图上继续执行魔灵大陆步骤的寻路/点击"
+    );
+
+    snapshot.set_map("魔灵大陆");
+    while now < 4_000 && !completed {
+        now += 50;
+        if matches!(
+            executor.tick(now, noexcept()),
+            shotspace_lib::runtime::ExecutorTick::RoundCompleted { .. }
+        ) {
+            completed = true;
+        }
+    }
+    assert!(completed, "地图切换为魔灵大陆后应继续执行下一步骤");
+    assert_eq!(
+        input.calls(),
+        vec![
+            InputCall::Left(ScreenPoint::new(900, 300)),
+            InputCall::Left(screen_for(MapPoint::new(100, 100), MapPoint::new(104, 100))),
+        ],
+        "应等地图真正切换后在新地图上执行步骤目标点击"
+    );
 }

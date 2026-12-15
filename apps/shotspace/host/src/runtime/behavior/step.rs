@@ -20,6 +20,7 @@ use super::super::world::ExecutionWorld;
 pub(crate) struct StepNode {
     name: String,
     stage_id: StageId,
+    stage_map_name: String,
     stage_template_id: Option<TemplateId>,
     step_index: u32,
     step: Step,
@@ -39,6 +40,7 @@ impl StepNode {
     /// 构造步骤节点。
     pub(crate) fn new(
         stage_id: StageId,
+        stage_map_name: String,
         stage_template_id: Option<TemplateId>,
         step_index: u32,
         step: Step,
@@ -47,6 +49,7 @@ impl StepNode {
         Self {
             name: format!("step:{}", step.id.0),
             stage_id,
+            stage_map_name,
             stage_template_id,
             step_index,
             step,
@@ -150,6 +153,7 @@ impl StepNode {
             events,
             is_ui_operation: self.step.is_ui_operation,
             screen_point: self.step.screen_point,
+            stage_map_name: self.stage_map_name.clone(),
         });
         self.phase = StepPhase::WaitingInput;
         Status::Running

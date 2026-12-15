@@ -29,6 +29,8 @@ pub enum RuntimeCommand {
         is_ui_operation: bool,
         /// 坐标录制时的固定屏幕内部坐标（1024×768），供 UI 操作直接点击。
         screen_point: Option<Point>,
+        /// 当前步骤所属环节要求的地图名，用于步骤切换后确认地图已切换。
+        stage_map_name: String,
     },
 }
 

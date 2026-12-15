@@ -53,6 +53,10 @@ pub const TRANSFER_PROGRESS_LOG_EVERY: usize = 10;
 /// 传送寻路期间单次观测允许的最大坐标跳变（地图格）。
 /// 每次移动最多 2 格，超过该值的 OCR 读数视为误读，继续按推算位置移动。
 pub const TRANSFER_MAX_OBSERVATION_JUMP_TILES: f64 = 4.0;
+/// 点击触发切图后等待新地图识别生效的最长时间（毫秒）。
+pub const STAGE_MAP_WAIT_TIMEOUT_MS: i64 = 5_000;
+/// 等待切图期间重新识别当前地图的轮询间隔（毫秒）。
+pub const STAGE_MAP_WAIT_POLL_MS: i64 = 250;
 
 /// 输入注入抽象：坐标点击与键鼠事件。
 ///
@@ -153,6 +157,9 @@ struct PendingInput {
     events: Vec<InputEvent>,
     is_ui_operation: bool,
     screen_point: Option<Point>,
+    stage_map_name: String,
+    map_wait_started_at: Option<i64>,
+    map_wait_next_poll_ms: Option<i64>,
     last_move_at_ms: Option<i64>,
     last_movement_click_at_ms: Option<i64>,
     settle_last_position: Option<MapPoint>,
@@ -237,6 +244,7 @@ pub struct ExecutionDriver {
     allow_position_jump: bool,
     position_jump_candidate: Option<MapPoint>,
     retry_position_before_recovery: bool,
+    map_transition_pending: bool,
     random_state: u64,
 }
 
@@ -260,6 +268,7 @@ impl ExecutionDriver {
             allow_position_jump: false,
             position_jump_candidate: None,
             retry_position_before_recovery: false,
+            map_transition_pending: false,
             random_state,
         }
     }
@@ -298,12 +307,16 @@ impl ExecutionDriver {
                     events,
                     is_ui_operation,
                     screen_point,
+                    stage_map_name,
                 } => {
                     self.pending_input = Some(PendingInput {
                         click,
                         events,
                         is_ui_operation,
                         screen_point,
+                        stage_map_name,
+                        map_wait_started_at: None,
+                        map_wait_next_poll_ms: None,
                         last_move_at_ms: None,
                         last_movement_click_at_ms: None,
                         settle_last_position: None,
@@ -332,6 +345,7 @@ impl ExecutionDriver {
         self.allow_position_jump = false;
         self.position_jump_candidate = None;
         self.retry_position_before_recovery = false;
+        self.map_transition_pending = false;
         if let Ok(mut scheduler) = self.services.scheduler.lock() {
             scheduler.cancel(instance_id, now_ms);
         }
@@ -626,6 +640,9 @@ impl ExecutionDriver {
         if awaited_stop {
             self.refresh_decision_snapshot(world, now_ms);
         }
+        if let Some(action) = self.check_stage_map(pending, world, now_ms, awaited_stop)? {
+            return Ok(action);
+        }
         let uses_fixed_screen_point = pending.is_ui_operation && pending.screen_point.is_some();
         let mut should_recover = !uses_fixed_screen_point
             && pending.click.is_some()
@@ -809,6 +826,105 @@ impl ExecutionDriver {
                 && pending.screen_point.is_some()
                 && pending.click.is_some(),
         }))
+    }
+
+    /// 点击触发切图后确认当前地图与步骤所属环节地图一致；不匹配时仅轮询识别等待，
+    /// 超时则明确失败，避免在新旧地图不一致时继续寻路或点击。
+    fn check_stage_map(
+        &mut self,
+        pending: &mut PendingInput,
+        world: &mut ExecutionWorld,
+        now_ms: i64,
+        awaited_stop: bool,
+    ) -> Result<Option<ActionPlan>, String> {
+        let required = pending.stage_map_name.trim();
+        if required.is_empty() {
+            self.map_transition_pending = false;
+            return Ok(None);
+        }
+        let waiting = pending.map_wait_started_at.is_some();
+        if !awaited_stop && !waiting && !self.map_transition_pending {
+            return Ok(None);
+        }
+        if let Some(next_poll) = pending.map_wait_next_poll_ms
+            && now_ms < next_poll
+        {
+            if pending
+                .map_wait_started_at
+                .is_some_and(|started| now_ms.saturating_sub(started) >= STAGE_MAP_WAIT_TIMEOUT_MS)
+            {
+                let current = world
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snapshot| match snapshot.get(RecognitionItemId::CurrentMap) {
+                        Some(super::recognition::RecognitionResult::Text { value }) => {
+                            Some(value.clone())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| "未知".to_string());
+                return Err(format!(
+                    "地图未切换：当前地图「{current}」，环节要求地图「{required}」"
+                ));
+            }
+            return Ok(Some(ActionPlan::Wait));
+        }
+        if waiting {
+            self.refresh_decision_snapshot(world, now_ms);
+        }
+        let current = world
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| match snapshot.get(RecognitionItemId::CurrentMap) {
+                Some(super::recognition::RecognitionResult::Text { value }) => {
+                    let trimmed = value.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_string())
+                }
+                _ => None,
+            });
+        let Some(current) = current else {
+            if let Some(started) = pending.map_wait_started_at {
+                if now_ms.saturating_sub(started) >= STAGE_MAP_WAIT_TIMEOUT_MS {
+                    return Err(format!(
+                        "地图未切换：无法识别当前地图，环节要求地图「{required}」"
+                    ));
+                }
+                pending.map_wait_next_poll_ms = Some(now_ms.saturating_add(STAGE_MAP_WAIT_POLL_MS));
+                return Ok(Some(ActionPlan::Wait));
+            }
+            return Ok(None);
+        };
+        let normalize = |value: &str| {
+            value
+                .chars()
+                .filter(|character| !character.is_whitespace())
+                .collect::<String>()
+        };
+        if normalize(&current) == normalize(required) {
+            pending.map_wait_started_at = None;
+            pending.map_wait_next_poll_ms = None;
+            self.map_transition_pending = false;
+            return Ok(None);
+        }
+        if pending.map_wait_started_at.is_none() {
+            if !awaited_stop && !self.map_transition_pending {
+                return Ok(None);
+            }
+            pending.map_wait_started_at = Some(now_ms);
+            pending.map_wait_next_poll_ms = Some(now_ms.saturating_add(STAGE_MAP_WAIT_POLL_MS));
+            self.map_transition_pending = true;
+            return Ok(Some(ActionPlan::Wait));
+        }
+        if pending
+            .map_wait_started_at
+            .is_some_and(|started| now_ms.saturating_sub(started) >= STAGE_MAP_WAIT_TIMEOUT_MS)
+        {
+            return Err(format!(
+                "地图未切换：当前地图「{current}」，环节要求地图「{required}」"
+            ));
+        }
+        pending.map_wait_next_poll_ms = Some(now_ms.saturating_add(STAGE_MAP_WAIT_POLL_MS));
+        Ok(Some(ActionPlan::Wait))
     }
 
     /// 上一步动作可能触发了角色移动时，在执行本次动作前等待人物停稳。
