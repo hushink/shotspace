@@ -460,6 +460,15 @@ impl InstanceExecutor {
 
     /// 更新窗口句柄与视图（同一指纹的窗口重启或移动后由扫描同步）。
     pub fn update_window(&mut self, window_handle: String, view: WindowView) {
+        let handle_changed = self.world.window_handle != window_handle;
+        let view_changed = self.world.view != view;
+        if !handle_changed && !view_changed {
+            logging::debug(
+                Some(&self.world.instance_id),
+                format!("窗口未变化，跳过更新：handle={window_handle} view={view:?}"),
+            );
+            return;
+        }
         logging::info(
             Some(&self.world.instance_id),
             format!(
@@ -467,11 +476,13 @@ impl InstanceExecutor {
                 self.world.window_handle, window_handle
             ),
         );
-        self.world.window_handle = window_handle;
+        if handle_changed {
+            self.world.window_handle = window_handle;
+            self.driver.window_changed();
+            self.hud_epoch = self.hud_epoch.wrapping_add(1);
+            self.hud_job_id = None;
+        }
         self.world.view = view;
-        self.driver.window_changed();
-        self.hud_epoch = self.hud_epoch.wrapping_add(1);
-        self.hud_job_id = None;
     }
 
     /// 冻结时暂停：取消排队 / 持有租约，保留行为树与挂起输入。
@@ -2539,6 +2550,48 @@ mod tests {
             input.calls().len(),
             1,
             "弹窗画面尚未变化前不得执行 UI 点击"
+        );
+
+        assert_eq!(
+            executor.tick(200, noon()),
+            ExecutorTick::RoundCompleted {
+                route_id: RouteId::from("r1"),
+                round: 1
+            }
+        );
+        assert_eq!(input.calls().len(), 2);
+        assert_eq!(
+            input.calls()[1],
+            InputCall::Click(ScreenPoint::new(616, 232))
+        );
+    }
+
+    #[test]
+    fn popup_click_wait_survives_window_sync_when_handle_is_unchanged() {
+        let input = RecordingInput::new();
+        let snapshot = PopupSnapshot::new(vec![
+            Some(flat_frame()),
+            Some(flat_frame()),
+            Some(popup_frame()),
+        ]);
+        let services = Arc::new(ExecutionServices::new(
+            input.clone(),
+            snapshot,
+            super::super::driver::DEFAULT_LEASE_DURATION_MS,
+        ));
+        let mut executor = executor_with(popup_plan(), services);
+
+        assert_eq!(executor.tick(0, noon()), ExecutorTick::Running);
+        assert_eq!(input.calls().len(), 1);
+
+        // 扫描线程会周期性同步同一窗口的视图，不能因此丢掉已开始的弹窗等待。
+        executor.update_window("0x1234".into(), view());
+
+        assert_eq!(executor.tick(100, noon()), ExecutorTick::Running);
+        assert_eq!(
+            input.calls().len(),
+            1,
+            "窗口同步后画面尚未变化前仍不得执行 UI 点击"
         );
 
         assert_eq!(
