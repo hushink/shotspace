@@ -1346,6 +1346,128 @@ fn transfer_stage_fails_when_movement_never_approaches_target() {
     );
 }
 
+#[test]
+fn transfer_pathfinding_tries_all_eight_unique_directions_before_failing() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![Some((100, 100)); 400]);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 92, 100)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    let mut failure = None;
+    for now in (0..=30_000).step_by(50) {
+        let _ = executor.tick(now, noexcept());
+        for event in executor.take_events() {
+            if let RuntimeEventKind::StepFailed { reason, .. } = event.kind
+                && reason.contains("无进展")
+            {
+                failure = Some(reason);
+            }
+        }
+        if failure.is_some() {
+            break;
+        }
+    }
+    assert!(failure.is_some(), "所有方向均受阻时应停止寻路并报告失败");
+
+    let rights: Vec<ScreenPoint> = input
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            InputCall::Right(point) => Some(point),
+            _ => None,
+        })
+        .collect();
+    let anchor = MapPoint::new(100, 100);
+    let expected: Vec<ScreenPoint> = [
+        (98, 100),
+        (102, 100),
+        (100, 98),
+        (100, 102),
+        (98, 98),
+        (98, 102),
+        (102, 98),
+        (102, 102),
+    ]
+    .into_iter()
+    .map(|(x, y)| screen_for(anchor, MapPoint::new(x, y)))
+    .collect();
+    assert_eq!(
+        rights.len(),
+        8,
+        "受阻时应尝试全部 8 个方向且不重复尝试已失败的点击: {rights:?}"
+    );
+    let unique: std::collections::BTreeSet<(i32, i32)> =
+        rights.iter().map(|point| (point.x, point.y)).collect();
+    assert_eq!(unique.len(), rights.len(), "绕障过程中不得重复点击同一方向");
+    let expected_set: std::collections::BTreeSet<(i32, i32)> = expected
+        .into_iter()
+        .map(|point| (point.x, point.y))
+        .collect();
+    assert_eq!(
+        unique, expected_set,
+        "受阻时应覆盖 8 个方向而不是反复点击同一侧或正前方"
+    );
+}
+
+#[test]
+fn transfer_pathfinding_does_not_immediately_return_to_stuck_anchor() {
+    let input = RecordingInput::new();
+    // 5 次受阻尝试（正前方/上/下/左上/左下）各需 4 次原地读数确认，加首次决策快照；
+    // 第 6 次向右后方退开成功，再点向被卡住的原位置应被绕开。
+    let mut players = vec![Some((100, 100)); 21];
+    players.push(Some((102, 100)));
+    players.push(Some((102, 100)));
+    players.extend(vec![Some((102, 100)); 30]);
+    let snapshot = ScriptedSnapshot::new(players);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 92, 100)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    let mut now = 0;
+    while input
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, InputCall::Right(_)))
+        .count()
+        < 7
+    {
+        let _ = executor.tick(now, noexcept());
+        now += 50;
+        assert!(now < 30_000, "应先退开后继续绕行");
+    }
+    let rights: Vec<ScreenPoint> = input
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            InputCall::Right(point) => Some(point),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        rights[5],
+        screen_for(MapPoint::new(100, 100), MapPoint::new(102, 100)),
+        "三面受阻后应尝试反方向退开"
+    );
+    assert_ne!(
+        rights[6],
+        screen_for(MapPoint::new(102, 100), MapPoint::new(100, 100)),
+        "退开后不应立刻直线走回已知卡死位置，应继续侧移绕行"
+    );
+}
+
 struct PermissionDeniedGuard;
 
 impl ForegroundGuard for PermissionDeniedGuard {

@@ -56,7 +56,7 @@ pub const MOVEMENT_ACTION_READY_MS: i64 = 1_000;
 /// 单个传送步骤内最多右键寻路次数，覆盖跨地图长距离（每次仅移动 2 格）。
 pub const MAX_TRANSFER_MOVE_CLICKS: usize = 512;
 /// 人物连续多次未移动（原地不动）后判定寻路被卡住。
-pub const MAX_TRANSFER_STUCK_MOVES: u32 = 6;
+pub const MAX_TRANSFER_STUCK_MOVES: u32 = 10;
 /// 人物连续多次移动却始终未更接近目标后判定寻路异常。
 pub const MAX_TRANSFER_NO_PROGRESS_MOVES: u32 = 12;
 /// 传送寻路进度日志的输出间隔（按移动次数）。
@@ -215,8 +215,11 @@ struct PendingInput {
     position_recovery: Option<PositionRecovery>,
     last_click_from: Option<MapPoint>,
     last_click_kind: Option<MoveKind>,
+    last_click_predicted: Option<MapPoint>,
     detour_side: i8,
-    tried_detour_sides: u8,
+    tried_waypoints: Vec<(u32, u32)>,
+    blocked_landings: Vec<(u32, u32)>,
+    stuck_anchors: Vec<(u32, u32)>,
     move_clicks: usize,
     stuck_moves: u32,
     best_target_distance: Option<f64>,
@@ -480,8 +483,11 @@ impl ExecutionDriver {
                         position_recovery: None,
                         last_click_from: None,
                         last_click_kind: None,
+                        last_click_predicted: None,
                         detour_side: 0,
-                        tried_detour_sides: 0,
+                        tried_waypoints: Vec::new(),
+                        blocked_landings: Vec::new(),
+                        stuck_anchors: Vec::new(),
                         move_clicks: 0,
                         stuck_moves: 0,
                         best_target_distance: None,
@@ -1347,6 +1353,8 @@ impl ExecutionDriver {
                 pending.settle_origin_polls = 0;
                 pending.last_click_from = Some(origin);
                 pending.last_click_kind = Some(kind);
+                pending.last_click_predicted = Some(predicted);
+                push_unique_point(&mut pending.tried_waypoints, waypoint);
                 pending.move_clicks += 1;
                 self.allow_position_jump = false;
                 self.position_jump_candidate = None;
@@ -1617,7 +1625,7 @@ impl ExecutionDriver {
                     ));
                 }
                 let (waypoint, kind) = if distance > approach_distance {
-                    next_move_waypoint(pending, anchor, target)
+                    next_move_waypoint(pending, anchor, target)?
                 } else if anchor != target {
                     (
                         approach_waypoint(anchor, target, TRANSFER_STEP_TILES),
@@ -2271,6 +2279,9 @@ fn transfer_step_label(world: &ExecutionWorld) -> String {
 
 /// 根据上一步点击后的实际人物位置判断是否被障碍阻挡并更新绕行方向；
 /// 连续原地不动或长期无法接近目标时返回错误，避免静默空转。
+///
+/// 绕行时记录已尝试的点击点、受阻落点与卡死锚点，避免重复点击同一无效方向
+/// 或退开后立刻走回已知卡死位置。
 fn resolve_obstacle(
     pending: &mut PendingInput,
     actual: MapPoint,
@@ -2297,110 +2308,158 @@ fn resolve_obstacle(
         return Ok(());
     };
     let kind = pending.last_click_kind.take().unwrap_or(MoveKind::Direct);
+    let predicted_landing = pending.last_click_predicted.take();
     let moved = map_distance(from, actual) > 0.5;
     if moved {
         pending.stuck_moves = 0;
-    } else {
-        pending.stuck_moves = pending.stuck_moves.saturating_add(1);
-        if pending.stuck_moves >= MAX_TRANSFER_STUCK_MOVES {
-            return Err(format!(
-                "传送寻路无进展，人物停在 ({}, {})，目标 ({}, {})",
-                actual.x, actual.y, target.x, target.y
-            ));
-        }
-    }
-    match kind {
-        MoveKind::Direct => {
-            let before = map_distance(from, target);
-            if moved && after <= before - 0.5 {
-                // 直行成功接近目标，说明已绕过当前障碍，清除绕障记忆。
-                pending.detour_side = 0;
-                pending.tried_detour_sides = 0;
-            } else if let Some(side) =
-                next_untried_detour_side(pending.tried_detour_sides)
-            {
-                pending.detour_side = side;
-            } else {
-                return Err(format!(
-                    "传送寻路无进展：障碍物各绕行方向均已尝试，人物停在 ({}, {})，目标 ({}, {})",
-                    actual.x, actual.y, target.x, target.y
-                ));
-            }
-        }
-        MoveKind::Detour => {
-            let side = pending.detour_side;
-            if moved {
-                // 侧移成功说明该方向可走，不应记为“不能走”；先尝试直行，
-                // 若仍受阻会继续沿用同一侧方向绕行，避免反向跳回上一坐标。
-                pending.detour_side = 0;
-            } else {
-                pending.tried_detour_sides |= detour_side_bit(side);
-                if let Some(next) =
-                    next_untried_detour_side(pending.tried_detour_sides)
-                {
-                    pending.detour_side = next;
+        pending.tried_waypoints.clear();
+        match kind {
+            MoveKind::Direct => {
+                let before = map_distance(from, target);
+                if after <= before - 0.5 {
+                    // 直行成功接近目标，说明已绕过当前障碍，清除绕障状态。
+                    pending.detour_side = 0;
                 } else {
-                    return Err(format!(
-                        "传送寻路无进展：障碍物各绕行方向均已尝试，人物停在 ({}, {})，目标 ({}, {})",
-                        actual.x, actual.y, target.x, target.y
-                    ));
+                    pending.detour_side = 1;
                 }
             }
+            MoveKind::Detour => {
+                // 侧移成功说明该方向可走；先尝试直行，再次受阻会从新锚点重新选择绕行方向。
+                pending.detour_side = 0;
+            }
         }
+        return Ok(());
+    }
+
+    pending.stuck_moves = pending.stuck_moves.saturating_add(1);
+    if let Some(predicted) = predicted_landing {
+        push_unique_point(&mut pending.blocked_landings, predicted);
+    }
+    push_unique_point(&mut pending.stuck_anchors, actual);
+    pending.detour_side = 1;
+    if pending.stuck_moves >= MAX_TRANSFER_STUCK_MOVES {
+        return Err(format!(
+            "传送寻路无进展，人物停在 ({}, {})，目标 ({}, {})",
+            actual.x, actual.y, target.x, target.y
+        ));
     }
     Ok(())
 }
 
-/// 绕障方向记录：1 / -1 / 2 / -2 分别对应一个位。
-fn detour_side_bit(side: i8) -> u8 {
-    match side {
-        1 => 0b0001,
-        -1 => 0b0010,
-        2 => 0b0100,
-        -2 => 0b1000,
-        _ => 0,
+fn push_unique_point(points: &mut Vec<(u32, u32)>, point: MapPoint) {
+    let key = (point.x, point.y);
+    if !points.contains(&key) {
+        points.push(key);
     }
 }
 
-/// 当前障碍尚未尝试过的下一个绕行方向：垂直正向 → 垂直反向 → 主轴 → 次轴。
-fn next_untried_detour_side(tried: u8) -> Option<i8> {
-    [1i8, -1, 2, -2]
-        .into_iter()
-        .find(|side| tried & detour_side_bit(*side) == 0)
-}
-
-/// 侧移候选顺序：垂直正向 → 垂直反向 → 沿目标主轴 → 沿目标次轴，循环尝试。
-fn next_detour_side(side: i8) -> i8 {
-    match side {
-        1 => -1,
-        -1 => 2,
-        2 => -2,
-        _ => 1,
+/// 绕障候选点：先保留原有垂直侧移/轴向前进顺序，再补齐其余 8 方向候选，
+/// 所有候选按与目标的距离从近到远排序，避免只反复尝试同一侧。
+fn detour_candidates(current: MapPoint, target: MapPoint) -> Vec<MapPoint> {
+    let mut candidates = Vec::new();
+    let mut push = |waypoint: MapPoint| {
+        if waypoint != current && !candidates.contains(&waypoint) {
+            candidates.push(waypoint);
+        }
+    };
+    push(perpendicular_detour_waypoint(
+        current,
+        target,
+        1,
+        TRANSFER_STEP_TILES,
+    ));
+    push(perpendicular_detour_waypoint(
+        current,
+        target,
+        -1,
+        TRANSFER_STEP_TILES,
+    ));
+    push(axis_detour_waypoint(
+        current,
+        target,
+        true,
+        TRANSFER_STEP_TILES,
+    ));
+    push(axis_detour_waypoint(
+        current,
+        target,
+        false,
+        TRANSFER_STEP_TILES,
+    ));
+    let mut extra = Vec::new();
+    for (dx, dy) in [
+        (2i64, 0i64),
+        (-2, 0),
+        (0, 2),
+        (0, -2),
+        (2, 2),
+        (2, -2),
+        (-2, 2),
+        (-2, -2),
+    ] {
+        let x = (i64::from(current.x) + dx).clamp(0, i64::from(u32::MAX)) as u32;
+        let y = (i64::from(current.y) + dy).clamp(0, i64::from(u32::MAX)) as u32;
+        let waypoint = MapPoint::new(x, y);
+        if waypoint != current
+            && !candidates.contains(&waypoint)
+            && !extra.contains(&waypoint)
+        {
+            extra.push(waypoint);
+        }
     }
+    extra.sort_by(|left, right| {
+        map_distance(*left, target).total_cmp(&map_distance(*right, target))
+    });
+    candidates.extend(extra);
+    candidates
 }
 
-/// 计算下一步移动点：正常朝目标走 2 格；被阻挡时依次尝试垂直侧移与轴向绕行。
+fn is_blocked_landing(
+    pending: &PendingInput,
+    landing: MapPoint,
+    target: MapPoint,
+    anchor: MapPoint,
+) -> bool {
+    let key = (landing.x, landing.y);
+    if pending.blocked_landings.contains(&key) {
+        return true;
+    }
+    landing != target && landing != anchor && pending.stuck_anchors.contains(&key)
+}
+
+/// 计算下一步移动点：正常朝目标走 2 格；受阻时从未尝试且未落入受阻区域的
+/// 方向候选中选择距离目标最近的一个，避免重复点击同一无效方向。
 fn next_move_waypoint(
     pending: &mut PendingInput,
     anchor: MapPoint,
     target: MapPoint,
-) -> (MapPoint, MoveKind) {
-    if pending.detour_side == 0 {
-        return (
-            approach_waypoint(anchor, target, TRANSFER_STEP_TILES),
-            MoveKind::Direct,
-        );
+) -> Result<(MapPoint, MoveKind), String> {
+    let direct = approach_waypoint(anchor, target, TRANSFER_STEP_TILES);
+    let direct_landing = predicted_after_move(anchor, direct);
+    let direct_blocked = pending.detour_side != 0
+        || direct == anchor
+        || pending.tried_waypoints.contains(&(direct.x, direct.y))
+        || is_blocked_landing(pending, direct_landing, target, anchor);
+    if !direct_blocked {
+        pending.detour_side = 0;
+        return Ok((direct, MoveKind::Direct));
     }
-    let mut side = pending.detour_side;
-    for _ in 0..4 {
-        let waypoint = detour_waypoint(anchor, target, side, TRANSFER_STEP_TILES);
-        if waypoint != anchor {
-            pending.detour_side = side;
-            return (waypoint, MoveKind::Detour);
+
+    pending.detour_side = 1;
+    for candidate in detour_candidates(anchor, target) {
+        if pending.tried_waypoints.contains(&(candidate.x, candidate.y)) {
+            continue;
         }
-        side = next_detour_side(side);
+        let landing = predicted_after_move(anchor, candidate);
+        if landing == anchor || is_blocked_landing(pending, landing, target, anchor) {
+            continue;
+        }
+        return Ok((candidate, MoveKind::Detour));
     }
-    (anchor, MoveKind::Detour)
+    Err(format!(
+        "传送寻路无进展：障碍物各绕行方向均已尝试，人物停在 ({}, {})，目标 ({}, {})",
+        anchor.x, anchor.y, target.x, target.y
+    ))
 }
 
 /// 根据点击方向预测右键一次移动后的落点：沿 8 方向前进 2 个地图格。
@@ -2457,15 +2516,6 @@ fn approach_waypoint(current: MapPoint, target: MapPoint, step: f64) -> MapPoint
         current.y as f64 + dy / len * step,
         step,
     )
-}
-
-/// 绕行中间点：side = ±1 为垂直于目标方向的侧移，±2 为沿目标主/次轴的移动。
-fn detour_waypoint(current: MapPoint, target: MapPoint, side: i8, step: f64) -> MapPoint {
-    match side {
-        2 => axis_detour_waypoint(current, target, true, step),
-        -2 => axis_detour_waypoint(current, target, false, step),
-        _ => perpendicular_detour_waypoint(current, target, side, step),
-    }
 }
 
 /// 垂直于目标方向的侧移中间点（用于绕过障碍）。
