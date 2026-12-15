@@ -1982,6 +1982,39 @@ fn known_position_pathfinding_recognition_failure_continues_dead_reckoning_witho
 }
 
 #[test]
+fn recorded_map_target_uses_exact_screen_offset_relative_to_current_player() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![Some((104, 100))]);
+    let step = Step {
+        id: "step-1".into(),
+        name: "点击传送台".into(),
+        is_ui_operation: false,
+        screen_point: Some(Point { x: 600, y: 302 }),
+        coordinate: Some(Point { x: 101, y: 100 }),
+        delay_ms: None,
+        input: None,
+    };
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage("s1", StageKind::Transfer, vec![step])],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::RoundCompleted {
+            route_id: "r1".into(),
+            round: 1,
+        }
+    );
+    assert_eq!(
+        input.calls(),
+        vec![InputCall::Left(ScreenPoint::new(408, 302))],
+        "应按录制时精确屏幕点随人物位移换算，而不是经地图格取整后产生偏差"
+    );
+}
+
+#[test]
 fn ui_operation_step_clicks_recorded_fixed_screen_point_without_player_position() {
     let input = RecordingInput::new();
     let snapshot = ScriptedSnapshot::new(vec![]);

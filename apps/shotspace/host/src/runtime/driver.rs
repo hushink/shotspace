@@ -413,10 +413,25 @@ impl ExecutionDriver {
                 PendingAction::Standard {
                     click,
                     target_marker,
-                    ..
+                    await_stop_after,
                 } => {
                     if let Some(target_point) = target_marker {
                         self.services.input.mark_target(*target_point);
+                    }
+                    if *await_stop_after
+                        && let Some(point) = click
+                    {
+                        let step_label = transfer_step_label(world);
+                        world.emit(
+                            now_ms,
+                            super::event::RuntimeEventKind::Log {
+                                level: super::event::EventLevel::Info,
+                                message: format!(
+                                    "{step_label}到达目标并执行步骤点击：屏幕坐标 ({}, {})",
+                                    point.x, point.y
+                                ),
+                            },
+                        );
                     }
                     inject_input(self.services.input.as_ref(), *click, &pending.events)
                 }
@@ -648,7 +663,12 @@ impl ExecutionDriver {
                     kind,
                 }));
             }
-            let screen = resolve_screen_point_from(world, anchor, target)?;
+            let screen = resolve_step_screen_point_from(
+                world,
+                anchor,
+                target,
+                pending.screen_point,
+            )?;
             return Ok(ActionPlan::Execute(PendingAction::Standard {
                 click: Some(screen),
                 target_marker: Some(screen),
@@ -681,7 +701,9 @@ impl ExecutionDriver {
         } else {
             pending
                 .click
-                .map(|target| resolve_screen_point(world, target))
+                .map(|target| {
+                    resolve_step_screen_point(world, target, pending.screen_point)
+                })
                 .transpose()?
         };
         Ok(ActionPlan::Execute(PendingAction::Standard {
@@ -714,6 +736,14 @@ impl ExecutionDriver {
                 if wait.last_position == Some(actual) {
                     let same_since = wait.same_since_ms.unwrap_or(now_ms);
                     if now_ms.saturating_sub(same_since) >= ACTION_STOP_CONFIRM_MS {
+                        let step_label = transfer_step_label(world);
+                        world.emit(
+                            now_ms,
+                            super::event::RuntimeEventKind::Log {
+                                level: super::event::EventLevel::Info,
+                                message: format!("{step_label}人物已停稳，继续执行下一步动作"),
+                            },
+                        );
                         return None;
                     }
                 } else {
@@ -724,7 +754,17 @@ impl ExecutionDriver {
                 self.await_stop = Some(wait);
                 Some(ActionPlan::Wait)
             }
-            None if elapsed >= ACTION_STOP_TIMEOUT_MS => None,
+            None if elapsed >= ACTION_STOP_TIMEOUT_MS => {
+                let step_label = transfer_step_label(world);
+                world.emit(
+                    now_ms,
+                    super::event::RuntimeEventKind::Log {
+                        level: super::event::EventLevel::Warn,
+                        message: format!("{step_label}等待人物停稳超时，继续执行下一步动作"),
+                    },
+                );
+                None
+            }
             None => {
                 wait.next_poll_ms = Some(now_ms.saturating_add(TRANSFER_SETTLE_POLL_MS));
                 self.await_stop = Some(wait);
@@ -1220,6 +1260,58 @@ fn nearest_step_point(current: MapPoint, ideal_x: f64, ideal_y: f64, max_step: f
 fn resolve_screen_point(world: &ExecutionWorld, target: MapPoint) -> Result<ScreenPoint, String> {
     let player = world.player_anchor()?;
     resolve_screen_point_from(world, player, target)
+}
+
+/// 地图目标投影：若录制时保存了精确屏幕点，则按录制锚点还原录制像素偏移，
+/// 避免地图格取整造成的点击位置偏差；否则回退到地图坐标投影。
+fn resolve_step_screen_point(
+    world: &ExecutionWorld,
+    target: MapPoint,
+    screen_point: Option<Point>,
+) -> Result<ScreenPoint, String> {
+    let player = world.player_anchor()?;
+    resolve_step_screen_point_from(world, player, target, screen_point)
+}
+
+fn resolve_step_screen_point_from(
+    world: &ExecutionWorld,
+    player: MapPoint,
+    target: MapPoint,
+    screen_point: Option<Point>,
+) -> Result<ScreenPoint, String> {
+    let Some(screen) = screen_point else {
+        return resolve_screen_point_from(world, player, target);
+    };
+    let mapper = CoordinateMapper::default();
+    let layout = mapper.layout();
+    let origin_x = i64::from(layout.anchor_x) + i64::from(layout.tile_width);
+    let origin_y = i64::from(layout.anchor_y) + i64::from(layout.tile_height);
+    let tile_width = f64::from(layout.tile_width.max(1));
+    let tile_height = f64::from(layout.tile_height.max(1));
+    let recording_anchor = MapPoint::new(
+        (f64::from(target.x)
+            - (f64::from(screen.x) - origin_x as f64) / tile_width)
+            .round()
+            .max(0.0) as u32,
+        (f64::from(target.y)
+            - (f64::from(screen.y) - origin_y as f64) / tile_height)
+            .round()
+            .max(0.0) as u32,
+    );
+    let dx = i64::from(recording_anchor.x) - i64::from(player.x);
+    let dy = i64::from(recording_anchor.y) - i64::from(player.y);
+    let internal = InternalPoint::new(
+        i64::from(screen.x) + dx * i64::from(layout.tile_width),
+        i64::from(screen.y) + dy * i64::from(layout.tile_height),
+    );
+    let context = ViewContext::new(
+        player,
+        world.view.width,
+        world.view.height,
+        world.view.origin_x,
+        world.view.origin_y,
+    );
+    Ok(mapper.internal_to_screen(internal, context))
 }
 
 /// 把 UI 操作录制时保存的固定屏幕内部坐标换算为桌面屏幕坐标。
