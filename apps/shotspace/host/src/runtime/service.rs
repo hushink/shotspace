@@ -36,6 +36,10 @@ const TICK_INTERVAL_MS: u64 = 50;
 const STATUS_EMIT_INTERVAL_MS: u64 = 200;
 /// HUD 低频刷新间隔（毫秒，1–2 Hz）。
 const HUD_REFRESH_INTERVAL_MS: u64 = 500;
+/// 识别执行工作线程数：截图与 OCR 在独立线程完成，避免阻塞运行时 tick 循环。
+const RECOGNITION_WORKERS: usize = 2;
+/// 识别作业有界队列容量；满载时调用方非阻塞重试而不是阻塞 tick。
+const RECOGNITION_QUEUE_CAPACITY: usize = 32;
 /// 方案自动刷新间隔（秒）。
 const PLAN_RELOAD_INTERVAL_SECS: u64 = 2;
 /// 恢复运行后忽略真实用户输入的宽限时间（毫秒），避免“点击继续”本身再次触发暂停。
@@ -124,6 +128,8 @@ pub fn start_runtime(
     );
     let services = Arc::new(
         ExecutionServices::new(input, recognizer, DEFAULT_LEASE_DURATION_MS)
+            .with_threaded_recognition(RECOGNITION_WORKERS, RECOGNITION_QUEUE_CAPACITY)
+            .map_err(|error| format!("初始化识别执行线程失败：{error}"))?
             .with_foreground_guard(WindowsForegroundGuard),
     );
     let manager = RuntimeManager::new(
@@ -133,7 +139,8 @@ pub fn start_runtime(
         Box::new(DesktopWindowSource),
         false,
     )
-    .with_checkpoint_store(checkpoints.clone());
+    .with_checkpoint_store(checkpoints.clone())
+    .with_threaded_executors();
     let shared: SharedRuntime = Arc::new(Mutex::new(manager));
 
     let (intervention_tx, intervention_rx) = mpsc::sync_channel::<InterventionReason>(1);

@@ -1,8 +1,9 @@
 //! 决策层与执行层之间的命令与反馈契约。
 //!
 //! 决策层（playact 行为树）只描述“要做什么”，把命令写入执行世界；
-//! 执行层（[`crate::runtime::ExecutionDriver`]）在 tick 之外消费命令、
-//! 操作租约 / 输入 / 识别，再把结果以反馈写回执行世界。
+//! 执行层（[`crate::runtime::ExecutionDriver`]）消费命令并操作租约 / 输入 / 识别，
+//! 识别作业在独立执行线程（或测试用内联后端）完成，tick 中非阻塞收取 Ack，
+//! 再把结果以反馈写回执行世界。
 
 use legend_coords::MapPoint;
 
@@ -41,6 +42,8 @@ pub enum RuntimeCommand {
 pub enum ExecutionFeedback {
     /// 识别命令已完成；结果快照已写入执行世界的 `snapshot`。
     SnapshotReady,
+    /// 识别命令失败（例如等待执行线程 Ack 超时）；步骤应记为失败并进入重试。
+    RecognizeFailed(String),
     /// 输入批次已完成（成功，或失败原因）。
     InputDone(Result<(), String>),
 }

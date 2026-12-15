@@ -14,6 +14,7 @@ use super::driver::ExecutionServices;
 use super::error::RuntimeError;
 use super::event::{EventBuffer, EventLevel, RuntimeEvent, RuntimeEventKind};
 use super::executor::{InstanceConfig, InstanceExecutor};
+use super::executor_actor::ManagedExecutor;
 use super::instance::{CheckpointKey, Instance, InstanceId, RuntimeCheckpoint, RuntimeStatus};
 use super::recognition::Snapshot;
 use super::scanner::{WindowAssignment, WindowSource, assign_windows};
@@ -46,13 +47,20 @@ impl Default for RuntimeManagerConfig {
     }
 }
 
+/// 实例执行方式：内联同步（默认）或每实例独立执行线程。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExecutorMode {
+    Inline,
+    Threaded,
+}
+
 /// 运行时管理器。
 pub struct RuntimeManager {
     runtime: super::AppRuntime,
     plans: Vec<Plan>,
     services: Arc<ExecutionServices>,
     windows: Box<dyn WindowSource>,
-    executors: HashMap<InstanceId, InstanceExecutor>,
+    executors: HashMap<InstanceId, ManagedExecutor>,
     checkpoints: Arc<dyn CheckpointStore>,
     last_saved_progress: HashMap<InstanceId, RuntimeCheckpoint>,
     bindings: HashMap<InstanceId, WindowAssignment>,
@@ -61,6 +69,7 @@ pub struct RuntimeManager {
     last_scan_ms: Option<i64>,
     next_instance_seq: u64,
     config: RuntimeManagerConfig,
+    executor_mode: ExecutorMode,
 }
 
 /// 异常实例的退避重试记录。
@@ -96,7 +105,17 @@ impl RuntimeManager {
             last_scan_ms: None,
             next_instance_seq: 1,
             config,
+            executor_mode: ExecutorMode::Inline,
         }
+    }
+
+    /// 为每个实例启用独立执行线程（Actor 模型）。
+    ///
+    /// 管理器 `tick` 只投递最新时钟与生命周期控制、非阻塞 drain 结果，
+    /// 截图/OCR 与键鼠注入不再占用服务循环和运行时全局锁。
+    pub fn with_threaded_executors(mut self) -> Self {
+        self.executor_mode = ExecutorMode::Threaded;
+        self
     }
 
     /// 使用指定检查点存储（默认内存存储）。
@@ -196,9 +215,8 @@ impl RuntimeManager {
             view: binding.view,
             seed: self.config.random_seed.wrapping_add(self.next_instance_seq),
         };
-        match InstanceExecutor::new_with_checkpoint(config, Arc::clone(&self.services), None) {
+        match self.create_managed_executor(config, None, key) {
             Ok(executor) => {
-                let executor = executor.with_progress_sink(self.checkpoint_sink(key));
                 self.executors.insert(id.clone(), executor);
             }
             Err(error) => {
@@ -378,7 +396,7 @@ impl RuntimeManager {
     pub fn snapshot(&self, id: &InstanceId) -> Option<Snapshot> {
         self.executors
             .get(id)
-            .and_then(|executor| executor.snapshot().cloned())
+            .and_then(|executor| executor.snapshot())
     }
 
     /// 低频刷新所有运行中实例的 HUD 识别快照（1–2 Hz，仅供界面展示）。
@@ -468,7 +486,7 @@ impl RuntimeManager {
         id: &InstanceId,
         binding: &WindowAssignment,
         resume: Option<RuntimeCheckpoint>,
-    ) -> Result<InstanceExecutor, String> {
+    ) -> Result<ManagedExecutor, String> {
         let plan = self
             .plans
             .iter()
@@ -487,9 +505,27 @@ impl RuntimeManager {
             fingerprint: binding.fingerprint.clone(),
             plan_id: binding.plan_id.clone(),
         };
-        InstanceExecutor::new_with_checkpoint(config, Arc::clone(&self.services), resume)
-            .map(|executor| executor.with_progress_sink(self.checkpoint_sink(key)))
-            .map_err(|error| error.to_string())
+        self.create_managed_executor(config, resume, key)
+    }
+
+    fn create_managed_executor(
+        &self,
+        config: InstanceConfig,
+        resume: Option<RuntimeCheckpoint>,
+        key: CheckpointKey,
+    ) -> Result<ManagedExecutor, String> {
+        let executor = InstanceExecutor::new_with_checkpoint(
+            config,
+            Arc::clone(&self.services),
+            resume,
+        )
+        .map_err(|error| error.to_string())?
+        .with_progress_sink(self.checkpoint_sink(key));
+        match self.executor_mode {
+            ExecutorMode::Inline => Ok(ManagedExecutor::inline(executor)),
+            ExecutorMode::Threaded => ManagedExecutor::spawn(executor)
+                .map_err(|error| format!("实例执行线程启动失败：{error}")),
+        }
     }
 
     /// 为实例构造检查点即时写入回调。
@@ -505,7 +541,7 @@ impl RuntimeManager {
         let Some(mut progress) = self
             .executors
             .get(id)
-            .and_then(|executor| executor.progress().cloned())
+            .and_then(|executor| executor.progress())
         else {
             return;
         };
@@ -661,9 +697,8 @@ impl RuntimeManager {
             view: assignment.view,
             seed: self.config.random_seed.wrapping_add(self.next_instance_seq),
         };
-        match InstanceExecutor::new_with_checkpoint(config, Arc::clone(&self.services), resume) {
+        match self.create_managed_executor(config, resume, key) {
             Ok(executor) => {
-                let executor = executor.with_progress_sink(self.checkpoint_sink(key));
                 let mut instance = Instance::new(
                     id.clone(),
                     assignment.fingerprint.clone(),
@@ -815,22 +850,17 @@ impl RuntimeManager {
         now_ms: i64,
         time_of_day: TimeOfDay,
     ) -> Result<(), String> {
-        let (events, progress) = {
+        let output = {
             let Some(executor) = self.executors.get_mut(id) else {
                 return Ok(());
             };
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let _ = executor.tick(now_ms, time_of_day);
-                (executor.take_events(), executor.progress().cloned())
-            })) {
-                Ok(output) => output,
-                Err(payload) => return Err(panic_message(payload.as_ref())),
-            }
+            executor.tick(now_ms, time_of_day)?;
+            executor.take_output()
         };
-        for event in events {
+        for event in output.events {
             self.events.push(event);
         }
-        if let Some(progress) = progress {
+        if let Some(progress) = output.progress {
             let key = if let Some(instance) = self.runtime.instance_mut(id) {
                 instance.progress = Some(progress.clone());
                 Some(CheckpointKey {
@@ -846,6 +876,9 @@ impl RuntimeManager {
                 self.checkpoints.save(&key, &progress);
                 self.last_saved_progress.insert(id.clone(), progress);
             }
+        }
+        if let Some(reason) = output.error {
+            return Err(reason);
         }
         Ok(())
     }
@@ -942,10 +975,8 @@ impl RuntimeManager {
                 view: binding.view,
                 seed: self.config.random_seed.wrapping_add(self.next_instance_seq),
             };
-            match InstanceExecutor::new_with_checkpoint(config, Arc::clone(&self.services), resume)
-            {
+            match self.create_managed_executor(config, resume, key) {
                 Ok(executor) => {
-                    let executor = executor.with_progress_sink(self.checkpoint_sink(key));
                     self.executors.insert(id.clone(), executor);
                     let _ = self.transition_instance(&id, InstanceState::Starting, now_ms);
                     let _ = self.transition_instance(&id, InstanceState::Running, now_ms);
@@ -1005,20 +1036,12 @@ impl RuntimeManager {
     }
 }
 
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
-    if let Some(message) = payload.downcast_ref::<&str>() {
-        (*message).to_string()
-    } else if let Some(message) = payload.downcast_ref::<String>() {
-        message.clone()
-    } else {
-        "未知 panic".to_string()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::thread::ThreadId;
+    use std::time::{Duration, Instant};
 
     use legend_coords::ScreenPoint;
 
@@ -1351,6 +1374,267 @@ mod tests {
             .into_iter()
             .map(|event| event.kind)
             .collect()
+    }
+
+    struct Gate {
+        open: Mutex<bool>,
+        condvar: Condvar,
+    }
+
+    impl Gate {
+        fn new() -> Self {
+            Self {
+                open: Mutex::new(false),
+                condvar: Condvar::new(),
+            }
+        }
+
+        fn open(&self) {
+            *self.open.lock().expect("锁可用") = true;
+            self.condvar.notify_all();
+        }
+
+        fn wait_open(&self, timeout: Duration) -> bool {
+            let deadline = Instant::now() + timeout;
+            let mut open = self.open.lock().expect("锁可用");
+            while !*open {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return false;
+                }
+                let (guard, _) = self
+                    .condvar
+                    .wait_timeout(open, remaining)
+                    .expect("等待条件变量");
+                open = guard;
+            }
+            true
+        }
+
+        fn wait_until_open(&self) {
+            let mut open = self.open.lock().expect("锁可用");
+            while !*open {
+                open = self.condvar.wait(open).expect("等待条件变量");
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    struct BlockingInput {
+        clicks: Arc<Mutex<Vec<ThreadId>>>,
+        started: Arc<Gate>,
+        release: Arc<Gate>,
+    }
+
+    impl BlockingInput {
+        fn new() -> Self {
+            Self {
+                clicks: Arc::new(Mutex::new(Vec::new())),
+                started: Arc::new(Gate::new()),
+                release: Arc::new(Gate::new()),
+            }
+        }
+    }
+
+    impl crate::runtime::InputDriver for BlockingInput {
+        fn click(&self, _point: ScreenPoint) -> Result<(), String> {
+            self.clicks
+                .lock()
+                .expect("锁可用")
+                .push(std::thread::current().id());
+            self.started.open();
+            self.release.wait_until_open();
+            Ok(())
+        }
+
+        fn key(&self, _key: &str, _pressed: bool) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn mouse_button(&self, _button: MouseButton, _pressed: bool) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    struct PanicSnapshot;
+
+    impl SnapshotRecognizer for PanicSnapshot {
+        fn snapshot(
+            &self,
+            _plan: &Plan,
+            _template_id: &crate::plan::TemplateId,
+            _items: &[crate::plan::RecognitionItemId],
+            _window_handle: &str,
+            _window_fingerprint: &str,
+            _history: &mut RecognitionHistory,
+            _now_ms: i64,
+        ) -> Snapshot {
+            panic!("执行线程识别崩溃");
+        }
+    }
+
+    fn threaded_manager(
+        plans: Vec<Plan>,
+        windows: Vec<RuntimeWindow>,
+        services: Arc<ExecutionServices>,
+        master_switch: bool,
+    ) -> (RuntimeManager, TestWindows) {
+        let windows = TestWindows::new(windows);
+        let manager = RuntimeManager::new(
+            RuntimeManagerConfig::default(),
+            plans,
+            services,
+            Box::new(windows.clone()),
+            master_switch,
+        )
+        .with_threaded_executors();
+        (manager, windows)
+    }
+
+    fn wait_for<F>(manager: &mut RuntimeManager, mut predicate: F) -> bool
+    where
+        F: FnMut(&mut RuntimeManager) -> bool,
+    {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let start = Instant::now();
+        while Instant::now() < deadline {
+            let now_ms = start.elapsed().as_millis() as i64;
+            manager.tick(now_ms, noon());
+            if predicate(manager) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
+    #[test]
+    fn threaded_executor_runs_steps_off_tick_thread_without_blocking_manager_tick() {
+        let input = BlockingInput::new();
+        let snapshot = PlayerSnapshot::new();
+        let services = Arc::new(ExecutionServices::new(
+            input.clone(),
+            snapshot,
+            crate::runtime::DEFAULT_LEASE_DURATION_MS,
+        ));
+        let (mut manager, _windows) = threaded_manager(
+            vec![plan_with("Mir2", click_step(None))],
+            vec![runtime_window("A", "Mir2.exe", "0x1")],
+            services,
+            true,
+        );
+        let main_thread = std::thread::current().id();
+
+        let first_tick = Instant::now();
+        manager.tick(0, noon());
+        assert!(
+            first_tick.elapsed() < Duration::from_millis(300),
+            "manager.tick 不得同步等待实例执行"
+        );
+        assert!(
+            input.started.wait_open(Duration::from_secs(2)),
+            "实例执行线程应开始执行步骤"
+        );
+        let second_tick = Instant::now();
+        manager.tick(50, noon());
+        assert!(
+            second_tick.elapsed() < Duration::from_millis(300),
+            "实例执行线程阻塞在输入注入时 manager.tick 仍不得阻塞"
+        );
+
+        input.release.open();
+        assert!(
+            wait_for(&mut manager, |manager| kinds(manager).iter().any(|kind| matches!(
+                kind,
+                RuntimeEventKind::StepSucceeded { .. } | RuntimeEventKind::RoundSettled { .. }
+            ))),
+            "实例执行完成后事件应回到管理器"
+        );
+        let threads = input.clicks.lock().expect("锁可用").clone();
+        assert!(!threads.is_empty(), "应记录到输入注入");
+        assert!(
+            threads.iter().all(|thread| *thread != main_thread),
+            "输入注入必须在实例执行线程完成"
+        );
+        assert!(
+            manager.snapshot(&InstanceId::from("i-1")).is_some(),
+            "执行线程应发布识别快照"
+        );
+    }
+
+    #[test]
+    fn threaded_executor_publishes_progress_events_and_stops_cleanly() {
+        let input = RecordingInput::new();
+        let snapshot = PlayerSnapshot::new();
+        let services = Arc::new(ExecutionServices::new(
+            input.clone(),
+            snapshot,
+            crate::runtime::DEFAULT_LEASE_DURATION_MS,
+        ));
+        let (mut manager, _windows) = threaded_manager(
+            vec![plan_with("Mir2", click_step(None))],
+            vec![runtime_window("A", "Mir2.exe", "0x1")],
+            services,
+            true,
+        );
+
+        assert!(wait_for(&mut manager, |manager| kinds(manager)
+            .iter()
+            .any(|kind| matches!(kind, RuntimeEventKind::RoundSettled { .. }))));
+        let status = manager.status();
+        assert_eq!(status.instances[0].state, InstanceState::Running);
+        assert!(
+            status.instances[0].progress.is_some(),
+            "执行线程进度应回写实例状态"
+        );
+        let id = InstanceId::from("i-1");
+        assert!(manager.snapshot(&id).is_some());
+
+        manager.refresh_hud_snapshots(12_345);
+        assert!(
+            wait_for(&mut manager, |manager| manager
+                .snapshot(&id)
+                .is_some_and(|snapshot| snapshot.captured_at_ms == 12_345)),
+            "HUD 刷新控制消息应驱动执行线程并发布最新快照"
+        );
+
+        manager.stop_instance(&id, 1_000).expect("停止实例");
+        assert_eq!(manager.status().instances[0].state, InstanceState::Idle);
+        assert!(manager.executors.is_empty(), "停止后应卸载执行线程句柄");
+    }
+
+    #[test]
+    fn threaded_executor_panic_is_isolated_and_reported_to_manager() {
+        let input = RecordingInput::new();
+        let services = Arc::new(ExecutionServices::new(
+            input,
+            PanicSnapshot,
+            crate::runtime::DEFAULT_LEASE_DURATION_MS,
+        ));
+        let (mut manager, _windows) = threaded_manager(
+            vec![plan_with("Mir2", click_step(None))],
+            vec![runtime_window("A", "Mir2.exe", "0x1")],
+            services,
+            true,
+        );
+
+        assert!(
+            wait_for(&mut manager, |manager| manager
+                .status()
+                .instances
+                .first()
+                .is_some_and(|instance| instance.state == InstanceState::Abnormal)),
+            "执行线程 panic 应被隔离并让实例进入异常态"
+        );
+        let events = manager.events();
+        assert!(
+            events.iter().any(|event| matches!(
+                &event.kind,
+                RuntimeEventKind::Notification { message, .. }
+                    if message.contains("执行异常")
+            )),
+            "应记录异常通知: {events:?}"
+        );
     }
 
     #[test]

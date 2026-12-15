@@ -1,24 +1,32 @@
 //! 执行驱动：消费决策层命令，独占租约 / 输入 / 识别资源并把结果写回世界。
 //!
-//! 决策层（行为树）只输出 [`RuntimeCommand`]；本模块在 tick 之外执行命令：
-//! 识别命令同步取快照并写回世界；输入命令解析坐标、申请步骤级前台租约、
-//! 注入键鼠、释放租约，然后把 [`ExecutionFeedback`] 写回世界。
+//! 决策层（行为树）只输出 [`RuntimeCommand`]；本模块负责命令执行：
+//! 识别命令提交到识别作业调度中心（内联后端或执行线程池），tick 中仅非阻塞
+//! poll Ack 并写回快照/反馈；驱动内部的停稳与切图观测同样拆成异步作业状态机。
+//! 输入命令解析坐标、申请步骤级前台租约、注入键鼠、释放租约，
+//! 然后把 [`ExecutionFeedback`] 写回世界。
 
 use std::sync::{Arc, Mutex};
 
 use legend_coords::{CoordinateMapper, InternalPoint, MapPoint, ScreenPoint, ViewContext};
 
-use crate::plan::{InputEvent, Point, RecognitionItemId, TemplateId};
+use crate::plan::{InputEvent, Point, RECOGNITION_ITEMS, RecognitionItemId, TemplateId};
 
 use super::command::{ExecutionFeedback, RuntimeCommand};
 use super::instance::InstanceId;
-use super::recognition::Snapshot;
+use super::recognition::{RecognitionHistory, Snapshot};
+use super::recognition_jobs::{
+    RecognitionAck, RecognitionHub, RecognitionLane, RecognitionRequest,
+};
 use super::recognizer::SnapshotRecognizer;
 use super::scheduler::{ForegroundScheduler, LeaseDecision, LeaseRequest, LeaseStep};
 use super::world::{ExecutionWorld, snapshot_position};
 
 /// 默认步骤级租约上限（毫秒）。
 pub const DEFAULT_LEASE_DURATION_MS: i64 = 5_000;
+
+/// 单次识别作业的最长等待时间（毫秒）；超时后按识别失败处理，避免步骤无限等待。
+pub const DEFAULT_RECOGNITION_TIMEOUT_MS: i64 = 15_000;
 
 /// 传送环节：目标距离大于该值（地图格）时先自动寻路靠近，进入 4 格后执行原步骤动作。
 pub const TRANSFER_APPROACH_DISTANCE: f64 = 4.0;
@@ -123,7 +131,11 @@ pub struct ExecutionServices {
     /// 键鼠输入注入。
     pub input: Box<dyn InputDriver>,
     /// 决策点识别来源。
-    pub recognizer: Box<dyn SnapshotRecognizer>,
+    pub recognizer: Arc<dyn SnapshotRecognizer>,
+    /// 识别作业调度中心（有界队列 + 执行线程 / 内联后端）。
+    pub recognition: RecognitionHub,
+    /// 单次识别作业等待 Ack 的超时时间（毫秒）。
+    pub recognition_timeout_ms: i64,
     /// 步骤级租约上限（毫秒）。
     pub lease_duration_ms: i64,
     /// 可选的前台窗口保护。
@@ -132,15 +144,22 @@ pub struct ExecutionServices {
 
 impl ExecutionServices {
     /// 用输入驱动、识别来源与租约上限构造共享资源。
+    ///
+    /// 默认为同步内联识别后端，保持测试与虚拟时钟下的确定性；
+    /// 生产环境可通过 [`Self::with_threaded_recognition`] 切换为执行线程池。
     pub fn new(
         input: impl InputDriver + 'static,
         recognizer: impl SnapshotRecognizer + 'static,
         lease_duration_ms: i64,
     ) -> Self {
+        let recognizer: Arc<dyn SnapshotRecognizer> = Arc::new(recognizer);
+        let recognition = RecognitionHub::inline(Arc::clone(&recognizer));
         Self {
             scheduler: Mutex::new(ForegroundScheduler::new()),
             input: Box::new(input),
-            recognizer: Box::new(recognizer),
+            recognizer,
+            recognition,
+            recognition_timeout_ms: DEFAULT_RECOGNITION_TIMEOUT_MS,
             lease_duration_ms,
             foreground: None,
         }
@@ -149,6 +168,26 @@ impl ExecutionServices {
     /// 挂载前台窗口保护。
     pub fn with_foreground_guard(mut self, guard: impl ForegroundGuard + 'static) -> Self {
         self.foreground = Some(Box::new(guard));
+        self
+    }
+
+    /// 切换为有界队列 + 固定工作线程池识别执行方式；`submit` 不阻塞调用线程。
+    pub fn with_threaded_recognition(
+        mut self,
+        workers: usize,
+        queue_capacity: usize,
+    ) -> Result<Self, String> {
+        self.recognition = RecognitionHub::threaded(
+            Arc::clone(&self.recognizer),
+            workers,
+            queue_capacity,
+        )?;
+        Ok(self)
+    }
+
+    /// 挂载自定义识别调度后端（测试可控异步场景使用）。
+    pub fn with_recognition_hub(mut self, hub: RecognitionHub) -> Self {
+        self.recognition = hub;
         self
     }
 }
@@ -239,6 +278,57 @@ struct StopWait {
     next_poll_ms: Option<i64>,
 }
 
+/// 驱动内部识别请求用途：用于分流 Ack 并决定结果写回方式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecognitionKind {
+    /// 行为树发出的 Recognize 命令：写回快照、历史、当前模板并回写 SnapshotReady。
+    Command,
+    /// 停稳/切图/挂机恢复等内部刷新决策快照：写回快照与历史，不产生反馈。
+    Refresh(RefreshPurpose),
+    /// 人物坐标观测：只更新估算位置/识别状态，结果交给对应调用点。
+    Position(PositionPurpose),
+}
+
+/// 内部决策快照刷新的来源。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefreshPurpose {
+    AwaitStop,
+    StageMap,
+    AutoGrind,
+}
+
+/// 人物坐标观测的调用点。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PositionPurpose {
+    RecoveryCheck,
+    TransferSettle,
+    AwaitStop,
+    RecoveryPoll,
+}
+
+/// 等待提交或等待 Ack 的识别作业（每实例单飞）。
+struct InFlightRecognition {
+    job_id: Option<u64>,
+    kind: RecognitionKind,
+    template_id: TemplateId,
+    items: Vec<RecognitionItemId>,
+    history: RecognitionHistory,
+    requested_at_ms: i64,
+}
+
+/// 尚未开始执行的识别命令（前一个识别作业未结束时暂存）。
+struct QueuedRecognize {
+    template_id: TemplateId,
+    items: Vec<RecognitionItemId>,
+    requested_at_ms: i64,
+}
+
+/// 人物坐标观测结果：尚未返回或已就绪。
+enum PositionProbe {
+    Pending,
+    Ready(Option<MapPoint>),
+}
+
 /// 每实例一个的执行驱动：持有共享资源与待执行输入批次。
 pub struct ExecutionDriver {
     services: Arc<ExecutionServices>,
@@ -249,6 +339,11 @@ pub struct ExecutionDriver {
     retry_position_before_recovery: bool,
     map_transition_pending: bool,
     random_state: u64,
+    recognition: Option<InFlightRecognition>,
+    queued_recognize: Option<QueuedRecognize>,
+    position_result: Option<(PositionPurpose, Option<MapPoint>)>,
+    refresh_done: Option<RefreshPurpose>,
+    recognition_epoch: u64,
 }
 
 impl ExecutionDriver {
@@ -273,6 +368,11 @@ impl ExecutionDriver {
             retry_position_before_recovery: false,
             map_transition_pending: false,
             random_state,
+            recognition: None,
+            queued_recognize: None,
+            position_result: None,
+            refresh_done: None,
+            recognition_epoch: 1,
         }
     }
 
@@ -285,13 +385,18 @@ impl ExecutionDriver {
             .and_then(|mut scheduler| scheduler.tick(now_ms))
     }
 
-    /// 推进挂起的输入批次：租约可用时注入并释放，否则保持等待。
-    /// 返回本次是否推进了执行（产生反馈或完成输入）。
+    /// 推进一帧：先非阻塞收取识别 Ack，再尝试执行挂起的输入批次。
+    /// 返回本次是否推进了执行（处理了有效 Ack、产生反馈或完成输入）。
     pub fn advance(&mut self, world: &mut ExecutionWorld, now_ms: i64) -> bool {
-        self.run_pending_input(world, now_ms)
+        let recognized = self.poll_recognition(world, now_ms);
+        let input_progressed = self.run_pending_input(world, now_ms);
+        recognized || input_progressed
     }
 
     /// 消费决策层本帧发出的命令；返回是否立即推进了执行。
+    ///
+    /// 识别命令只提交到调度中心并在后续 `poll_recognition` 中非阻塞收取 Ack，
+    /// 输入命令仍保持现有的同步注入语义。
     pub fn submit(
         &mut self,
         commands: Vec<RuntimeCommand>,
@@ -302,7 +407,7 @@ impl ExecutionDriver {
         for command in commands {
             match command {
                 RuntimeCommand::Recognize { template_id, items } => {
-                    self.execute_recognize(world, &template_id, &items, now_ms);
+                    self.begin_command_recognize(world, template_id, items, now_ms);
                     progressed = true;
                 }
                 RuntimeCommand::InjectInput {
@@ -344,13 +449,14 @@ impl ExecutionDriver {
         progressed
     }
 
-    /// 取消挂起批次与实例的排队 / 持有租约（停止或冻结时调用）。
+    /// 取消挂起批次与实例的排队 / 持有租约（停止、冻结或回退时调用）。
     pub fn cancel(&mut self, instance_id: &InstanceId, now_ms: i64) {
         self.pending_input = None;
         self.allow_position_jump = false;
         self.position_jump_candidate = None;
         self.retry_position_before_recovery = false;
         self.map_transition_pending = false;
+        self.invalidate_recognitions();
         if let Ok(mut scheduler) = self.services.scheduler.lock() {
             scheduler.cancel(instance_id, now_ms);
         }
@@ -361,82 +467,291 @@ impl ExecutionDriver {
         self.retry_position_before_recovery = true;
     }
 
-    /// 暂停执行：取消实例的排队 / 持有租约，但保留挂起输入批次供解冻后继续。
+    /// 暂停执行：取消实例的排队 / 持有租约并丢弃在途识别，但保留挂起输入批次供解冻后继续。
     pub fn suspend(&mut self, instance_id: &InstanceId, now_ms: i64) {
+        self.invalidate_recognitions();
         if let Ok(mut scheduler) = self.services.scheduler.lock() {
             scheduler.cancel(instance_id, now_ms);
         }
     }
 
-    /// HUD 低频刷新：按模板批量识别识别项，返回新快照但不改写决策层的执行世界。
-    pub fn recognize_hud(
+    /// 窗口句柄变化：保留当前识别请求并用新窗口句柄重新提交，旧代次 Ack 将被丢弃。
+    pub(super) fn window_changed(&mut self) {
+        self.recognition_epoch = self.recognition_epoch.wrapping_add(1);
+        if let Some(rec) = self.recognition.as_mut() {
+            rec.job_id = None;
+        }
+        self.position_result = None;
+        self.refresh_done = None;
+    }
+
+    /// 丢弃当前在途决策识别（例如轮次边界条件变化，不再需要本次地图识别）。
+    pub(super) fn discard_recognition(&mut self) {
+        self.invalidate_recognitions();
+    }
+
+    fn invalidate_recognitions(&mut self) {
+        self.recognition_epoch = self.recognition_epoch.wrapping_add(1);
+        self.recognition = None;
+        self.queued_recognize = None;
+        self.position_result = None;
+        self.refresh_done = None;
+    }
+
+    /// 把识别命令放入单飞槽；若已有识别在途则暂存，当前识别结束后再启动。
+    fn begin_command_recognize(
         &mut self,
-        world: &mut ExecutionWorld,
-        template_id: &TemplateId,
-        now_ms: i64,
-    ) -> Snapshot {
-        let ExecutionWorld {
-            plan,
-            recognition,
-            window_handle,
-            window_fingerprint,
-            ..
-        } = world;
-        self.services.recognizer.snapshot(
-            plan.as_ref(),
-            template_id,
-            &crate::plan::RECOGNITION_ITEMS,
-            window_handle,
-            window_fingerprint,
-            recognition,
-            now_ms,
-        )
-    }
-
-    /// 执行识别命令：按模板批量识别并把快照写入执行世界。
-    fn execute_recognize(
-        &self,
-        world: &mut ExecutionWorld,
-        template_id: &TemplateId,
-        items: &[RecognitionItemId],
+        world: &ExecutionWorld,
+        template_id: TemplateId,
+        items: Vec<RecognitionItemId>,
         now_ms: i64,
     ) {
-        self.recognize_into_world(world, template_id, items, now_ms);
-        world.set_feedback(ExecutionFeedback::SnapshotReady);
-    }
-
-    /// 批量识别并写入执行世界，但不产生执行反馈。
-    fn recognize_into_world(
-        &self,
-        world: &mut ExecutionWorld,
-        template_id: &TemplateId,
-        items: &[RecognitionItemId],
-        now_ms: i64,
-    ) {
-        let snapshot = {
-            let ExecutionWorld {
-                plan,
-                recognition,
-                window_handle,
-                window_fingerprint,
-                ..
-            } = world;
-            self.services.recognizer.snapshot(
-                plan.as_ref(),
+        if self.recognition.is_some() {
+            self.queued_recognize = Some(QueuedRecognize {
                 template_id,
                 items,
-                window_handle,
-                window_fingerprint,
-                recognition,
-                now_ms,
-            )
-        };
-        world.active_template_id = Some(template_id.clone());
-        world.ingest_snapshot(snapshot);
+                requested_at_ms: now_ms,
+            });
+            return;
+        }
+        self.start_recognition(
+            world,
+            RecognitionKind::Command,
+            template_id,
+            items,
+            world.recognition.clone(),
+            now_ms,
+        );
     }
 
-    /// 停稳等待结束后重新识别决策快照，确保下一步使用点击/传送后的最新地图与坐标。
-    pub(super) fn refresh_decision_snapshot(&self, world: &mut ExecutionWorld, now_ms: i64) {
+    fn start_recognition(
+        &mut self,
+        world: &ExecutionWorld,
+        kind: RecognitionKind,
+        template_id: TemplateId,
+        items: Vec<RecognitionItemId>,
+        history: RecognitionHistory,
+        requested_at_ms: i64,
+    ) {
+        self.recognition = Some(InFlightRecognition {
+            job_id: None,
+            kind,
+            template_id,
+            items,
+            history,
+            requested_at_ms,
+        });
+        let _ = self.dispatch_recognition(world);
+    }
+
+    /// 尝试把尚未提交的当前识别请求发送到调度中心；队列满时不阻塞并留待下次重试。
+    fn dispatch_recognition(&mut self, world: &ExecutionWorld) -> bool {
+        let epoch = self.recognition_epoch;
+        let Some(rec) = self.recognition.as_mut() else {
+            return false;
+        };
+        if rec.job_id.is_some() {
+            return true;
+        }
+        let request = RecognitionRequest {
+            lane: RecognitionLane::Decision,
+            instance_id: world.instance_id.clone(),
+            epoch,
+            plan: Arc::clone(&world.plan),
+            template_id: rec.template_id.clone(),
+            items: rec.items.clone(),
+            window_handle: world.window_handle.clone(),
+            window_fingerprint: world.window_fingerprint.clone(),
+            history: rec.history.clone(),
+            requested_at_ms: rec.requested_at_ms,
+        };
+        match self.services.recognition.submit(request) {
+            Ok(job_id) => {
+                rec.job_id = Some(job_id);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// 非阻塞收取决策通道 Ack：写回快照/反馈/坐标观测结果；返回是否处理了有效 Ack。
+    pub(super) fn poll_recognition(
+        &mut self,
+        world: &mut ExecutionWorld,
+        now_ms: i64,
+    ) -> bool {
+        if self.recognition.is_none()
+            && let Some(queued) = self.queued_recognize.take()
+        {
+            self.recognition = Some(InFlightRecognition {
+                job_id: None,
+                kind: RecognitionKind::Command,
+                template_id: queued.template_id,
+                items: queued.items,
+                history: world.recognition.clone(),
+                requested_at_ms: queued.requested_at_ms,
+            });
+        }
+        if self
+            .recognition
+            .as_ref()
+            .is_some_and(|rec| rec.job_id.is_none())
+        {
+            let _ = self.dispatch_recognition(world);
+        }
+        loop {
+            let Some(ack) = self
+                .services
+                .recognition
+                .try_recv(&world.instance_id, RecognitionLane::Decision)
+            else {
+                break;
+            };
+            let Some(rec) = self.recognition.as_ref() else {
+                continue;
+            };
+            if rec.job_id != Some(ack.job_id) || ack.epoch != self.recognition_epoch {
+                continue;
+            }
+            let kind = rec.kind;
+            let template_id = rec.template_id.clone();
+            self.recognition = None;
+            match kind {
+                RecognitionKind::Command => {
+                    world.recognition = ack.history;
+                    world.active_template_id = Some(template_id);
+                    world.ingest_snapshot(ack.snapshot);
+                    world.set_feedback(ExecutionFeedback::SnapshotReady);
+                }
+                RecognitionKind::Refresh(purpose) => {
+                    world.recognition = ack.history;
+                    world.active_template_id = Some(template_id);
+                    world.ingest_snapshot(ack.snapshot);
+                    self.refresh_done = Some(purpose);
+                }
+                RecognitionKind::Position(purpose) => {
+                    let result = self.resolve_observed_position(world, &ack.snapshot);
+                    if purpose == PositionPurpose::RecoveryCheck {
+                        self.retry_position_before_recovery = false;
+                    }
+                    self.position_result = Some((purpose, result));
+                }
+            }
+            return true;
+        }
+        let timed_out = self.recognition.as_ref().is_some_and(|rec| {
+            now_ms.saturating_sub(rec.requested_at_ms) >= self.services.recognition_timeout_ms
+        });
+        if timed_out {
+            let rec = self.recognition.take().expect("已检查在途识别");
+            match rec.kind {
+                RecognitionKind::Command => {
+                    world.set_feedback(ExecutionFeedback::RecognizeFailed(format!(
+                        "识别超时（{}ms）",
+                        self.services.recognition_timeout_ms
+                    )));
+                }
+                RecognitionKind::Refresh(purpose) => {
+                    self.refresh_done = Some(purpose);
+                }
+                RecognitionKind::Position(purpose) => {
+                    if purpose == PositionPurpose::RecoveryCheck {
+                        self.retry_position_before_recovery = false;
+                    }
+                    world.position_recognized = false;
+                    self.position_result = Some((purpose, None));
+                }
+            }
+            return true;
+        }
+        false
+    }
+
+    /// 当前配置的单次识别超时时间（毫秒）。
+    pub(super) fn recognition_timeout_ms(&self) -> i64 {
+        self.services.recognition_timeout_ms
+    }
+
+    /// 提交 HUD 快照识别作业到独立通道，不阻塞 tick。
+    pub(super) fn submit_hud_recognition(
+        &self,
+        world: &ExecutionWorld,
+        template_id: &TemplateId,
+        history: RecognitionHistory,
+        now_ms: i64,
+        epoch: u64,
+    ) -> Result<u64, String> {
+        self.services.recognition.submit(RecognitionRequest {
+            lane: RecognitionLane::Hud,
+            instance_id: world.instance_id.clone(),
+            epoch,
+            plan: Arc::clone(&world.plan),
+            template_id: template_id.clone(),
+            items: RECOGNITION_ITEMS.to_vec(),
+            window_handle: world.window_handle.clone(),
+            window_fingerprint: world.window_fingerprint.clone(),
+            history,
+            requested_at_ms: now_ms,
+        })
+    }
+
+    /// 非阻塞收取当前窗口指纹下的 HUD 识别 Ack。
+    pub(super) fn try_recv_hud_recognition(
+        &self,
+        world: &ExecutionWorld,
+    ) -> Option<RecognitionAck> {
+        loop {
+            let ack = self
+                .services
+                .recognition
+                .try_recv(&world.instance_id, RecognitionLane::Hud)?;
+            if ack.snapshot.window_fingerprint == world.window_fingerprint {
+                return Some(ack);
+            }
+        }
+    }
+
+    /// 挂机恢复后刷新决策快照：返回 true 表示刷新完成（或无需刷新），false 表示等待 Ack。
+    pub(super) fn refresh_decision_snapshot_after_auto_grind(
+        &mut self,
+        world: &mut ExecutionWorld,
+        now_ms: i64,
+    ) -> bool {
+        self.poll_or_start_refresh(world, now_ms, RefreshPurpose::AutoGrind)
+    }
+
+    /// 当前是否存在指定用途的刷新作业（在途或已完成待消费）。
+    fn has_refresh_tracked(&self, purpose: RefreshPurpose) -> bool {
+        self.refresh_done == Some(purpose)
+            || matches!(
+                &self.recognition,
+                Some(rec) if rec.kind == RecognitionKind::Refresh(purpose)
+            )
+    }
+
+    /// 请求/推进一次内部决策快照刷新；返回 true 表示刷新结果已写回世界并消费完成。
+    fn poll_or_start_refresh(
+        &mut self,
+        world: &mut ExecutionWorld,
+        now_ms: i64,
+        purpose: RefreshPurpose,
+    ) -> bool {
+        if self.refresh_done == Some(purpose) {
+            self.refresh_done = None;
+            return true;
+        }
+        if let Some(rec) = &self.recognition {
+            if rec.kind == RecognitionKind::Refresh(purpose) {
+                self.poll_recognition(world, now_ms);
+                if self.refresh_done == Some(purpose) {
+                    self.refresh_done = None;
+                    return true;
+                }
+                return false;
+            }
+            self.poll_recognition(world, now_ms);
+            return false;
+        }
         let template_id = world.active_template_id.clone().or_else(|| {
             world
                 .plan
@@ -444,14 +759,22 @@ impl ExecutionDriver {
                 .map(|template| template.id.clone())
         });
         let Some(template_id) = template_id else {
-            return;
+            return true;
         };
-        self.recognize_into_world(
+        self.start_recognition(
             world,
-            &template_id,
-            &crate::plan::RECOGNITION_ITEMS,
+            RecognitionKind::Refresh(purpose),
+            template_id,
+            RECOGNITION_ITEMS.to_vec(),
+            world.recognition.clone(),
             now_ms,
         );
+        self.poll_recognition(world, now_ms);
+        if self.refresh_done == Some(purpose) {
+            self.refresh_done = None;
+            return true;
+        }
+        false
     }
 
     /// 尝试执行挂起的输入批次：先解析坐标，再申请租约并注入。
@@ -642,8 +965,10 @@ impl ExecutionDriver {
         if let Some(action) = self.plan_await_stop(world, now_ms) {
             return Ok(action);
         }
-        if awaited_stop {
-            self.refresh_decision_snapshot(world, now_ms);
+        if awaited_stop || self.has_refresh_tracked(RefreshPurpose::AwaitStop) {
+            if !self.poll_or_start_refresh(world, now_ms, RefreshPurpose::AwaitStop) {
+                return Ok(ActionPlan::Wait);
+            }
         }
         if let Some(action) = self.check_stage_map(pending, world, now_ms, awaited_stop)? {
             return Ok(action);
@@ -658,9 +983,15 @@ impl ExecutionDriver {
             && pending.position_recovery.is_none()
             && self.retry_position_before_recovery
         {
-            self.retry_position_before_recovery = false;
-            if self.observe_position(world, now_ms).is_some() {
-                should_recover = false;
+            match self.observe_position_step(world, now_ms, PositionPurpose::RecoveryCheck) {
+                PositionProbe::Pending => return Ok(ActionPlan::Wait),
+                PositionProbe::Ready(Some(_)) => {
+                    self.retry_position_before_recovery = false;
+                    should_recover = false;
+                }
+                PositionProbe::Ready(None) => {
+                    self.retry_position_before_recovery = false;
+                }
             }
         }
         if should_recover
@@ -692,7 +1023,14 @@ impl ExecutionDriver {
                 }
                 // 人物停稳判定：至少连续两次识别到相同坐标，再执行下一步操作，
                 // 避免移动中识别模糊导致误判位置或误触发障碍绕行。
-                let observed = self.observe_position(world, now_ms);
+                let observed = match self.observe_position_step(
+                    world,
+                    now_ms,
+                    PositionPurpose::TransferSettle,
+                ) {
+                    PositionProbe::Pending => return Ok(ActionPlan::Wait),
+                    PositionProbe::Ready(observed) => observed,
+                };
                 if observed.is_some() {
                     // 目标地图坐标固定；人物移动导致镜头变化时，按最新位置重新投影目标标记。
                     self.mark_transfer_target(world, target);
@@ -879,8 +1217,26 @@ impl ExecutionDriver {
             }
             return Ok(Some(ActionPlan::Wait));
         }
-        if waiting {
-            self.refresh_decision_snapshot(world, now_ms);
+        if waiting && !self.poll_or_start_refresh(world, now_ms, RefreshPurpose::StageMap) {
+            if pending
+                .map_wait_started_at
+                .is_some_and(|started| now_ms.saturating_sub(started) >= STAGE_MAP_WAIT_TIMEOUT_MS)
+            {
+                let current = world
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snapshot| match snapshot.get(RecognitionItemId::CurrentMap) {
+                        Some(super::recognition::RecognitionResult::Text { value }) => {
+                            Some(value.clone())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| "未知".to_string());
+                return Err(format!(
+                    "地图未切换：当前地图「{current}」，环节要求地图「{required}」"
+                ));
+            }
+            return Ok(Some(ActionPlan::Wait));
         }
         let current = world
             .snapshot
@@ -955,8 +1311,12 @@ impl ExecutionDriver {
             self.await_stop = Some(wait);
             return Some(ActionPlan::Wait);
         }
-        match self.observe_position(world, now_ms) {
-            Some(actual) => {
+        match self.observe_position_step(world, now_ms, PositionPurpose::AwaitStop) {
+            PositionProbe::Pending => {
+                self.await_stop = Some(wait);
+                Some(ActionPlan::Wait)
+            }
+            PositionProbe::Ready(Some(actual)) => {
                 if wait.last_position == Some(actual) {
                     let same_since = wait.same_since_ms.unwrap_or(now_ms);
                     if now_ms.saturating_sub(same_since) >= ACTION_STOP_CONFIRM_MS {
@@ -978,7 +1338,7 @@ impl ExecutionDriver {
                 self.await_stop = Some(wait);
                 Some(ActionPlan::Wait)
             }
-            None if elapsed >= ACTION_STOP_TIMEOUT_MS => {
+            PositionProbe::Ready(None) if elapsed >= ACTION_STOP_TIMEOUT_MS => {
                 let step_label = transfer_step_label(world);
                 world.emit(
                     now_ms,
@@ -989,7 +1349,7 @@ impl ExecutionDriver {
                 );
                 None
             }
-            None => {
+            PositionProbe::Ready(None) => {
                 wait.next_poll_ms = Some(now_ms.saturating_add(TRANSFER_SETTLE_POLL_MS));
                 self.await_stop = Some(wait);
                 Some(ActionPlan::Wait)
@@ -1028,7 +1388,14 @@ impl ExecutionDriver {
             {
                 return Ok(Some(ActionPlan::Wait));
             }
-            let observed = self.observe_position(world, now_ms);
+            let observed = match self.observe_position_step(
+                world,
+                now_ms,
+                PositionPurpose::RecoveryPoll,
+            ) {
+                PositionProbe::Pending => return Ok(Some(ActionPlan::Wait)),
+                PositionProbe::Ready(observed) => observed,
+            };
             if let Some(actual) = observed {
                 let same = recovery.last_position == Some(actual);
                 let same_origin = recovery.origin == Some(actual);
@@ -1178,32 +1545,63 @@ impl ExecutionDriver {
         }
     }
 
-    /// 传送寻路期间刷新人物坐标；识别失败返回 `None`，由调用方沿用估算位置。
-    fn observe_position(&mut self, world: &mut ExecutionWorld, now_ms: i64) -> Option<MapPoint> {
+    /// 发起或推进一次人物坐标观测；等待 Ack 时返回 `Pending`，绝不阻塞。
+    fn observe_position_step(
+        &mut self,
+        world: &mut ExecutionWorld,
+        now_ms: i64,
+        purpose: PositionPurpose,
+    ) -> PositionProbe {
+        if let Some((stored_purpose, result)) = self.position_result.take() {
+            if stored_purpose == purpose {
+                return PositionProbe::Ready(result);
+            }
+            self.position_result = Some((stored_purpose, result));
+        }
+        if let Some(kind) = self.recognition.as_ref().map(|recognition| recognition.kind) {
+            if kind == RecognitionKind::Position(purpose) {
+                self.poll_recognition(world, now_ms);
+                if let Some((stored_purpose, result)) = self.position_result.take() {
+                    if stored_purpose == purpose {
+                        return PositionProbe::Ready(result);
+                    }
+                    self.position_result = Some((stored_purpose, result));
+                }
+                return PositionProbe::Pending;
+            }
+            self.poll_recognition(world, now_ms);
+            return PositionProbe::Pending;
+        }
         let Some(template_id) = world.active_template_id.clone() else {
             world.position_recognized = false;
-            return None;
+            return PositionProbe::Ready(None);
         };
         // 使用独立的识别历史，避免模板配置「沿用上次有效值」时把旧坐标误当成当前真实位置。
-        let mut history = super::recognition::RecognitionHistory::default();
-        let snapshot = {
-            let ExecutionWorld {
-                plan,
-                window_handle,
-                window_fingerprint,
-                ..
-            } = world;
-            self.services.recognizer.snapshot(
-                plan.as_ref(),
-                &template_id,
-                &[RecognitionItemId::CharacterPosition],
-                window_handle,
-                window_fingerprint,
-                &mut history,
-                now_ms,
-            )
-        };
-        let Some(position) = snapshot_position(&snapshot) else {
+        self.start_recognition(
+            world,
+            RecognitionKind::Position(purpose),
+            template_id,
+            vec![RecognitionItemId::CharacterPosition],
+            RecognitionHistory::default(),
+            now_ms,
+        );
+        self.poll_recognition(world, now_ms);
+        if let Some((stored_purpose, result)) = self.position_result.take() {
+            if stored_purpose == purpose {
+                return PositionProbe::Ready(result);
+            }
+            self.position_result = Some((stored_purpose, result));
+        }
+        PositionProbe::Pending
+    }
+
+    /// 解析坐标观测快照并按跳变规则更新估算位置；返回观测到的坐标。
+    fn resolve_observed_position(
+        &mut self,
+        world: &mut ExecutionWorld,
+        snapshot: &Snapshot,
+    ) -> Option<MapPoint> {
+        let Some(position) = snapshot_position(snapshot) else {
             world.position_recognized = false;
             return None;
         };

@@ -1,8 +1,9 @@
 //! 单实例执行器：驱动方案行为树，管理路线轮转、轮次、事件与检查点。
 //!
-//! 执行器把一帧拆成两半：执行层 [`super::ExecutionDriver`] 在 tick 之外消费
-//! 决策层发出的命令（租约 / 输入 / 识别），决策层（playact 行为树）只读执行
-//! 世界并输出命令与状态。
+//! 执行器把一帧拆成两半：执行层 [`super::ExecutionDriver`] 消费决策层发出的命令
+//! （租约 / 输入 / 识别作业调度），其中截图与 OCR 在 tick 外的执行线程完成、
+//! tick 仅非阻塞 poll Ack；决策层（playact 行为树）只读执行世界并输出命令与状态。
+//! 生产环境可把整个执行器放入独立实例线程（Actor 模式），由管理器非阻塞收发。
 
 use std::sync::Arc;
 
@@ -17,7 +18,7 @@ use super::command::RuntimeCommand;
 use super::driver::{ExecutionDriver, ExecutionServices};
 use super::event::{EventLevel, RuntimeEvent, RuntimeEventKind};
 use super::instance::{InstanceId, RuntimeCheckpoint};
-use super::recognition::{BooleanOutcome, RecognitionResult, Snapshot};
+use super::recognition::{BooleanOutcome, RecognitionHistory, RecognitionResult, Snapshot};
 use super::world::{ExecutionWorld, WindowView};
 
 /// 单次 tick 内决策层与执行层的最大往返次数；超过后留待下一帧继续。
@@ -83,12 +84,26 @@ pub struct InstanceExecutor {
     switch_next_route: bool,
     auto_grind_suspended: bool,
     last_seen_map: Option<String>,
+    resume_probe_pending: bool,
+    round_map_probe_pending: bool,
+    hud_history: RecognitionHistory,
+    hud_job_id: Option<u64>,
+    hud_requested_at_ms: i64,
+    hud_epoch: u64,
 }
 
 struct ActiveRound {
     route_id: RouteId,
     round: u32,
     started_at_ms: i64,
+}
+
+/// 轮次边界当前地图识别结果。
+enum RoundMapCheck {
+    /// 识别 Ack 尚未返回，等待下一帧。
+    Pending,
+    /// 识别完成（可能无结果）。
+    Ready(Option<String>),
 }
 
 impl InstanceExecutor {
@@ -142,6 +157,12 @@ impl InstanceExecutor {
             switch_next_route: false,
             auto_grind_suspended: false,
             last_seen_map: None,
+            resume_probe_pending: false,
+            round_map_probe_pending: false,
+            hud_history: RecognitionHistory::default(),
+            hud_job_id: None,
+            hud_requested_at_ms: 0,
+            hud_epoch: 1,
         })
     }
 
@@ -176,6 +197,7 @@ impl InstanceExecutor {
     /// 推进一帧：必要时开始新一轮，然后泵动执行层与决策树直到稳定。
     pub fn tick(&mut self, now_ms: i64, time_of_day: TimeOfDay) -> ExecutorTick {
         let _ = self.driver.expire_lease(now_ms);
+        self.poll_hud_snapshot();
         self.observe_death_and_revive(now_ms);
         if self.death_pending_switch {
             return ExecutorTick::Running;
@@ -185,11 +207,18 @@ impl InstanceExecutor {
             return ExecutorTick::Running;
         }
         if self.auto_grind_suspended {
+            if !self
+                .driver
+                .refresh_decision_snapshot_after_auto_grind(&mut self.world, now_ms)
+            {
+                return ExecutorTick::Running;
+            }
             self.auto_grind_suspended = false;
-            self.driver.refresh_decision_snapshot(&mut self.world, now_ms);
         }
         if self.active_round.is_none() && self.pending_resume.is_some() && !self.resume_validated {
-            self.validate_resume_checkpoint(now_ms, time_of_day);
+            if !self.validate_resume_checkpoint(now_ms, time_of_day) {
+                return ExecutorTick::Running;
+            }
         }
         if self.active_round.is_none() {
             let switching = std::mem::take(&mut self.switch_next_route);
@@ -199,13 +228,20 @@ impl InstanceExecutor {
                 self.current_route_index
                     .filter(|index| self.route_eligible(*index, time_of_day))
             };
-            let current_map = if self.round > 0
+            let needs_map_probe = self.round > 0
                 && self.pending_resume.is_none()
                 && self.has_eligible_route(time_of_day)
-                && plan_supports_map_validation(&self.world.plan)
-            {
-                self.recognize_current_map(now_ms)
+                && plan_supports_map_validation(&self.world.plan);
+            let current_map = if needs_map_probe {
+                match self.poll_or_start_current_map(now_ms) {
+                    RoundMapCheck::Pending => return ExecutorTick::Running,
+                    RoundMapCheck::Ready(map) => map,
+                }
             } else {
+                if self.round_map_probe_pending {
+                    self.driver.discard_recognition();
+                    self.round_map_probe_pending = false;
+                }
                 None
             };
             let selected = match stay_current {
@@ -286,7 +322,19 @@ impl InstanceExecutor {
     }
 
     /// 低频刷新 HUD 快照（不影响路径决策使用的执行世界快照）。
+    ///
+    /// 只提交识别作业，不阻塞 tick；内联识别后端会在提交后立即收取 Ack，
+    /// 线程池后端则在之后的 tick 中通过 `poll_hud_snapshot` 非阻塞写回。
     pub fn refresh_hud_snapshot(&mut self, now_ms: i64) {
+        self.poll_hud_snapshot();
+        if self.hud_job_id.is_some() {
+            if now_ms.saturating_sub(self.hud_requested_at_ms)
+                < self.driver.recognition_timeout_ms()
+            {
+                return;
+            }
+            self.hud_job_id = None;
+        }
         let template_id = self
             .world
             .active_template_id
@@ -300,22 +348,52 @@ impl InstanceExecutor {
         let Some(template_id) = template_id else {
             return;
         };
-        let snapshot = self
-            .driver
-            .recognize_hud(&mut self.world, &template_id, now_ms);
-        self.hud_snapshot = Some(snapshot);
+        if let Ok(job_id) = self.driver.submit_hud_recognition(
+            &self.world,
+            &template_id,
+            self.hud_history.clone(),
+            now_ms,
+            self.hud_epoch,
+        ) {
+            self.hud_job_id = Some(job_id);
+            self.hud_requested_at_ms = now_ms;
+            self.poll_hud_snapshot();
+        }
+    }
+
+    /// 非阻塞收取 HUD 识别 Ack；过期的作业/代次/窗口快照被丢弃。
+    fn poll_hud_snapshot(&mut self) {
+        let Some(expected_job) = self.hud_job_id else {
+            return;
+        };
+        while let Some(ack) = self.driver.try_recv_hud_recognition(&self.world) {
+            if ack.job_id != expected_job || ack.epoch != self.hud_epoch {
+                continue;
+            }
+            self.hud_history = ack.history;
+            self.hud_snapshot = Some(ack.snapshot);
+            self.hud_job_id = None;
+            return;
+        }
     }
 
     /// 更新窗口句柄与视图（同一指纹的窗口重启或移动后由扫描同步）。
     pub fn update_window(&mut self, window_handle: String, view: WindowView) {
         self.world.window_handle = window_handle;
         self.world.view = view;
+        self.driver.window_changed();
+        self.hud_epoch = self.hud_epoch.wrapping_add(1);
+        self.hud_job_id = None;
     }
 
     /// 冻结时暂停：取消排队 / 持有租约，保留行为树与挂起输入。
     pub fn suspend(&mut self, now_ms: i64) {
         let instance_id = self.world.instance_id.clone();
         self.driver.suspend(&instance_id, now_ms);
+        self.resume_probe_pending = false;
+        self.round_map_probe_pending = false;
+        self.hud_epoch = self.hud_epoch.wrapping_add(1);
+        self.hud_job_id = None;
     }
 
     /// 中止当前轮次：abort 行为树、清理挂起输入 / 租约并清空当前轮。
@@ -332,16 +410,21 @@ impl InstanceExecutor {
         self.death_pending_switch = false;
         self.switch_next_route = false;
         self.auto_grind_suspended = false;
+        self.resume_probe_pending = false;
+        self.round_map_probe_pending = false;
+        self.hud_epoch = self.hud_epoch.wrapping_add(1);
+        self.hud_job_id = None;
         let instance_id = self.world.instance_id.clone();
         self.driver.cancel(&instance_id, now_ms);
     }
 
     /// 恢复前结合当前地图与方案信息确认检查点；冲突时重开路线或按策略切换路线。
-    fn validate_resume_checkpoint(&mut self, now_ms: i64, time_of_day: TimeOfDay) {
-        self.resume_validated = true;
+    ///
+    /// 返回 `false` 表示地图识别 Ack 尚未返回，调用方应保持运行态等待下一帧。
+    fn validate_resume_checkpoint(&mut self, now_ms: i64, time_of_day: TimeOfDay) -> bool {
         self.driver.request_recovery_position_check();
         let Some(checkpoint) = self.pending_resume.clone() else {
-            return;
+            return self.finish_resume_validation();
         };
         let plan = Arc::clone(&self.world.plan);
         let Some(route) = plan
@@ -352,7 +435,7 @@ impl InstanceExecutor {
             .cloned()
         else {
             // 路线已不存在：保留现有行为，按轮转策略正常选路线。
-            return;
+            return self.finish_resume_validation();
         };
         let Some(stage) = route
             .stages
@@ -372,32 +455,40 @@ impl InstanceExecutor {
                     },
                 );
             }
-            return;
+            return self.finish_resume_validation();
         };
         let Some(template_id) = stage_template_id(&plan, &stage) else {
-            return;
+            return self.finish_resume_validation();
         };
         if plan
             .effective_config(&template_id, RecognitionItemId::CurrentMap)
             .is_none()
         {
-            return;
+            return self.finish_resume_validation();
         }
-        self.driver.submit(
-            vec![RuntimeCommand::Recognize {
-                template_id,
-                items: vec![RecognitionItemId::CurrentMap],
-            }],
-            &mut self.world,
-            now_ms,
-        );
+        if !self.resume_probe_pending {
+            self.driver.submit(
+                vec![RuntimeCommand::Recognize {
+                    template_id,
+                    items: vec![RecognitionItemId::CurrentMap],
+                }],
+                &mut self.world,
+                now_ms,
+            );
+            self.resume_probe_pending = true;
+        }
+        if !self.driver.poll_recognition(&mut self.world, now_ms) {
+            return false;
+        }
+        self.resume_probe_pending = false;
+        self.world.feedback = None;
         let Some(current_map) = self
             .world
             .snapshot
             .as_ref()
             .and_then(snapshot_map_text)
         else {
-            return;
+            return self.finish_resume_validation();
         };
         let normalized_current = normalize_map_name(&current_map);
         if normalized_current == normalize_map_name(&stage.map_name) {
@@ -421,7 +512,7 @@ impl InstanceExecutor {
                     ),
                 },
             );
-            return;
+            return self.finish_resume_validation();
         }
         let conflict = format!(
             "恢复冲突：当前地图「{current_map}」与检查点环节 {}「{}」地图「{}」不一致",
@@ -454,7 +545,7 @@ impl InstanceExecutor {
                     ),
                 },
             );
-            return;
+            return self.finish_resume_validation();
         }
         if let Some((route_index, stage_index)) =
             self.route_stage_for_map(&normalized_current, time_of_day, &route.id)
@@ -487,7 +578,7 @@ impl InstanceExecutor {
                     ),
                 },
             );
-            return;
+            return self.finish_resume_validation();
         }
         self.pending_resume = None;
         self.world.emit(
@@ -497,6 +588,13 @@ impl InstanceExecutor {
                 message: format!("{conflict}，未找到匹配当前地图的路线，将按轮转策略重新选择路线"),
             },
         );
+        self.finish_resume_validation()
+    }
+
+    fn finish_resume_validation(&mut self) -> bool {
+        self.resume_probe_pending = false;
+        self.resume_validated = true;
+        true
     }
 
     /// 按轮转策略从方案中挑选包含当前地图环节的路线，并返回该路线内最早匹配的环节。
@@ -580,6 +678,10 @@ impl InstanceExecutor {
         self.death_pending_switch = false;
         self.switch_next_route = false;
         self.auto_grind_suspended = false;
+        self.resume_probe_pending = false;
+        self.round_map_probe_pending = false;
+        self.hud_epoch = self.hud_epoch.wrapping_add(1);
+        self.hud_job_id = None;
     }
 
     /// 最近快照是否确认角色已处于自动挂机状态。
@@ -787,25 +889,39 @@ impl InstanceExecutor {
         })
     }
 
-    /// 识别当前地图名（规范化后）；方案未配置当前地图识别时返回 `None`。
-    fn recognize_current_map(&mut self, now_ms: i64) -> Option<String> {
+    /// 发起或推进当前地图识别（规范化后）；方案未配置当前地图识别时直接返回 `Ready(None)`。
+    fn poll_or_start_current_map(&mut self, now_ms: i64) -> RoundMapCheck {
         let plan = Arc::clone(&self.world.plan);
-        let template_id = current_map_template(&plan)?;
-        self.driver.submit(
-            vec![RuntimeCommand::Recognize {
-                template_id,
-                items: vec![RecognitionItemId::CurrentMap],
-            }],
-            &mut self.world,
-            now_ms,
-        );
+        let Some(template_id) = current_map_template(&plan) else {
+            self.round_map_probe_pending = false;
+            return RoundMapCheck::Ready(None);
+        };
+        if !self.round_map_probe_pending {
+            self.driver.submit(
+                vec![RuntimeCommand::Recognize {
+                    template_id,
+                    items: vec![RecognitionItemId::CurrentMap],
+                }],
+                &mut self.world,
+                now_ms,
+            );
+            self.round_map_probe_pending = true;
+        }
+        if !self.driver.poll_recognition(&mut self.world, now_ms) {
+            return RoundMapCheck::Pending;
+        }
+        self.round_map_probe_pending = false;
+        self.world.feedback = None;
         let current_map = self
             .world
             .snapshot
             .as_ref()
-            .and_then(snapshot_map_text)?;
+            .and_then(snapshot_map_text);
+        let Some(current_map) = current_map else {
+            return RoundMapCheck::Ready(None);
+        };
         let normalized = normalize_map_name(&current_map);
-        (!normalized.is_empty()).then_some(normalized)
+        RoundMapCheck::Ready((!normalized.is_empty()).then_some(normalized))
     }
 
     /// 普通轮次边界仅沿用当前路线，不做跨路线切换；
@@ -1086,6 +1202,7 @@ fn normalize_map_name(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, VecDeque};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
     use legend_coords::ScreenPoint;
@@ -1096,7 +1213,8 @@ mod tests {
         TextParseRule, TextRecognition, TimeOfDay, TimeWindow,
     };
     use crate::runtime::{
-        BooleanOutcome, InputDriver, InstanceId, RecognitionHistory, RecognitionResult,
+        BooleanOutcome, InputDriver, InstanceId, RecognitionAck, RecognitionDispatcher,
+        RecognitionHistory, RecognitionHub, RecognitionJob, RecognitionLane, RecognitionResult,
         RuntimeEventKind, Snapshot, SnapshotRecognizer,
     };
 
@@ -1441,6 +1559,636 @@ mod tests {
             snapshot.clone(),
             super::super::driver::DEFAULT_LEASE_DURATION_MS,
         ))
+    }
+
+    struct ManualDispatcher {
+        submitted: Mutex<Vec<RecognitionJob>>,
+        completed: Mutex<VecDeque<RecognitionAck>>,
+    }
+
+    impl ManualDispatcher {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                submitted: Mutex::new(Vec::new()),
+                completed: Mutex::new(VecDeque::new()),
+            })
+        }
+
+        fn submitted(&self) -> Vec<RecognitionJob> {
+            self.submitted.lock().expect("锁可用").clone()
+        }
+
+        fn jobs_for_lane(&self, lane: RecognitionLane) -> Vec<RecognitionJob> {
+            self.submitted()
+                .into_iter()
+                .filter(|job| job.lane == lane)
+                .collect()
+        }
+
+        fn complete(
+            &self,
+            job: &RecognitionJob,
+            captured_at_ms: i64,
+            values: &[(RecognitionItemId, RecognitionResult)],
+        ) {
+            let mut snapshot = Snapshot::new(job.window_fingerprint.clone(), captured_at_ms);
+            let mut history = job.history.clone();
+            for (item, result) in values {
+                snapshot.insert(*item, result.clone());
+                let _ = history.resolve(*item, Some(result.clone()), Default::default());
+            }
+            self.completed
+                .lock()
+                .expect("锁可用")
+                .push_back(RecognitionAck {
+                    job_id: job.job_id,
+                    lane: job.lane,
+                    instance_id: job.instance_id.clone(),
+                    epoch: job.epoch,
+                    snapshot,
+                    history,
+                });
+        }
+    }
+
+    impl RecognitionDispatcher for ManualDispatcher {
+        fn submit(&self, job: RecognitionJob) -> Result<(), String> {
+            self.submitted.lock().expect("锁可用").push(job);
+            Ok(())
+        }
+
+        fn try_recv(&self) -> Option<RecognitionAck> {
+            self.completed.lock().expect("锁可用").pop_front()
+        }
+    }
+
+    fn manual_services_with_input(
+        input: impl InputDriver + 'static,
+        snapshot: &TestSnapshot,
+        dispatcher: &Arc<ManualDispatcher>,
+    ) -> Arc<ExecutionServices> {
+        Arc::new(
+            ExecutionServices::new(
+                input,
+                snapshot.clone(),
+                super::super::driver::DEFAULT_LEASE_DURATION_MS,
+            )
+            .with_recognition_hub(RecognitionHub::new(
+                Arc::clone(dispatcher) as Arc<dyn RecognitionDispatcher>,
+            )),
+        )
+    }
+
+    fn manual_services(
+        input: &RecordingInput,
+        snapshot: &TestSnapshot,
+        dispatcher: &Arc<ManualDispatcher>,
+    ) -> Arc<ExecutionServices> {
+        manual_services_with_input(input.clone(), snapshot, dispatcher)
+    }
+
+    fn player_value(x: u32, y: u32) -> RecognitionResult {
+        RecognitionResult::Text {
+            value: format!("{x}:{y}"),
+        }
+    }
+
+    #[derive(Clone)]
+    struct TransferRecordingInput {
+        moves: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl TransferRecordingInput {
+        fn new() -> Self {
+            Self {
+                moves: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+
+        fn move_count(&self) -> usize {
+            self.moves.lock().expect("锁可用").len()
+        }
+    }
+
+    impl InputDriver for TransferRecordingInput {
+        fn click(&self, _point: ScreenPoint) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn right_click(&self, point: ScreenPoint) -> Result<(), String> {
+            self.moves
+                .lock()
+                .expect("锁可用")
+                .push(format!("{},{}", point.x, point.y));
+            Ok(())
+        }
+
+        fn transfer_move_click(&self, point: ScreenPoint) -> Result<(), String> {
+            self.right_click(point)
+        }
+
+        fn key(&self, _key: &str, _pressed: bool) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn mouse_button(
+            &self,
+            _button: MouseButton,
+            _pressed: bool,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn executor_tick_submits_recognition_job_without_blocking_and_applies_ack_later() {
+        let input = RecordingInput::new();
+        let snapshot = TestSnapshot::with_player(100, 100);
+        let dispatcher = ManualDispatcher::new();
+        let services = manual_services(&input, &snapshot, &dispatcher);
+        let plan = plan_with(vec![route(
+            "r1",
+            vec![stage("s1", vec![coordinate_step("st1", 102, 101)])],
+        )]);
+        let mut executor = executor_with(plan, services);
+
+        assert_eq!(executor.tick(0, noon()), ExecutorTick::Running);
+        let jobs = dispatcher.jobs_for_lane(RecognitionLane::Decision);
+        assert_eq!(jobs.len(), 1, "首次 tick 应只提交一个决策识别作业");
+        assert_eq!(jobs[0].requested_at_ms, 0);
+        assert_eq!(jobs[0].instance_id, InstanceId::from("i-1"));
+        assert_eq!(jobs[0].window_handle, "0x1234");
+        assert_eq!(jobs[0].window_fingerprint, "fp-1");
+        assert!(
+            snapshot.calls().is_empty(),
+            "识别必须交给执行后端而不是在 tick 线程直接调用"
+        );
+        assert!(input.calls().is_empty(), "Ack 未回写前不得继续注入输入");
+        assert!(executor.snapshot().is_none(), "Ack 未回写前不应有快照");
+        assert!(executor.take_events().iter().all(|event| !matches!(
+            event.kind,
+            RuntimeEventKind::StepSucceeded { .. }
+        )));
+
+        assert_eq!(executor.tick(50, noon()), ExecutorTick::Running);
+        assert_eq!(
+            dispatcher.jobs_for_lane(RecognitionLane::Decision).len(),
+            1,
+            "等待 Ack 期间不得重复提交识别"
+        );
+
+        dispatcher.complete(
+            &jobs[0],
+            50,
+            &[(RecognitionItemId::CharacterPosition, player_value(100, 100))],
+        );
+        assert_eq!(
+            executor.tick(100, noon()),
+            ExecutorTick::RoundCompleted {
+                route_id: RouteId::from("r1"),
+                round: 1
+            }
+        );
+        assert_eq!(
+            input.calls(),
+            vec![InputCall::Click(ScreenPoint::new(629, 334))]
+        );
+        assert_eq!(executor.snapshot().expect("决策快照").captured_at_ms, 50);
+    }
+
+    #[test]
+    fn transfer_settle_position_probe_waits_for_ack_without_blocking_moves() {
+        let input = TransferRecordingInput::new();
+        let snapshot = TestSnapshot::with_player(100, 100);
+        let dispatcher = ManualDispatcher::new();
+        let services = manual_services_with_input(input.clone(), &snapshot, &dispatcher);
+        let plan = plan_with(vec![route(
+            "r1",
+            vec![stage("s1", vec![coordinate_step("st1", 110, 100)])],
+        )]);
+        let mut executor = executor_with(plan, services);
+
+        executor.tick(0, noon());
+        let jobs = dispatcher.jobs_for_lane(RecognitionLane::Decision);
+        assert_eq!(jobs.len(), 1);
+        dispatcher.complete(
+            &jobs[0],
+            0,
+            &[(RecognitionItemId::CharacterPosition, player_value(100, 100))],
+        );
+
+        assert_eq!(executor.tick(10, noon()), ExecutorTick::Running);
+        assert_eq!(input.move_count(), 1, "首次决策后应右键移动一次");
+
+        assert_eq!(executor.tick(300, noon()), ExecutorTick::Running);
+        let jobs = dispatcher.jobs_for_lane(RecognitionLane::Decision);
+        assert_eq!(jobs.len(), 2, "停稳等待应提交人物坐标观测作业");
+        assert_eq!(jobs[1].items, vec![RecognitionItemId::CharacterPosition]);
+        assert_eq!(input.move_count(), 1, "坐标观测未返回前不得继续移动");
+
+        assert_eq!(executor.tick(400, noon()), ExecutorTick::Running);
+        assert_eq!(
+            dispatcher.jobs_for_lane(RecognitionLane::Decision).len(),
+            2,
+            "等待坐标观测 Ack 期间不得重复提交"
+        );
+        assert_eq!(input.move_count(), 1);
+
+        dispatcher.complete(
+            &jobs[1],
+            400,
+            &[(RecognitionItemId::CharacterPosition, player_value(102, 100))],
+        );
+        assert_eq!(executor.tick(500, noon()), ExecutorTick::Running);
+        assert_eq!(input.move_count(), 1, "第一次观测尚未确认停稳，继续等待");
+
+        assert_eq!(executor.tick(700, noon()), ExecutorTick::Running);
+        let jobs = dispatcher.jobs_for_lane(RecognitionLane::Decision);
+        assert_eq!(jobs.len(), 3, "停稳轮询间隔到后再次提交坐标观测");
+        assert_eq!(input.move_count(), 1);
+
+        dispatcher.complete(
+            &jobs[2],
+            700,
+            &[(RecognitionItemId::CharacterPosition, player_value(102, 100))],
+        );
+        assert_eq!(executor.tick(800, noon()), ExecutorTick::Running);
+        assert_eq!(
+            input.move_count(),
+            2,
+            "坐标稳定后应继续朝目标执行下一次右键移动"
+        );
+    }
+
+    #[test]
+    fn hud_refresh_is_latest_only_and_ack_is_drained_without_blocking_tick() {
+        let input = RecordingInput::new();
+        let snapshot = TestSnapshot::with_player(100, 100);
+        let dispatcher = ManualDispatcher::new();
+        let services = manual_services(&input, &snapshot, &dispatcher);
+        let plan = plan_with(vec![route(
+            "r1",
+            vec![stage("s1", vec![coordinate_step("st1", 102, 101)])],
+        )]);
+        let mut executor = executor_with(plan, services);
+
+        executor.refresh_hud_snapshot(100);
+        let hud_jobs = dispatcher.jobs_for_lane(RecognitionLane::Hud);
+        assert_eq!(hud_jobs.len(), 1, "HUD 刷新应提交到独立通道");
+        assert_eq!(hud_jobs[0].requested_at_ms, 100);
+        assert!(executor.snapshot().is_none(), "HUD Ack 未返回前不得写回快照");
+
+        executor.refresh_hud_snapshot(200);
+        assert_eq!(
+            dispatcher.jobs_for_lane(RecognitionLane::Hud).len(),
+            1,
+            "HUD 作业在途期间应合并刷新请求"
+        );
+
+        dispatcher.complete(
+            &hud_jobs[0],
+            100,
+            &[(RecognitionItemId::CharacterPosition, player_value(100, 100))],
+        );
+        assert_eq!(executor.tick(250, noon()), ExecutorTick::Running);
+        let hud = executor.snapshot().expect("HUD 快照");
+        assert_eq!(hud.captured_at_ms, 100);
+        assert_eq!(
+            dispatcher.jobs_for_lane(RecognitionLane::Decision).len(),
+            1,
+            "HUD Ack 不应影响决策识别的独立通道"
+        );
+    }
+
+    #[test]
+    fn async_resume_validation_waits_for_map_ack_before_starting_round() {
+        let input = RecordingInput::new();
+        let snapshot = TestSnapshot::with_player(100, 100);
+        let dispatcher = ManualDispatcher::new();
+        let services = manual_services(&input, &snapshot, &dispatcher);
+        let plan = map_aware_plan(plan_with(vec![route(
+            "r1",
+            vec![
+                stage_on_map(
+                    "s1",
+                    "盟重省传送",
+                    "盟重省",
+                    vec![input_step("st-a", key_events("A"), None)],
+                ),
+                stage_on_map(
+                    "s2",
+                    "魔灵大陆挂机",
+                    "魔灵大陆",
+                    vec![input_step("st-b", key_events("B"), None)],
+                ),
+            ],
+        )]));
+        let checkpoint = RuntimeCheckpoint {
+            plan_id: "p1".into(),
+            route_id: "r1".into(),
+            stage_id: "s2".into(),
+            step_index: 0,
+            round: 2,
+            saved_at: 50,
+        };
+        let mut executor = executor_with_checkpoint(plan, services, checkpoint);
+
+        assert_eq!(executor.tick(0, noon()), ExecutorTick::Running);
+        let jobs = dispatcher.jobs_for_lane(RecognitionLane::Decision);
+        assert_eq!(jobs.len(), 1, "恢复校验应先提交当前地图识别");
+        assert_eq!(jobs[0].items, vec![RecognitionItemId::CurrentMap]);
+        assert!(input.calls().is_empty(), "地图 Ack 未返回前不得开始执行步骤");
+
+        assert_eq!(executor.tick(50, noon()), ExecutorTick::Running);
+        assert_eq!(
+            dispatcher.jobs_for_lane(RecognitionLane::Decision).len(),
+            1,
+            "等待 Ack 期间不得重复提交恢复校验识别"
+        );
+        assert!(input.calls().is_empty());
+
+        dispatcher.complete(
+            &jobs[0],
+            50,
+            &[(
+                RecognitionItemId::CurrentMap,
+                RecognitionResult::Text {
+                    value: "魔灵大陆".into(),
+                },
+            )],
+        );
+        assert_eq!(executor.tick(100, noon()), ExecutorTick::Running);
+        let logs = log_messages(&mut executor);
+        assert!(
+            logs.iter().any(|message| {
+                message.contains("恢复确认")
+                    && message.contains("魔灵大陆")
+                    && message.contains("s2")
+            }),
+            "地图确认后应写恢复确认日志：{logs:?}"
+        );
+        let jobs = dispatcher.jobs_for_lane(RecognitionLane::Decision);
+        assert_eq!(jobs.len(), 2, "确认完成后才进入步骤识别");
+        assert_eq!(input.calls().len(), 0);
+        dispatcher.complete(
+            &jobs[1],
+            100,
+            &[(
+                RecognitionItemId::CurrentMap,
+                RecognitionResult::Text {
+                    value: "魔灵大陆".into(),
+                },
+            )],
+        );
+        assert_eq!(
+            executor.tick(150, noon()),
+            ExecutorTick::RoundCompleted {
+                route_id: RouteId::from("r1"),
+                round: 2,
+            }
+        );
+        assert_eq!(
+            input.calls(),
+            vec![
+                InputCall::Key("B".into(), true),
+                InputCall::Key("B".into(), false),
+            ]
+        );
+    }
+
+    #[test]
+    fn threaded_recognition_services_complete_round_across_ticks() {
+        let input = RecordingInput::new();
+        let snapshot = TestSnapshot::with_player(100, 100);
+        let services = Arc::new(
+            ExecutionServices::new(
+                input.clone(),
+                snapshot.clone(),
+                super::super::driver::DEFAULT_LEASE_DURATION_MS,
+            )
+            .with_threaded_recognition(1, 8)
+            .expect("启动识别线程池"),
+        );
+        let plan = plan_with(vec![route(
+            "r1",
+            vec![stage("s1", vec![coordinate_step("st1", 102, 101)])],
+        )]);
+        let mut executor = executor_with(plan, services);
+
+        assert_eq!(executor.tick(0, noon()), ExecutorTick::Running);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut now_ms = 10;
+        let completed = loop {
+            match executor.tick(now_ms, noon()) {
+                ExecutorTick::RoundCompleted { .. } => break true,
+                _ => {
+                    if std::time::Instant::now() >= deadline {
+                        break false;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    now_ms += 10;
+                }
+            }
+        };
+        assert!(completed, "识别工作线程完成后应驱动步骤完成");
+        assert_eq!(
+            input.calls(),
+            vec![InputCall::Click(ScreenPoint::new(629, 334))]
+        );
+    }
+
+    #[test]
+    fn executor_discards_stale_recognition_ack_after_abort() {
+        let input = RecordingInput::new();
+        let snapshot = TestSnapshot::with_player(100, 100);
+        let dispatcher = ManualDispatcher::new();
+        let services = manual_services(&input, &snapshot, &dispatcher);
+        let plan = plan_with(vec![route(
+            "r1",
+            vec![stage("s1", vec![coordinate_step("st1", 102, 101)])],
+        )]);
+        let mut executor = executor_with(plan, services);
+
+        assert_eq!(executor.tick(0, noon()), ExecutorTick::Running);
+        let jobs = dispatcher.jobs_for_lane(RecognitionLane::Decision);
+        assert_eq!(jobs.len(), 1);
+        executor.abort(10);
+        dispatcher.complete(
+            &jobs[0],
+            10,
+            &[(RecognitionItemId::CharacterPosition, player_value(100, 100))],
+        );
+
+        assert_eq!(executor.tick(100, noon()), ExecutorTick::Running);
+        assert!(
+            input.calls().is_empty(),
+            "过期 Ack 不得触发新一轮步骤输入"
+        );
+        assert!(
+            executor.world.snapshot.is_none(),
+            "过期 Ack 不得写回执行世界"
+        );
+        assert_eq!(
+            dispatcher.jobs_for_lane(RecognitionLane::Decision).len(),
+            2,
+            "中止后新一轮应提交新的识别作业"
+        );
+    }
+
+    #[test]
+    fn recognition_timeout_fails_step_without_waiting_forever() {
+        let input = RecordingInput::new();
+        let snapshot = TestSnapshot::with_player(100, 100);
+        let dispatcher = ManualDispatcher::new();
+        let services = manual_services(&input, &snapshot, &dispatcher);
+        let plan = plan_with(vec![route(
+            "r1",
+            vec![stage("s1", vec![coordinate_step("st1", 102, 101)])],
+        )]);
+        let mut executor = executor_with(plan, services);
+
+        assert_eq!(executor.tick(0, noon()), ExecutorTick::Running);
+        assert_eq!(
+            dispatcher.jobs_for_lane(RecognitionLane::Decision).len(),
+            1
+        );
+        assert_eq!(
+            executor.tick(
+                crate::runtime::DEFAULT_RECOGNITION_TIMEOUT_MS + 1,
+                noon()
+            ),
+            ExecutorTick::Running
+        );
+        let events = executor.take_events();
+        assert!(
+            events.iter().any(|event| matches!(
+                &event.kind,
+                RuntimeEventKind::StepFailed { reason, .. } if reason.contains("识别超时")
+            )),
+            "识别超时应以步骤失败收场: {events:?}"
+        );
+        assert!(input.calls().is_empty());
+    }
+
+    struct RejectingDispatcher {
+        blocked: AtomicBool,
+        inner: Arc<ManualDispatcher>,
+    }
+
+    impl RecognitionDispatcher for RejectingDispatcher {
+        fn submit(&self, job: RecognitionJob) -> Result<(), String> {
+            if self.blocked.load(Ordering::SeqCst) {
+                return Err("识别队列已满".to_string());
+            }
+            self.inner.submit(job)
+        }
+
+        fn try_recv(&self) -> Option<RecognitionAck> {
+            self.inner.try_recv()
+        }
+    }
+
+    #[test]
+    fn rejected_recognition_job_is_retried_later_without_losing_command() {
+        let input = RecordingInput::new();
+        let snapshot = TestSnapshot::with_player(100, 100);
+        let inner = ManualDispatcher::new();
+        let rejecting = Arc::new(RejectingDispatcher {
+            blocked: AtomicBool::new(true),
+            inner: Arc::clone(&inner),
+        });
+        let services = Arc::new(
+            ExecutionServices::new(
+                input.clone(),
+                snapshot.clone(),
+                super::super::driver::DEFAULT_LEASE_DURATION_MS,
+            )
+            .with_recognition_hub(RecognitionHub::new(
+                Arc::clone(&rejecting) as Arc<dyn RecognitionDispatcher>,
+            )),
+        );
+        let plan = plan_with(vec![route(
+            "r1",
+            vec![stage("s1", vec![coordinate_step("st1", 102, 101)])],
+        )]);
+        let mut executor = executor_with(plan, services);
+
+        assert_eq!(executor.tick(0, noon()), ExecutorTick::Running);
+        assert!(
+            inner.jobs_for_lane(RecognitionLane::Decision).is_empty(),
+            "队列拒绝时不得阻塞，也不得丢弃识别命令"
+        );
+        assert!(input.calls().is_empty());
+
+        rejecting.blocked.store(false, Ordering::SeqCst);
+        assert_eq!(executor.tick(50, noon()), ExecutorTick::Running);
+        let jobs = inner.jobs_for_lane(RecognitionLane::Decision);
+        assert_eq!(jobs.len(), 1, "下一帧应重试提交暂存的识别命令");
+        assert_eq!(jobs[0].requested_at_ms, 0, "保留命令原始请求时间");
+
+        inner.complete(
+            &jobs[0],
+            50,
+            &[(RecognitionItemId::CharacterPosition, player_value(100, 100))],
+        );
+        assert_eq!(
+            executor.tick(100, noon()),
+            ExecutorTick::RoundCompleted {
+                route_id: RouteId::from("r1"),
+                round: 1
+            }
+        );
+    }
+
+    #[test]
+    fn permanently_rejected_recognition_command_times_out_instead_of_hanging() {
+        let input = RecordingInput::new();
+        let snapshot = TestSnapshot::with_player(100, 100);
+        let services = Arc::new(
+            ExecutionServices::new(
+                input.clone(),
+                snapshot.clone(),
+                super::super::driver::DEFAULT_LEASE_DURATION_MS,
+            )
+            .with_recognition_hub(RecognitionHub::new(
+                Arc::new(PermanentlyRejectingDispatcher) as Arc<dyn RecognitionDispatcher>,
+            )),
+        );
+        let plan = plan_with(vec![route(
+            "r1",
+            vec![stage("s1", vec![coordinate_step("st1", 102, 101)])],
+        )]);
+        let mut executor = executor_with(plan, services);
+
+        assert_eq!(executor.tick(0, noon()), ExecutorTick::Running);
+        assert_eq!(
+            executor.tick(
+                crate::runtime::DEFAULT_RECOGNITION_TIMEOUT_MS + 1,
+                noon()
+            ),
+            ExecutorTick::Running
+        );
+        let events = executor.take_events();
+        assert!(
+            events.iter().any(|event| matches!(
+                &event.kind,
+                RuntimeEventKind::StepFailed { reason, .. } if reason.contains("识别超时")
+            )),
+            "长期队列满导致命令无法提交时也应超时失败: {events:?}"
+        );
+        assert!(input.calls().is_empty());
+    }
+
+    struct PermanentlyRejectingDispatcher;
+
+    impl RecognitionDispatcher for PermanentlyRejectingDispatcher {
+        fn submit(&self, _job: RecognitionJob) -> Result<(), String> {
+            Err("识别队列已满".to_string())
+        }
+
+        fn try_recv(&self) -> Option<RecognitionAck> {
+            None
+        }
     }
 
     fn executor_with(plan: Plan, services: Arc<ExecutionServices>) -> InstanceExecutor {

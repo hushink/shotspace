@@ -136,6 +136,9 @@ impl StepNode {
     fn after_snapshot(&mut self, ctx: &mut Context<'_, ExecutionWorld>, now_ms: i64) -> Status {
         match ctx.world().take_feedback() {
             Some(ExecutionFeedback::SnapshotReady) => {}
+            Some(ExecutionFeedback::RecognizeFailed(reason)) => {
+                return self.fail(ctx, reason, now_ms);
+            }
             Some(other) => {
                 ctx.world().set_feedback(other);
                 return Status::Running;
