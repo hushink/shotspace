@@ -35,6 +35,8 @@ pub const TRANSFER_APPROACH_DISTANCE: f64 = 4.0;
 pub const TRANSFER_INTERACTION_APPROACH_DISTANCE: f64 = TRANSFER_APPROACH_DISTANCE;
 /// 寻路右键点击目标与人物之间的期望距离（地图格）；点击过近（小于 4 格）游戏可能不移动。
 pub const TRANSFER_MOVE_CLICK_DISTANCE: f64 = 6.0;
+/// 交互步骤在寻路停稳确认后到注入点击前的缓冲时间（毫秒），避免游戏移动收尾时忽略交互点击。
+pub const TRANSFER_INTERACTION_ACTION_DELAY_MS: i64 = 500;
 /// 当前游戏每次右键点击只移动 2 个地图格。
 pub const TRANSFER_STEP_TILES: f64 = 2.0;
 /// 右键移动后的初始等待时间（毫秒），之后开始轮询人物是否停稳。
@@ -205,6 +207,7 @@ struct PendingInput {
     stage_map_name: String,
     approach_interaction: bool,
     map_check_after_stop: bool,
+    interaction_action_ready_at_ms: Option<i64>,
     map_wait_started_at: Option<i64>,
     map_wait_next_poll_ms: Option<i64>,
     last_move_at_ms: Option<i64>,
@@ -473,6 +476,7 @@ impl ExecutionDriver {
                         stage_map_name,
                         approach_interaction,
                         map_check_after_stop: false,
+                        interaction_action_ready_at_ms: None,
                         map_wait_started_at: None,
                         map_wait_next_poll_ms: None,
                         last_move_at_ms: None,
@@ -1358,6 +1362,7 @@ impl ExecutionDriver {
                 let predicted = predicted_after_move(origin, waypoint);
                 world.update_estimated_position(predicted);
                 pending.last_move_at_ms = Some(now_ms);
+                pending.interaction_action_ready_at_ms = None;
                 pending.settle_last_position = None;
                 pending.settle_next_poll_ms = None;
                 pending.settle_origin_polls = 0;
@@ -1606,6 +1611,11 @@ impl ExecutionDriver {
                                 ),
                             );
                             resolve_obstacle(pending, actual, target)?;
+                            if pending.approach_interaction && pending.move_clicks > 0 {
+                                pending.interaction_action_ready_at_ms = Some(
+                                    now_ms.saturating_add(TRANSFER_INTERACTION_ACTION_DELAY_MS),
+                                );
+                            }
                         }
                         pending.last_move_at_ms = None;
                         pending.settle_last_position = None;
@@ -1630,14 +1640,15 @@ impl ExecutionDriver {
             let anchor = world.player_anchor()?;
             let distance = map_distance(anchor, target);
             let approach_distance = TRANSFER_APPROACH_DISTANCE;
-            if distance > approach_distance || !world.position_recognized {
+            let within_approach = distance.round() <= approach_distance;
+            if !within_approach || !world.position_recognized {
                 if pending.move_clicks >= MAX_TRANSFER_MOVE_CLICKS {
                     return Err(format!(
                         "传送寻路步数过多，已停止：当前位置 ({}, {})，目标 ({}, {})",
                         anchor.x, anchor.y, target.x, target.y
                     ));
                 }
-                let (waypoint, kind) = if distance > approach_distance {
+                let (waypoint, kind) = if !within_approach {
                     next_move_waypoint(pending, anchor, target)?
                 } else if anchor != target {
                     (
@@ -1663,6 +1674,12 @@ impl ExecutionDriver {
                     waypoint,
                     kind,
                 }));
+            }
+            if pending.approach_interaction
+                && let Some(ready_at) = pending.interaction_action_ready_at_ms
+                && now_ms < ready_at
+            {
+                return Ok(ActionPlan::Wait);
             }
             let screen = resolve_step_screen_point_from(
                 world,
@@ -2469,7 +2486,7 @@ fn next_move_waypoint(
     anchor: MapPoint,
     target: MapPoint,
 ) -> Result<(MapPoint, MoveKind), String> {
-    let direct = approach_waypoint(anchor, target, TRANSFER_MOVE_CLICK_DISTANCE);
+    let direct = click_waypoint(anchor, target, TRANSFER_MOVE_CLICK_DISTANCE);
     let direct_landing = predicted_after_move(anchor, direct);
     let direct_blocked = pending.detour_side != 0
         || direct == anchor
@@ -2537,12 +2554,29 @@ fn map_distance(from: MapPoint, to: MapPoint) -> f64 {
     (dx * dx + dy * dy).sqrt()
 }
 
-/// 沿人物 → 目标方向前进指定格数的中间点。
+/// 沿人物 → 目标方向前进指定格数的中间点；目标更近时停在目标处。
 fn approach_waypoint(current: MapPoint, target: MapPoint, step: f64) -> MapPoint {
     let dx = target.x as f64 - current.x as f64;
     let dy = target.y as f64 - current.y as f64;
     let len = (dx * dx + dy * dy).sqrt();
     if len <= step || len == 0.0 {
+        return target;
+    }
+    nearest_step_point(
+        current,
+        current.x as f64 + dx / len * step,
+        current.y as f64 + dy / len * step,
+        step,
+    )
+}
+
+/// 沿人物 → 目标方向取指定距离的寻路点击点；即使目标更近也保持点击距离，
+/// 避免右键点击点落到目标点上（点击过近时游戏可能不移动或误触目标）。
+fn click_waypoint(current: MapPoint, target: MapPoint, step: f64) -> MapPoint {
+    let dx = target.x as f64 - current.x as f64;
+    let dy = target.y as f64 - current.y as f64;
+    let len = (dx * dx + dy * dy).sqrt();
+    if len == 0.0 {
         return target;
     }
     nearest_step_point(

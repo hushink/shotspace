@@ -402,6 +402,153 @@ fn transfer_stage_right_clicks_until_within_four_tiles_then_clicks_target() {
 }
 
 #[test]
+fn transfer_stage_stops_immediately_when_target_rounds_to_within_four_tiles() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![Some((100, 100))]);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 104, 101)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::RoundCompleted {
+            route_id: "r1".into(),
+            round: 1,
+        },
+        "距离约 4.1 格（四舍五入为 4 格）时应直接执行步骤动作，不再移动靠近目标"
+    );
+    assert_eq!(
+        input.calls(),
+        vec![InputCall::Left(screen_for(
+            MapPoint::new(100, 100),
+            MapPoint::new(104, 101)
+        ))],
+        "进入约 4 格范围后不应再走近到 2 格附近"
+    );
+}
+
+#[test]
+fn transfer_pathfinding_click_waypoint_stays_six_tiles_along_line() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![Some((100, 100))]);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 105, 100)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        input.calls(),
+        vec![InputCall::Right(screen_for(
+            MapPoint::new(100, 100),
+            MapPoint::new(106, 100)
+        ))],
+        "寻路右键点击点应保持在人物与目标连线约 6 格处，即使目标本身在 5 格内"
+    );
+}
+
+#[test]
+fn interaction_step_waits_briefly_after_movement_settles_before_acting() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![
+        Some((100, 100)),
+        Some((102, 100)),
+        Some((102, 100)),
+        Some((104, 100)),
+        Some((104, 100)),
+    ]);
+    let interaction_step = Step {
+        id: "step-interact".into(),
+        name: "点击传送阵".into(),
+        is_ui_operation: false,
+        screen_point: Some(Point { x: 917, y: 302 }),
+        coordinate: Some(Point { x: 108, y: 100 }),
+        delay_ms: None,
+        input: None,
+    };
+    let popup_step = Step {
+        id: "step-popup".into(),
+        name: "点击弹窗".into(),
+        is_ui_operation: true,
+        screen_point: Some(Point { x: 900, y: 300 }),
+        coordinate: Some(Point { x: 100, y: 100 }),
+        delay_ms: None,
+        input: None,
+    };
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![interaction_step, popup_step],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        executor.tick(TRANSFER_MOVE_INTERVAL_MS, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    let second_move_at = TRANSFER_MOVE_INTERVAL_MS + TRANSFER_SETTLE_POLL_MS;
+    assert_eq!(
+        executor.tick(second_move_at, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(input.calls().len(), 2, "停稳后先发起第二次寻路右键");
+    let second_poll_at = second_move_at + TRANSFER_MOVE_INTERVAL_MS;
+    let settled_at = second_poll_at + TRANSFER_SETTLE_POLL_MS;
+    assert_eq!(
+        executor.tick(second_poll_at, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        executor.tick(settled_at, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        input.calls().len(),
+        2,
+        "停稳确认后需短暂缓冲，避免游戏仍处于移动收尾状态而忽略交互点击"
+    );
+    assert_eq!(
+        executor.tick(settled_at + 499, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(input.calls().len(), 2);
+    assert_eq!(
+        executor.tick(settled_at + 500, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(input.calls().len(), 3);
+    assert_eq!(
+        input.calls().last(),
+        Some(&InputCall::Left(screen_for(
+            MapPoint::new(104, 100),
+            MapPoint::new(108, 100)
+        ))),
+        "缓冲结束后才点击交互目标"
+    );
+}
+
+#[test]
 fn transfer_stage_stops_immediately_when_target_is_within_four_tiles() {
     let input = RecordingInput::new();
     let snapshot = ScriptedSnapshot::new(vec![Some((100, 100))]);
