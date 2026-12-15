@@ -402,6 +402,64 @@ fn transfer_stage_right_clicks_until_within_four_tiles_then_clicks_target() {
 }
 
 #[test]
+fn pathfinding_resyncs_to_repeated_new_ocr_position_after_initial_misread() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![
+        Some((100, 10)),
+        Some((100, 172)),
+        Some((100, 174)),
+        Some((100, 174)),
+    ]);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 100, 158)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        input.calls().last(),
+        Some(&InputCall::Right(screen_for(
+            MapPoint::new(100, 10),
+            MapPoint::new(100, 16)
+        )))
+    );
+    assert_eq!(
+        executor.tick(TRANSFER_MOVE_INTERVAL_MS, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        executor.tick(
+            TRANSFER_MOVE_INTERVAL_MS * 2,
+            noexcept()
+        ),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        executor.tick(
+            TRANSFER_MOVE_INTERVAL_MS * 2 + TRANSFER_SETTLE_POLL_MS,
+            noexcept()
+        ),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        input.calls().last(),
+        Some(&InputCall::Right(screen_for(
+            MapPoint::new(100, 174),
+            MapPoint::new(100, 168)
+        ))),
+        "连续两次接近的新坐标应校正当前位置，并把方向从向南修正为朝目标的向北"
+    );
+}
+
+#[test]
 fn transfer_stage_stops_immediately_when_target_rounds_to_within_four_tiles() {
     let input = RecordingInput::new();
     let snapshot = ScriptedSnapshot::new(vec![Some((100, 100))]);

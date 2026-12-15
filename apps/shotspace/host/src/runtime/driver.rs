@@ -1372,7 +1372,6 @@ impl ExecutionDriver {
                 push_unique_point(&mut pending.tried_waypoints, waypoint);
                 pending.move_clicks += 1;
                 self.allow_position_jump = false;
-                self.position_jump_candidate = None;
                 logging::debug(
                     Some(&world.instance_id),
                     format!(
@@ -1610,7 +1609,31 @@ impl ExecutionDriver {
                                     actual.x, actual.y, pending.move_clicks
                                 ),
                             );
-                            resolve_obstacle(pending, actual, target)?;
+                            let resynced = pending.last_click_from.is_some_and(|from| {
+                                map_distance(from, actual)
+                                    > TRANSFER_MAX_OBSERVATION_JUMP_TILES
+                            });
+                            if resynced {
+                                logging::info(
+                                    Some(&world.instance_id),
+                                    format!(
+                                        "人物坐标大幅校正：actual=({},{}) 清除旧绕障状态并重新计算寻路方向",
+                                        actual.x, actual.y
+                                    ),
+                                );
+                                pending.tried_waypoints.clear();
+                                pending.blocked_landings.clear();
+                                pending.stuck_anchors.clear();
+                                pending.detour_side = 0;
+                                pending.stuck_moves = 0;
+                                pending.moves_without_progress = 0;
+                                pending.best_target_distance = None;
+                                pending.last_click_from = None;
+                                pending.last_click_kind = None;
+                                pending.last_click_predicted = None;
+                            } else if pending.last_click_from.is_some() {
+                                resolve_obstacle(pending, actual, target)?;
+                            }
                             if pending.approach_interaction && pending.move_clicks > 0 {
                                 pending.interaction_action_ready_at_ms = Some(
                                     now_ms.saturating_add(TRANSFER_INTERACTION_ACTION_DELAY_MS),
@@ -2254,6 +2277,8 @@ impl ExecutionDriver {
             );
             // 单次移动最多 2 格；跳变过大通常是 OCR 误读，忽略并保留推算位置。
             // 但步骤点击可能导致传送/切换地图：连续两次识别到同一新坐标时确认为真实位置。
+            // 寻路中若连续读出彼此接近的新坐标（可能初始坐标误读或真实大幅位移），
+            // 也确认为新位置，避免后续有效坐标一直被跳变过滤而越走越偏。
             if self.allow_position_jump {
                 if self.position_jump_candidate == Some(position) {
                     self.position_jump_candidate = None;
@@ -2270,8 +2295,23 @@ impl ExecutionDriver {
                     return Some(position);
                 }
                 self.position_jump_candidate = Some(position);
+            } else if let Some(candidate) = self.position_jump_candidate {
+                if map_distance(candidate, position) <= TRANSFER_MAX_OBSERVATION_JUMP_TILES {
+                    self.position_jump_candidate = None;
+                    world.update_estimated_position(position);
+                    world.position_recognized = true;
+                    logging::info(
+                        Some(&world.instance_id),
+                        format!(
+                            "确认连续坐标校正：新位置 ({},{})，旧候选 ({},{})",
+                            position.x, position.y, candidate.x, candidate.y
+                        ),
+                    );
+                    return Some(position);
+                }
+                self.position_jump_candidate = Some(position);
             } else {
-                self.position_jump_candidate = None;
+                self.position_jump_candidate = Some(position);
             }
             world.position_recognized = false;
             return None;
