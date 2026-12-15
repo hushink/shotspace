@@ -17,7 +17,7 @@ use super::command::RuntimeCommand;
 use super::driver::{ExecutionDriver, ExecutionServices};
 use super::event::{EventLevel, RuntimeEvent, RuntimeEventKind};
 use super::instance::{InstanceId, RuntimeCheckpoint};
-use super::recognition::{RecognitionResult, Snapshot};
+use super::recognition::{BooleanOutcome, RecognitionResult, Snapshot};
 use super::world::{ExecutionWorld, WindowView};
 
 /// 单次 tick 内决策层与执行层的最大往返次数；超过后留待下一帧继续。
@@ -78,6 +78,9 @@ pub struct InstanceExecutor {
     progress_sink: Option<Arc<dyn Fn(&RuntimeCheckpoint) + Send + Sync>>,
     last_persisted_progress: Option<RuntimeCheckpoint>,
     hud_snapshot: Option<Snapshot>,
+    current_route_index: Option<usize>,
+    death_pending_switch: bool,
+    switch_next_route: bool,
 }
 
 struct ActiveRound {
@@ -132,6 +135,9 @@ impl InstanceExecutor {
             progress_sink: None,
             last_persisted_progress: None,
             hud_snapshot: None,
+            current_route_index: None,
+            death_pending_switch: false,
+            switch_next_route: false,
         })
     }
 
@@ -166,10 +172,21 @@ impl InstanceExecutor {
     /// 推进一帧：必要时开始新一轮，然后泵动执行层与决策树直到稳定。
     pub fn tick(&mut self, now_ms: i64, time_of_day: TimeOfDay) -> ExecutorTick {
         let _ = self.driver.expire_lease(now_ms);
+        self.observe_death_and_revive(now_ms);
+        if self.death_pending_switch {
+            return ExecutorTick::Running;
+        }
         if self.active_round.is_none() && self.pending_resume.is_some() && !self.resume_validated {
             self.validate_resume_checkpoint(now_ms, time_of_day);
         }
         if self.active_round.is_none() {
+            let switching = std::mem::take(&mut self.switch_next_route);
+            let stay_current = if switching || self.pending_resume.is_some() {
+                None
+            } else {
+                self.current_route_index
+                    .filter(|index| self.route_eligible(*index, time_of_day))
+            };
             let current_map = if self.round > 0
                 && self.pending_resume.is_none()
                 && self.has_eligible_route(time_of_day)
@@ -179,10 +196,16 @@ impl InstanceExecutor {
             } else {
                 None
             };
-            let Some(index) = self.select_route_for_round(time_of_day, current_map.as_deref(), now_ms)
-            else {
+            let selected = match stay_current {
+                Some(index) => Some(index),
+                None => self.select_route(time_of_day),
+            };
+            let Some(index) = selected else {
                 return ExecutorTick::Idle;
             };
+            if let Some(current_map) = current_map.as_deref() {
+                self.adjust_round_map(index, current_map, now_ms);
+            }
             self.start_round(index, now_ms);
         }
 
@@ -208,6 +231,7 @@ impl InstanceExecutor {
                 Status::Failure => {
                     let active = self.active_round.take().expect("轮次处于活动状态");
                     self.finish_round(&active, now_ms);
+                    self.handle_failed_round_life_state(now_ms);
                     return ExecutorTick::RoundFailed {
                         route_id: active.route_id,
                         round: active.round,
@@ -293,6 +317,8 @@ impl InstanceExecutor {
         self.world.commands.clear();
         self.world.feedback = None;
         self.hud_snapshot = None;
+        self.death_pending_switch = false;
+        self.switch_next_route = false;
         let instance_id = self.world.instance_id.clone();
         self.driver.cancel(&instance_id, now_ms);
     }
@@ -538,6 +564,141 @@ impl InstanceExecutor {
         self.world.selected_route = None;
         self.pending_resume = Some(progress);
         self.resume_validated = false;
+        self.death_pending_switch = false;
+        self.switch_next_route = false;
+    }
+
+    /// 读取最近快照中的生命状态：(是否死亡, 是否已在城中复活)。
+    /// 城中复活组合条件：IsDead 为假、ReviveAvailable 为真、且当前地图有有效文本。
+    fn snapshot_life_state(snapshot: &Snapshot) -> (bool, bool) {
+        let is_dead = matches!(
+            snapshot.get(RecognitionItemId::IsDead),
+            Some(RecognitionResult::Boolean {
+                value: BooleanOutcome::True
+            })
+        );
+        let not_dead = matches!(
+            snapshot.get(RecognitionItemId::IsDead),
+            Some(RecognitionResult::Boolean {
+                value: BooleanOutcome::False
+            })
+        );
+        let revive_available = matches!(
+            snapshot.get(RecognitionItemId::ReviveAvailable),
+            Some(RecognitionResult::Boolean {
+                value: BooleanOutcome::True
+            })
+        );
+        let map_known = snapshot_map_text(snapshot).is_some();
+        (is_dead, not_dead && revive_available && map_known)
+    }
+
+    fn current_life_state(&self) -> Option<(bool, bool)> {
+        self.snapshot().map(Self::snapshot_life_state)
+    }
+
+    /// 检测到死亡后中止当前轮次并等待复活，不立即开启后续路线。
+    fn abort_round_for_death(&mut self, now_ms: i64) {
+        if self.active_round.take().is_none() {
+            return;
+        }
+        let time = Time::from_millis(now_ms.max(0) as u64, 0);
+        let _ = self.tree.abort(&mut self.world, time);
+        self.tree.reset();
+        self.world.commands.clear();
+        self.world.feedback = None;
+        let instance_id = self.world.instance_id.clone();
+        self.driver.cancel(&instance_id, now_ms);
+    }
+
+    /// 根据最新快照处理死亡/复活状态变化，仅在死亡回城复活后标记切换下一条路线。
+    fn observe_death_and_revive(&mut self, now_ms: i64) {
+        let Some((is_dead, revived_in_city)) = self.current_life_state() else {
+            return;
+        };
+        if is_dead {
+            if !self.death_pending_switch {
+                self.death_pending_switch = true;
+                self.abort_round_for_death(now_ms);
+                self.world.emit(
+                    now_ms,
+                    RuntimeEventKind::Log {
+                        level: EventLevel::Warn,
+                        message: "检测到角色死亡，中止当前轮次并等待回城复活后切换下一条路线"
+                            .to_string(),
+                    },
+                );
+            }
+            return;
+        }
+        if self.death_pending_switch && revived_in_city {
+            self.death_pending_switch = false;
+            self.switch_next_route = true;
+            self.world.emit(
+                now_ms,
+                RuntimeEventKind::Log {
+                    level: EventLevel::Info,
+                    message: "角色已在城中复活，切换下一条路线".to_string(),
+                },
+            );
+        }
+    }
+
+    /// 轮次失败时按死亡/城中复活组合条件决定是否切换下一条路线；
+    /// 普通失败不切换路线，下一轮继续按当前路线重新执行。
+    fn handle_failed_round_life_state(&mut self, now_ms: i64) {
+        let Some((is_dead, revived_in_city)) = self.current_life_state() else {
+            return;
+        };
+        if is_dead {
+            if !self.death_pending_switch {
+                self.death_pending_switch = true;
+                self.world.emit(
+                    now_ms,
+                    RuntimeEventKind::Log {
+                        level: EventLevel::Warn,
+                        message: "回合失败且检测到角色死亡，等待回城复活后切换下一条路线"
+                            .to_string(),
+                    },
+                );
+            }
+            return;
+        }
+        if self.death_pending_switch && revived_in_city {
+            self.death_pending_switch = false;
+            self.switch_next_route = true;
+            self.world.emit(
+                now_ms,
+                RuntimeEventKind::Log {
+                    level: EventLevel::Info,
+                    message: "角色已在城中复活，切换下一条路线".to_string(),
+                },
+            );
+        } else if !self.death_pending_switch && revived_in_city {
+            self.switch_next_route = true;
+            self.world.emit(
+                now_ms,
+                RuntimeEventKind::Log {
+                    level: EventLevel::Info,
+                    message: "回合失败且角色已在城中复活，切换下一条路线".to_string(),
+                },
+            );
+        }
+    }
+
+    fn route_eligible(&self, index: usize, time_of_day: TimeOfDay) -> bool {
+        self.world
+            .plan
+            .route_plan
+            .routes
+            .get(index)
+            .is_some_and(|route| {
+                route.enabled
+                    && !route.stages.is_empty()
+                    && route
+                        .time_window
+                        .is_none_or(|window| window.contains(time_of_day))
+            })
     }
 
     /// 当前方案在指定时段是否至少有一条可轮转路线。
@@ -575,18 +736,9 @@ impl InstanceExecutor {
         (!normalized.is_empty()).then_some(normalized)
     }
 
-    /// 按轮转策略选择下一轮路线，并结合当前地图定位对应环节：
-    /// 避免在人物已处于其他地图时切到不覆盖当前地图的路线，导致跨地图错误寻路。
-    fn select_route_for_round(
-        &mut self,
-        time_of_day: TimeOfDay,
-        current_map: Option<&str>,
-        now_ms: i64,
-    ) -> Option<usize> {
-        let index = self.select_route(time_of_day)?;
-        let Some(current_map) = current_map else {
-            return Some(index);
-        };
+    /// 普通轮次边界仅沿用当前路线，不做跨路线切换；
+    /// 若当前地图是该路线内某个环节地图，则从该环节第一步重新开始。
+    fn adjust_round_map(&mut self, index: usize, current_map: &str, now_ms: i64) {
         let plan = Arc::clone(&self.world.plan);
         let route = &plan.route_plan.routes[index];
         let first_map = route
@@ -595,7 +747,7 @@ impl InstanceExecutor {
             .map(|stage| normalize_map_name(&stage.map_name))
             .unwrap_or_default();
         if first_map.is_empty() || first_map == current_map {
-            return Some(index);
+            return;
         }
         if let Some(stage) = route
             .stages
@@ -614,46 +766,18 @@ impl InstanceExecutor {
                 },
             );
             self.set_map_round_resume(&route.id, &stage.id, now_ms);
-            return Some(index);
-        }
-        if let Some((route_index, stage_index)) =
-            self.route_stage_for_map(current_map, time_of_day, &route.id.clone())
-        {
-            let target_route = &plan.route_plan.routes[route_index];
-            let target_stage = &target_route.stages[stage_index];
-            let first_step = target_stage
-                .steps
-                .first()
-                .map_or("", |step| step.name.as_str());
-            self.world.emit(
-                now_ms,
-                RuntimeEventKind::Log {
-                    level: EventLevel::Warn,
-                    message: format!(
-                        "轮转地图冲突：当前地图「{current_map}」不在路线 {}「{}」的环节地图中，已按轮转策略切换路线 {}「{}」环节 {}「{}」步骤 01「{first_step}」",
-                        route.id.0,
-                        route.name,
-                        target_route.id.0,
-                        target_route.name,
-                        target_stage.id.0,
-                        target_stage.name
-                    ),
-                },
-            );
-            self.set_map_round_resume(&target_route.id, &target_stage.id, now_ms);
-            return Some(route_index);
+            return;
         }
         self.world.emit(
             now_ms,
             RuntimeEventKind::Log {
                 level: EventLevel::Warn,
                 message: format!(
-                    "轮转地图提示：当前地图「{current_map}」未匹配方案中的任何环节地图，按轮转策略继续路线 {}「{}」",
+                    "当前地图「{current_map}」不在路线 {}「{}」的环节地图中，重新按当前路线起点执行",
                     route.id.0, route.name
                 ),
             },
         );
-        Some(index)
     }
 
     /// 写入本轮地图定位结果，由 `start_round` 从匹配环节第一步开始执行。
@@ -752,6 +876,7 @@ impl InstanceExecutor {
         self.world.route = Arc::new(route.clone());
         self.world.round = next_round;
         self.round = next_round;
+        self.current_route_index = Some(index);
         self.world.selected_route = Some(route.id.clone());
         self.world.resume_stage = resume_stage.clone();
         self.world.resume_step_index = if resume_stage.is_some() {
@@ -1113,17 +1238,29 @@ mod tests {
     #[derive(Clone)]
     struct MapSnapshot {
         map_name: Arc<Mutex<Option<String>>>,
+        is_dead: Arc<Mutex<Option<bool>>>,
+        revive_available: Arc<Mutex<Option<bool>>>,
     }
 
     impl MapSnapshot {
         fn new(map_name: &str) -> Self {
             Self {
                 map_name: Arc::new(Mutex::new(Some(map_name.to_string()))),
+                is_dead: Arc::new(Mutex::new(Some(false))),
+                revive_available: Arc::new(Mutex::new(Some(true))),
             }
         }
 
         fn set_map(&self, map_name: &str) {
             *self.map_name.lock().expect("锁可用") = Some(map_name.to_string());
+        }
+
+        fn set_dead(&self, dead: bool) {
+            *self.is_dead.lock().expect("锁可用") = Some(dead);
+        }
+
+        fn set_revive_available(&self, available: bool) {
+            *self.revive_available.lock().expect("锁可用") = Some(available);
         }
     }
 
@@ -1154,6 +1291,32 @@ mod tests {
                 let _ = history.resolve(
                     RecognitionItemId::CurrentMap,
                     Some(map),
+                    Default::default(),
+                );
+            }
+            if let Some(dead) = *self.is_dead.lock().expect("锁可用") {
+                let value = RecognitionResult::Boolean {
+                    value: if dead {
+                        BooleanOutcome::True
+                    } else {
+                        BooleanOutcome::False
+                    },
+                };
+                snapshot.insert(RecognitionItemId::IsDead, value.clone());
+                let _ = history.resolve(RecognitionItemId::IsDead, Some(value), Default::default());
+            }
+            if let Some(available) = *self.revive_available.lock().expect("锁可用") {
+                let value = RecognitionResult::Boolean {
+                    value: if available {
+                        BooleanOutcome::True
+                    } else {
+                        BooleanOutcome::False
+                    },
+                };
+                snapshot.insert(RecognitionItemId::ReviveAvailable, value.clone());
+                let _ = history.resolve(
+                    RecognitionItemId::ReviveAvailable,
+                    Some(value),
                     Default::default(),
                 );
             }
@@ -1782,10 +1945,14 @@ mod tests {
     }
 
     #[test]
-    fn route_rotation_cycles_enabled_routes_sequentially() {
+    fn normal_round_completion_repeats_current_route_until_death_revive_switches() {
         let input = RecordingInput::new();
-        let snapshot = TestSnapshot::with_player(100, 100);
-        let services = services(&input, &snapshot);
+        let snapshot = MapSnapshot::new("测试地图");
+        let services = Arc::new(ExecutionServices::new(
+            input.clone(),
+            snapshot.clone(),
+            super::super::driver::DEFAULT_LEASE_DURATION_MS,
+        ));
         let window = TimeWindow {
             start: TimeOfDay::new(22, 0).expect("时刻"),
             end: TimeOfDay::new(2, 0).expect("时刻"),
@@ -1815,32 +1982,57 @@ mod tests {
         assert_eq!(
             executor.tick(100, noon()),
             ExecutorTick::RoundCompleted {
-                route_id: RouteId::from("r2"),
+                route_id: RouteId::from("r1"),
                 round: 2
-            }
+            },
+            "正常完成一轮后应继续执行当前路线，而不是自动切换路线"
         );
+
+        snapshot.set_dead(true);
+        executor.refresh_hud_snapshot(150);
+        assert_eq!(executor.tick(150, noon()), ExecutorTick::Running);
         let events = executor.take_events();
-        assert_eq!(
-            events[0].kind,
-            RuntimeEventKind::RoundStarted {
-                route_id: RouteId::from("r2"),
-                round: 2,
-            }
-        );
+        assert!(events.iter().any(|event| matches!(
+            &event.kind,
+            RuntimeEventKind::Log { message, .. } if message.contains("死亡")
+        )));
+
+        snapshot.set_dead(false);
+        snapshot.set_revive_available(true);
+        executor.refresh_hud_snapshot(200);
         assert_eq!(
             executor.tick(200, noon()),
             ExecutorTick::RoundCompleted {
-                route_id: RouteId::from("r1"),
+                route_id: RouteId::from("r2"),
                 round: 3
-            }
+            },
+            "死亡回城并复活后应切换到下一条可用路线"
         );
+        let events = executor.take_events();
+        assert!(events.iter().any(|event| matches!(
+            &event.kind,
+            RuntimeEventKind::RoundStarted {
+                route_id,
+                round: 3,
+            } if *route_id == RouteId::from("r2")
+        )));
         assert_eq!(
-            executor.tick(300, TimeOfDay::new(23, 0).expect("深夜")),
+            executor.tick(300, noon()),
             ExecutorTick::RoundCompleted {
                 route_id: RouteId::from("r2"),
                 round: 4
-            }
+            },
+            "切换后正常完成继续执行当前路线"
         );
+
+        snapshot.set_dead(true);
+        executor.refresh_hud_snapshot(350);
+        assert_eq!(
+            executor.tick(350, TimeOfDay::new(23, 0).expect("深夜")),
+            ExecutorTick::Running
+        );
+        snapshot.set_dead(false);
+        executor.refresh_hud_snapshot(400);
         assert_eq!(
             executor.tick(400, TimeOfDay::new(23, 0).expect("深夜")),
             ExecutorTick::RoundCompleted {
@@ -1872,10 +2064,14 @@ mod tests {
     }
 
     #[test]
-    fn loop_forever_false_runs_each_enabled_route_once() {
+    fn loop_forever_false_switches_routes_only_after_death_revive() {
         let input = RecordingInput::new();
-        let snapshot = TestSnapshot::with_player(100, 100);
-        let services = services(&input, &snapshot);
+        let snapshot = MapSnapshot::new("测试地图");
+        let services = Arc::new(ExecutionServices::new(
+            input.clone(),
+            snapshot.clone(),
+            super::super::driver::DEFAULT_LEASE_DURATION_MS,
+        ));
         let mut plan = plan_with(vec![
             route("r1", vec![stage("s1", vec![key_step("a")])]),
             route("r2", vec![stage("s2", vec![key_step("b")])]),
@@ -1894,21 +2090,56 @@ mod tests {
         assert_eq!(
             executor.tick(100, noon()),
             ExecutorTick::RoundCompleted {
-                route_id: RouteId::from("r2"),
+                route_id: RouteId::from("r1"),
                 round: 2
+            },
+            "正常完成重复当前路线"
+        );
+
+        snapshot.set_dead(true);
+        executor.refresh_hud_snapshot(150);
+        assert_eq!(executor.tick(150, noon()), ExecutorTick::Running);
+        snapshot.set_dead(false);
+        executor.refresh_hud_snapshot(200);
+        assert_eq!(
+            executor.tick(200, noon()),
+            ExecutorTick::RoundCompleted {
+                route_id: RouteId::from("r2"),
+                round: 3
             }
         );
         executor.take_events();
-        assert_eq!(executor.tick(200, noon()), ExecutorTick::Idle);
-        assert!(executor.take_events().is_empty());
-        assert_eq!(input.calls().len(), 4);
+        assert_eq!(
+            executor.tick(300, noon()),
+            ExecutorTick::RoundCompleted {
+                route_id: RouteId::from("r2"),
+                round: 4
+            }
+        );
+
+        snapshot.set_dead(true);
+        executor.refresh_hud_snapshot(350);
+        assert_eq!(executor.tick(350, noon()), ExecutorTick::Running);
+        snapshot.set_dead(false);
+        executor.refresh_hud_snapshot(400);
+        assert_eq!(executor.tick(400, noon()), ExecutorTick::Idle);
+        let events = executor.take_events();
+        assert!(events.iter().any(|event| matches!(
+            &event.kind,
+            RuntimeEventKind::Log { message, .. } if message.contains("复活")
+        )));
+        assert_eq!(input.calls().len(), 8);
     }
 
     #[test]
-    fn random_rotation_picks_only_enabled_eligible_routes() {
+    fn random_rotation_picks_only_enabled_eligible_routes_on_death_switch() {
         let input = RecordingInput::new();
-        let snapshot = TestSnapshot::with_player(100, 100);
-        let services = services(&input, &snapshot);
+        let snapshot = MapSnapshot::new("测试地图");
+        let services = Arc::new(ExecutionServices::new(
+            input.clone(),
+            snapshot.clone(),
+            super::super::driver::DEFAULT_LEASE_DURATION_MS,
+        ));
         let window = TimeWindow {
             start: TimeOfDay::new(22, 0).expect("时刻"),
             end: TimeOfDay::new(2, 0).expect("时刻"),
@@ -1928,14 +2159,26 @@ mod tests {
         plan.route_plan.rotation.mode = crate::plan::RouteRotationMode::Random;
         let mut executor = executor_with(plan, services);
 
-        let mut picked = Vec::new();
-        for round in 1..=16 {
+        let ExecutorTick::RoundCompleted { route_id, round } = executor.tick(0, noon()) else {
+            panic!("首轮应完成");
+        };
+        assert_eq!(round, 1);
+        let mut picked = vec![route_id.0];
+        executor.take_events();
+
+        for step in 0..16_i64 {
+            let now = 100 + step * 100;
+            snapshot.set_dead(true);
+            executor.refresh_hud_snapshot(now);
+            assert_eq!(executor.tick(now, noon()), ExecutorTick::Running);
+            snapshot.set_dead(false);
+            executor.refresh_hud_snapshot(now + 20);
             let ExecutorTick::RoundCompleted { route_id, round: n } =
-                executor.tick(i64::from(round) * 100, noon())
+                executor.tick(now + 30, noon())
             else {
-                panic!("第 {round} 轮应完成");
+                panic!("第 {step} 次死亡复活切换后应完成");
             };
-            assert_eq!(n, round);
+            assert_eq!(n, u32::try_from(step).expect("轮次") + 2);
             picked.push(route_id.0);
             executor.take_events();
         }
@@ -1943,6 +2186,124 @@ mod tests {
         assert!(picked.iter().all(|id| id == "r1" || id == "r2"));
         assert!(picked.iter().any(|id| id == "r1"));
         assert!(picked.iter().any(|id| id == "r2"));
+    }
+
+    #[test]
+    fn death_during_active_round_aborts_and_waits_revive_before_switching() {
+        let input = RecordingInput::new();
+        let snapshot = MapSnapshot::new("测试地图");
+        let services = Arc::new(ExecutionServices::new(
+            input.clone(),
+            snapshot.clone(),
+            super::super::driver::DEFAULT_LEASE_DURATION_MS,
+        ));
+        let plan = plan_with(vec![
+            route(
+                "r1",
+                vec![stage(
+                    "s1",
+                    vec![input_step("st-a", key_events("A"), Some(500))],
+                )],
+            ),
+            route("r2", vec![stage("s2", vec![key_step("B")])]),
+        ]);
+        let mut executor = executor_with(plan, services);
+
+        assert_eq!(executor.tick(0, noon()), ExecutorTick::Running);
+        snapshot.set_dead(true);
+        executor.refresh_hud_snapshot(100);
+        assert_eq!(
+            executor.tick(100, noon()),
+            ExecutorTick::Running,
+            "死亡后应中止当前轮次并等待复活，不应直接开始下一路线"
+        );
+        assert_eq!(input.calls().len(), 2, "死亡后不应继续执行当前路线步骤");
+        let events = executor.take_events();
+        assert!(events.iter().any(|event| matches!(
+            &event.kind,
+            RuntimeEventKind::Log { message, .. } if message.contains("死亡")
+        )));
+
+        snapshot.set_dead(false);
+        snapshot.set_revive_available(true);
+        executor.refresh_hud_snapshot(200);
+        assert_eq!(
+            executor.tick(200, noon()),
+            ExecutorTick::RoundCompleted {
+                route_id: RouteId::from("r2"),
+                round: 2,
+            },
+            "复活完成后才切换并执行下一条路线"
+        );
+        assert_eq!(input.calls().len(), 4);
+    }
+
+    #[test]
+    fn failure_in_city_revive_switches_next_route_but_normal_failure_keeps_route() {
+        let input = RecordingInput::new();
+        let snapshot = MapSnapshot::new("测试地图");
+        snapshot.set_revive_available(false);
+        let services = Arc::new(ExecutionServices::new(
+            input.clone(),
+            snapshot.clone(),
+            super::super::driver::DEFAULT_LEASE_DURATION_MS,
+        ));
+        let plan = plan_with(vec![
+            route(
+                "r1",
+                vec![stage(
+                    "s1",
+                    vec![Step {
+                        is_ui_operation: true,
+                        screen_point: None,
+                        ..coordinate_step("st-bad", 300, 100)
+                    }],
+                )],
+            ),
+            route("r2", vec![stage("s2", vec![key_step("B")])]),
+        ]);
+        let mut plan = plan;
+        plan.route_plan.rotation.retries = 0;
+        let mut executor = executor_with(plan, services);
+
+        assert_eq!(
+            executor.tick(0, noon()),
+            ExecutorTick::RoundFailed {
+                route_id: RouteId::from("r1"),
+                round: 1,
+            }
+        );
+        assert!(
+            !input.calls().iter().any(|call| matches!(call, InputCall::Key(key, _) if key == "B")),
+            "回合失败且未满足城中复活条件前不应切换路线"
+        );
+        assert_eq!(
+            executor.tick(100, noon()),
+            ExecutorTick::RoundFailed {
+                route_id: RouteId::from("r1"),
+                round: 2,
+            },
+            "普通失败应继续按当前路线重新执行"
+        );
+
+        snapshot.set_revive_available(true);
+        snapshot.set_dead(false);
+        executor.refresh_hud_snapshot(150);
+        assert_eq!(
+            executor.tick(150, noon()),
+            ExecutorTick::RoundFailed {
+                route_id: RouteId::from("r1"),
+                round: 3,
+            }
+        );
+        assert_eq!(
+            executor.tick(200, noon()),
+            ExecutorTick::RoundCompleted {
+                route_id: RouteId::from("r2"),
+                round: 4,
+            },
+            "失败后在城中复活确认满足时应切换到下一条路线"
+        );
     }
 
     #[test]
