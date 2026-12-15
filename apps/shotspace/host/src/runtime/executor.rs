@@ -170,7 +170,17 @@ impl InstanceExecutor {
             self.validate_resume_checkpoint(now_ms, time_of_day);
         }
         if self.active_round.is_none() {
-            let Some(index) = self.select_route(time_of_day) else {
+            let current_map = if self.round > 0
+                && self.pending_resume.is_none()
+                && self.has_eligible_route(time_of_day)
+                && plan_supports_map_validation(&self.world.plan)
+            {
+                self.recognize_current_map(now_ms)
+            } else {
+                None
+            };
+            let Some(index) = self.select_route_for_round(time_of_day, current_map.as_deref(), now_ms)
+            else {
                 return ExecutorTick::Idle;
             };
             self.start_round(index, now_ms);
@@ -529,6 +539,134 @@ impl InstanceExecutor {
         self.resume_validated = false;
     }
 
+    /// 当前方案在指定时段是否至少有一条可轮转路线。
+    fn has_eligible_route(&self, time_of_day: TimeOfDay) -> bool {
+        let plan = &self.world.plan;
+        let loop_forever = plan.route_plan.rotation.loop_forever;
+        plan.route_plan.routes.iter().any(|route| {
+            route.enabled
+                && !route.stages.is_empty()
+                && route
+                    .time_window
+                    .is_none_or(|window| window.contains(time_of_day))
+                && (loop_forever || !self.used_routes.contains(&route.id))
+        })
+    }
+
+    /// 识别当前地图名（规范化后）；方案未配置当前地图识别时返回 `None`。
+    fn recognize_current_map(&mut self, now_ms: i64) -> Option<String> {
+        let plan = Arc::clone(&self.world.plan);
+        let template_id = current_map_template(&plan)?;
+        self.driver.submit(
+            vec![RuntimeCommand::Recognize {
+                template_id,
+                items: vec![RecognitionItemId::CurrentMap],
+            }],
+            &mut self.world,
+            now_ms,
+        );
+        let current_map = self
+            .world
+            .snapshot
+            .as_ref()
+            .and_then(snapshot_map_text)?;
+        let normalized = normalize_map_name(&current_map);
+        (!normalized.is_empty()).then_some(normalized)
+    }
+
+    /// 按轮转策略选择下一轮路线，并结合当前地图定位对应环节：
+    /// 避免在人物已处于其他地图时切到不覆盖当前地图的路线，导致跨地图错误寻路。
+    fn select_route_for_round(
+        &mut self,
+        time_of_day: TimeOfDay,
+        current_map: Option<&str>,
+        now_ms: i64,
+    ) -> Option<usize> {
+        let index = self.select_route(time_of_day)?;
+        let Some(current_map) = current_map else {
+            return Some(index);
+        };
+        let plan = Arc::clone(&self.world.plan);
+        let route = &plan.route_plan.routes[index];
+        let first_map = route
+            .stages
+            .first()
+            .map(|stage| normalize_map_name(&stage.map_name))
+            .unwrap_or_default();
+        if first_map.is_empty() || first_map == current_map {
+            return Some(index);
+        }
+        if let Some(stage) = route
+            .stages
+            .iter()
+            .find(|stage| normalize_map_name(&stage.map_name) == current_map)
+        {
+            let first_step = stage.steps.first().map_or("", |step| step.name.as_str());
+            self.world.emit(
+                now_ms,
+                RuntimeEventKind::Log {
+                    level: EventLevel::Warn,
+                    message: format!(
+                        "轮转地图冲突：当前地图「{current_map}」与路线 {}「{}」首环节地图「{first_map}」不一致，已定位到环节 {}「{}」步骤 01「{first_step}」",
+                        route.id.0, route.name, stage.id.0, stage.name
+                    ),
+                },
+            );
+            self.set_map_round_resume(&route.id, &stage.id, now_ms);
+            return Some(index);
+        }
+        if let Some((route_index, stage_index)) =
+            self.route_stage_for_map(current_map, time_of_day, &route.id.clone())
+        {
+            let target_route = &plan.route_plan.routes[route_index];
+            let target_stage = &target_route.stages[stage_index];
+            let first_step = target_stage
+                .steps
+                .first()
+                .map_or("", |step| step.name.as_str());
+            self.world.emit(
+                now_ms,
+                RuntimeEventKind::Log {
+                    level: EventLevel::Warn,
+                    message: format!(
+                        "轮转地图冲突：当前地图「{current_map}」不在路线 {}「{}」的环节地图中，已按轮转策略切换路线 {}「{}」环节 {}「{}」步骤 01「{first_step}」",
+                        route.id.0,
+                        route.name,
+                        target_route.id.0,
+                        target_route.name,
+                        target_stage.id.0,
+                        target_stage.name
+                    ),
+                },
+            );
+            self.set_map_round_resume(&target_route.id, &target_stage.id, now_ms);
+            return Some(route_index);
+        }
+        self.world.emit(
+            now_ms,
+            RuntimeEventKind::Log {
+                level: EventLevel::Warn,
+                message: format!(
+                    "轮转地图提示：当前地图「{current_map}」未匹配方案中的任何环节地图，按轮转策略继续路线 {}「{}」",
+                    route.id.0, route.name
+                ),
+            },
+        );
+        Some(index)
+    }
+
+    /// 写入本轮地图定位结果，由 `start_round` 从匹配环节第一步开始执行。
+    fn set_map_round_resume(&mut self, route_id: &RouteId, stage_id: &crate::plan::StageId, now_ms: i64) {
+        self.pending_resume = Some(RuntimeCheckpoint {
+            plan_id: self.world.plan.id.clone(),
+            route_id: route_id.clone(),
+            stage_id: stage_id.clone(),
+            step_index: 0,
+            round: self.round.saturating_add(1),
+            saved_at: now_ms,
+        });
+    }
+
     /// 按轮转模式与生效时段选择下一条路线；没有可执行路线时返回 `None`。
     fn select_route(&mut self, time_of_day: TimeOfDay) -> Option<usize> {
         let plan = Arc::clone(&self.world.plan);
@@ -689,21 +827,28 @@ impl InstanceExecutor {
 
 /// 方案是否至少有一个生效模板配置了当前地图识别，可在恢复时做地图确认。
 fn plan_supports_map_validation(plan: &Plan) -> bool {
-    let template_id_configured = |template_id: &TemplateId| {
+    current_map_template(plan).is_some()
+}
+
+/// 优先使用配置了当前地图识别的默认模板；否则取首个配置了该识别的环节模板。
+fn current_map_template(plan: &Plan) -> Option<TemplateId> {
+    let configured = |template_id: &TemplateId| {
         plan.effective_config(template_id, RecognitionItemId::CurrentMap)
             .is_some()
     };
-    plan.default_template()
-        .is_some_and(|template| template_id_configured(&template.id))
-        || plan
-            .route_plan
-            .routes
-            .iter()
-            .flat_map(|route| &route.stages)
-            .any(|stage| {
-                stage_template_id(plan, stage)
-                    .is_some_and(|template_id| template_id_configured(&template_id))
-            })
+    if let Some(template) = plan.default_template()
+        && configured(&template.id)
+    {
+        return Some(template.id.clone());
+    }
+    plan.route_plan
+        .routes
+        .iter()
+        .flat_map(|route| &route.stages)
+        .find_map(|stage| {
+            let template_id = stage_template_id(plan, stage)?;
+            configured(&template_id).then_some(template_id)
+        })
 }
 
 /// 环节使用的地图模板：环节绑定优先，否则回落到默认模板。
@@ -974,6 +1119,10 @@ mod tests {
             Self {
                 map_name: Arc::new(Mutex::new(Some(map_name.to_string()))),
             }
+        }
+
+        fn set_map(&self, map_name: &str) {
+            *self.map_name.lock().expect("锁可用") = Some(map_name.to_string());
         }
     }
 
@@ -2601,6 +2750,95 @@ mod tests {
                     && message.contains("r2")
             }),
             "切换路线应记录冲突处理结果：{logs:?}"
+        );
+    }
+
+    #[test]
+    fn executor_keeps_current_map_stage_when_next_rotated_route_does_not_cover_map() {
+        let input = RecordingInput::new();
+        let snapshot = MapSnapshot::new("盟重省");
+        let services = Arc::new(ExecutionServices::new(
+            input.clone(),
+            snapshot.clone(),
+            super::super::driver::DEFAULT_LEASE_DURATION_MS,
+        ));
+        let plan = map_aware_plan(plan_with(vec![
+            route(
+                "r1",
+                vec![
+                    stage_on_map(
+                        "s1",
+                        "盟重省传送",
+                        "盟重省",
+                        vec![input_step("st-a", key_events("A"), None)],
+                    ),
+                    stage_on_map(
+                        "s2",
+                        "魔灵大陆传送",
+                        "魔灵大陆",
+                        vec![input_step("st-b", key_events("B"), None)],
+                    ),
+                    stage_on_map(
+                        "s3",
+                        "神灵大陆挂机",
+                        "神灵大陆",
+                        vec![input_step("st-c", key_events("C"), None)],
+                    ),
+                ],
+            ),
+            route(
+                "r2",
+                vec![stage_on_map(
+                    "s4",
+                    "第四大陆怪",
+                    "魔灵大陆",
+                    vec![input_step("st-d", key_events("D"), None)],
+                )],
+            ),
+        ]));
+        let mut executor = executor_with(plan, services);
+
+        assert_eq!(
+            executor.tick(0, noon()),
+            ExecutorTick::RoundCompleted {
+                route_id: RouteId::from("r1"),
+                round: 1,
+            }
+        );
+        executor.take_events();
+        // 第一轮按步骤传送到了神灵大陆；下一轮轮转本应切到 r2（魔灵大陆）。
+        snapshot.set_map("神灵大陆");
+        assert_eq!(
+            executor.tick(100, noon()),
+            ExecutorTick::RoundCompleted {
+                route_id: RouteId::from("r1"),
+                round: 2,
+            },
+            "下一条轮转路线 r2 不包含当前地图时，不应切换到 r2 在错误地图上执行"
+        );
+        let calls = input.calls();
+        assert_eq!(
+            calls,
+            vec![
+                InputCall::Key("A".into(), true),
+                InputCall::Key("A".into(), false),
+                InputCall::Key("B".into(), true),
+                InputCall::Key("B".into(), false),
+                InputCall::Key("C".into(), true),
+                InputCall::Key("C".into(), false),
+                InputCall::Key("C".into(), true),
+                InputCall::Key("C".into(), false),
+            ],
+            "应继续在当前地图对应的神灵大陆环节执行，而不是执行其他地图的步骤"
+        );
+        let logs = log_messages(&mut executor);
+        assert!(
+            logs.iter().any(|message| {
+                message.contains("轮转地图冲突")
+                    && message.contains("神灵大陆")
+                    && message.contains("s3")
+            }),
+            "应记录轮转时的地图冲突与定位到的环节：{logs:?}"
         );
     }
 
