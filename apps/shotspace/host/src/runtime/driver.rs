@@ -35,9 +35,12 @@ pub const TRANSFER_SETTLE_STUCK_POLLS: u32 = 4;
 pub const MAX_RANDOM_RECOVERY_MOVES: u32 = 16;
 /// 上一步动作可能触发角色移动后，下一步动作前等待停稳的确认时长（毫秒）
 /// 与上限（毫秒）；确保角色走位动画和传送弹窗已完成。
-pub const ACTION_STOP_CONFIRM_MS: i64 = 360;
+pub const ACTION_STOP_CONFIRM_MS: i64 = 600;
 /// 上一步动作后等待停稳的超时上限（毫秒）。
-pub const ACTION_STOP_TIMEOUT_MS: i64 = 3_000;
+pub const ACTION_STOP_TIMEOUT_MS: i64 = 5_000;
+/// 右键移动后，在执行步骤动作（点击/键鼠）前至少等待的时间（毫秒），
+/// 确保人物完成 2 格移动动画并真正停稳。
+pub const MOVEMENT_ACTION_READY_MS: i64 = 1_000;
 /// 单个传送步骤内最多右键寻路次数，覆盖跨地图长距离（每次仅移动 2 格）。
 pub const MAX_TRANSFER_MOVE_CLICKS: usize = 512;
 /// 人物连续多次未移动（原地不动）后判定寻路被卡住。
@@ -150,6 +153,7 @@ struct PendingInput {
     is_ui_operation: bool,
     screen_point: Option<Point>,
     last_move_at_ms: Option<i64>,
+    last_movement_click_at_ms: Option<i64>,
     settle_last_position: Option<MapPoint>,
     settle_next_poll_ms: Option<i64>,
     settle_origin_polls: u32,
@@ -293,6 +297,7 @@ impl ExecutionDriver {
                         is_ui_operation,
                         screen_point,
                         last_move_at_ms: None,
+                        last_movement_click_at_ms: None,
                         settle_last_position: None,
                         settle_next_poll_ms: None,
                         settle_origin_polls: 0,
@@ -413,25 +418,10 @@ impl ExecutionDriver {
                 PendingAction::Standard {
                     click,
                     target_marker,
-                    await_stop_after,
+                    ..
                 } => {
                     if let Some(target_point) = target_marker {
                         self.services.input.mark_target(*target_point);
-                    }
-                    if *await_stop_after
-                        && let Some(point) = click
-                    {
-                        let step_label = transfer_step_label(world);
-                        world.emit(
-                            now_ms,
-                            super::event::RuntimeEventKind::Log {
-                                level: super::event::EventLevel::Info,
-                                message: format!(
-                                    "{step_label}到达目标并执行步骤点击：屏幕坐标 ({}, {})",
-                                    point.x, point.y
-                                ),
-                            },
-                        );
                     }
                     inject_input(self.services.input.as_ref(), *click, &pending.events)
                 }
@@ -458,6 +448,7 @@ impl ExecutionDriver {
                 let predicted = predicted_after_move(origin, waypoint);
                 world.update_estimated_position(predicted);
                 pending.last_move_at_ms = Some(now_ms);
+                pending.last_movement_click_at_ms = Some(now_ms);
                 pending.settle_last_position = None;
                 pending.settle_next_poll_ms = None;
                 pending.settle_origin_polls = 0;
@@ -507,6 +498,7 @@ impl ExecutionDriver {
                     world.set_feedback(ExecutionFeedback::InputDone(Err(reason)));
                     return true;
                 }
+                pending.last_movement_click_at_ms = Some(now_ms);
                 if let Some(recovery) = pending.position_recovery.as_mut() {
                     recovery.last_move_at_ms = Some(now_ms);
                     recovery.last_position = None;
@@ -663,6 +655,11 @@ impl ExecutionDriver {
                     kind,
                 }));
             }
+            if let Some(last_move) = pending.last_movement_click_at_ms
+                && now_ms.saturating_sub(last_move) < MOVEMENT_ACTION_READY_MS
+            {
+                return Ok(ActionPlan::Wait);
+            }
             let screen = resolve_step_screen_point_from(
                 world,
                 anchor,
@@ -709,7 +706,9 @@ impl ExecutionDriver {
         Ok(ActionPlan::Execute(PendingAction::Standard {
             click,
             target_marker: None,
-            await_stop_after: false,
+            await_stop_after: pending.is_ui_operation
+                && pending.screen_point.is_some()
+                && pending.click.is_some(),
         }))
     }
 

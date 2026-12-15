@@ -7,10 +7,11 @@ use shotspace_lib::plan::{
     TimeOfDay,
 };
 use shotspace_lib::runtime::{
-    BooleanOutcome, ExecutionServices, ExecutionWorld, ForegroundGuard, InputDriver,
-    InstanceConfig, InstanceExecutor, InstanceId, RecognitionHistory, RecognitionResult,
-    RuntimeEventKind, Snapshot, SnapshotRecognizer, TRANSFER_MOVE_INTERVAL_MS,
-    TRANSFER_SETTLE_POLL_MS, TRANSFER_SETTLE_STUCK_POLLS, WindowView,
+    ACTION_STOP_CONFIRM_MS, BooleanOutcome, ExecutionServices, ExecutionWorld, ForegroundGuard,
+    InputDriver, InstanceConfig, InstanceExecutor, InstanceId, RecognitionHistory,
+    RecognitionResult, RuntimeEventKind, Snapshot, SnapshotRecognizer,
+    MOVEMENT_ACTION_READY_MS, TRANSFER_MOVE_INTERVAL_MS, TRANSFER_SETTLE_POLL_MS,
+    TRANSFER_SETTLE_STUCK_POLLS, WindowView,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -345,11 +346,22 @@ fn transfer_stage_right_clicks_until_within_four_tiles_then_clicks_target() {
     );
     assert_eq!(
         executor.tick(t10, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running,
+        "到达目标范围后还需等待移动动画完成，人物停稳后再执行步骤动作"
+    );
+    assert!(
+        !input
+            .calls()
+            .iter()
+            .any(|call| matches!(call, InputCall::Left(_))),
+        "移动后未到停稳等待时间前不应执行步骤动作"
+    );
+    assert_eq!(
+        executor.tick(t8 + MOVEMENT_ACTION_READY_MS, noexcept()),
         shotspace_lib::runtime::ExecutorTick::RoundCompleted {
             route_id: "r1".into(),
             round: 1,
-        },
-        "到达目标范围后应等待人物停稳，再执行步骤动作并完成步骤"
+        }
     );
     let calls = input.calls();
     assert_eq!(
@@ -505,6 +517,15 @@ fn recognition_failure_keeps_moving_toward_nearby_target_until_position_recogniz
             TRANSFER_MOVE_INTERVAL_MS + TRANSFER_SETTLE_POLL_MS,
             noexcept()
         ),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        input.calls().len(),
+        2,
+        "刚识别到坐标但移动动画未到停稳等待时间前不应执行步骤动作"
+    );
+    assert_eq!(
+        executor.tick(MOVEMENT_ACTION_READY_MS, noexcept()),
         shotspace_lib::runtime::ExecutorTick::RoundCompleted {
             route_id: "r1".into(),
             round: 1,
@@ -516,7 +537,7 @@ fn recognition_failure_keeps_moving_toward_nearby_target_until_position_recogniz
             MapPoint::new(102, 100),
             MapPoint::new(104, 100)
         ))),
-        "识别到新坐标后再执行步骤动作"
+        "识别到新坐标并停稳后再执行步骤动作"
     );
 }
 
@@ -2088,6 +2109,8 @@ fn next_step_action_waits_for_character_stop_after_previous_click() {
         Some((106, 100)),
         Some((106, 100)),
         Some((106, 100)),
+        Some((106, 100)),
+        Some((106, 100)),
     ]);
     let dialog_step = Step {
         id: "step-ui".into(),
@@ -2124,6 +2147,15 @@ fn next_step_action_waits_for_character_stop_after_previous_click() {
         shotspace_lib::runtime::ExecutorTick::Running
     );
     assert_eq!(
+        input.calls().len(),
+        1,
+        "移动后未到停稳等待时间前不应执行第一步点击动作"
+    );
+    assert_eq!(
+        executor.tick(MOVEMENT_ACTION_READY_MS, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
         input.calls(),
         vec![
             InputCall::Right(screen_for(
@@ -2138,42 +2170,30 @@ fn next_step_action_waits_for_character_stop_after_previous_click() {
         "第一步点击动作完成后不应立刻执行下一步 UI 点击"
     );
 
-    let action_at = TRANSFER_MOVE_INTERVAL_MS + TRANSFER_SETTLE_POLL_MS;
+    let action_at = MOVEMENT_ACTION_READY_MS;
+    let first_poll = action_at + TRANSFER_MOVE_INTERVAL_MS;
+    for now in [first_poll, first_poll + TRANSFER_SETTLE_POLL_MS] {
+        assert_eq!(
+            executor.tick(now, noexcept()),
+            shotspace_lib::runtime::ExecutorTick::Running
+        );
+    }
+    let same_since = first_poll + TRANSFER_SETTLE_POLL_MS;
+    let confirm_polls = (ACTION_STOP_CONFIRM_MS + TRANSFER_SETTLE_POLL_MS - 1)
+        / TRANSFER_SETTLE_POLL_MS;
+    for poll in 1..confirm_polls {
+        assert_eq!(
+            executor.tick(
+                same_since + i64::from(poll) * TRANSFER_SETTLE_POLL_MS,
+                noexcept()
+            ),
+            shotspace_lib::runtime::ExecutorTick::Running
+        );
+        assert_eq!(input.calls().len(), 2, "人物仍在移动时不应点击弹窗按钮");
+    }
+    let ready_at = same_since + confirm_polls * TRANSFER_SETTLE_POLL_MS;
     assert_eq!(
-        executor.tick(action_at + TRANSFER_MOVE_INTERVAL_MS, noexcept()),
-        shotspace_lib::runtime::ExecutorTick::Running
-    );
-    assert_eq!(
-        executor.tick(
-            action_at + TRANSFER_MOVE_INTERVAL_MS + TRANSFER_SETTLE_POLL_MS,
-            noexcept()
-        ),
-        shotspace_lib::runtime::ExecutorTick::Running
-    );
-    assert_eq!(input.calls().len(), 2, "人物仍在移动时不应点击弹窗按钮");
-
-    assert_eq!(
-        executor.tick(
-            action_at
-                + TRANSFER_MOVE_INTERVAL_MS
-                + 2 * TRANSFER_SETTLE_POLL_MS,
-            noexcept()
-        ),
-        shotspace_lib::runtime::ExecutorTick::Running
-    );
-    assert_eq!(
-        input.calls().len(),
-        2,
-        "连续停稳确认时长未到时不应执行下一步动作"
-    );
-
-    assert_eq!(
-        executor.tick(
-            action_at
-                + TRANSFER_MOVE_INTERVAL_MS
-                + 3 * TRANSFER_SETTLE_POLL_MS,
-            noexcept()
-        ),
+        executor.tick(ready_at, noexcept()),
         shotspace_lib::runtime::ExecutorTick::RoundCompleted {
             route_id: "r1".into(),
             round: 1,
