@@ -204,6 +204,7 @@ struct PendingInput {
     screen_point: Option<Point>,
     stage_map_name: String,
     approach_interaction: bool,
+    map_check_after_stop: bool,
     map_wait_started_at: Option<i64>,
     map_wait_next_poll_ms: Option<i64>,
     last_move_at_ms: Option<i64>,
@@ -471,6 +472,7 @@ impl ExecutionDriver {
                         screen_point,
                         stage_map_name,
                         approach_interaction,
+                        map_check_after_stop: false,
                         map_wait_started_at: None,
                         map_wait_next_poll_ms: None,
                         last_move_at_ms: None,
@@ -1053,6 +1055,7 @@ impl ExecutionDriver {
         &mut self,
         world: &ExecutionWorld,
         now_ms: i64,
+        focus: Option<(f64, f64)>,
     ) -> Result<PopupWaitPoll, String> {
         let Some(mut wait) = self.popup_wait.take() else {
             return Ok(PopupWaitPoll::Ready);
@@ -1128,12 +1131,22 @@ impl ExecutionDriver {
                 if let Some(signature) = ack.signature {
                     let changed_cells = signature.changed_cells(&wait.baseline, POPUP_LUMA_DELTA);
                     let ratio = signature.changed_ratio(&wait.baseline, POPUP_LUMA_DELTA);
-                    if signature.is_significantly_changed_from(&wait.baseline) {
+                    let focus_ratio = focus.map(|(focus_x, focus_y)| {
+                        signature.changed_ratio_near(
+                            &wait.baseline,
+                            POPUP_LUMA_DELTA,
+                            focus_x,
+                            focus_y,
+                        )
+                    });
+                    if signature.is_popup_visible_from(&wait.baseline, focus) {
+                        dump_popup_debug_frames(&wait.baseline, &signature, waited_ms);
                         logging::info(
                             Some(&world.instance_id),
                             format!(
-                                "检测到弹窗画面出现：变化格数={changed_cells} 比例={:.2}% 等待={waited_ms}ms",
-                                ratio * 100.0
+                                "检测到弹窗画面出现：变化格数={changed_cells} 比例={:.2}% 点击区域比例={} 等待={waited_ms}ms",
+                                ratio * 100.0,
+                                format_ratio_percent(focus_ratio)
                             ),
                         );
                         return Ok(PopupWaitPoll::Ready);
@@ -1141,8 +1154,9 @@ impl ExecutionDriver {
                     logging::debug(
                         Some(&world.instance_id),
                         format!(
-                            "弹窗画面尚未出现：变化格数={changed_cells} 比例={:.2}% 已等待={waited_ms}ms",
-                            ratio * 100.0
+                            "弹窗画面尚未出现：变化格数={changed_cells} 比例={:.2}% 点击区域比例={} 已等待={waited_ms}ms",
+                            ratio * 100.0,
+                            format_ratio_percent(focus_ratio)
                         ),
                     );
                 } else {
@@ -1476,12 +1490,20 @@ impl ExecutionDriver {
         if let Some(action) = self.plan_await_stop(world, now_ms) {
             return Ok(action);
         }
+        if awaited_stop {
+            pending.map_check_after_stop = true;
+        }
         if awaited_stop || self.has_refresh_tracked(RefreshPurpose::AwaitStop) {
             if !self.poll_or_start_refresh(world, now_ms, RefreshPurpose::AwaitStop) {
                 return Ok(ActionPlan::Wait);
             }
         }
-        if let Some(action) = self.check_stage_map(pending, world, now_ms, awaited_stop)? {
+        if let Some(action) = self.check_stage_map(
+            pending,
+            world,
+            now_ms,
+            awaited_stop || pending.map_check_after_stop,
+        )? {
             return Ok(action);
         }
         let uses_fixed_screen_point = pending.is_ui_operation && pending.screen_point.is_some();
@@ -1656,7 +1678,8 @@ impl ExecutionDriver {
         }
 
         if pending.is_ui_operation && self.popup_wait.is_some() {
-            match self.poll_popup_wait(world, now_ms)? {
+            let focus = pending.screen_point.map(popup_focus_ratio);
+            match self.poll_popup_wait(world, now_ms, focus)? {
                 PopupWaitPoll::Pending => return Ok(ActionPlan::Wait),
                 PopupWaitPoll::Ready => {}
             }
@@ -1712,6 +1735,7 @@ impl ExecutionDriver {
     ) -> Result<Option<ActionPlan>, String> {
         let required = pending.stage_map_name.trim();
         if required.is_empty() {
+            pending.map_check_after_stop = false;
             self.map_transition_pending = false;
             return Ok(None);
         }
@@ -1798,6 +1822,7 @@ impl ExecutionDriver {
             );
             pending.map_wait_started_at = None;
             pending.map_wait_next_poll_ms = None;
+            pending.map_check_after_stop = false;
             self.map_transition_pending = false;
             return Ok(None);
         }
@@ -1814,6 +1839,7 @@ impl ExecutionDriver {
             );
             pending.map_wait_started_at = Some(now_ms);
             pending.map_wait_next_poll_ms = Some(now_ms.saturating_add(STAGE_MAP_WAIT_POLL_MS));
+            pending.map_check_after_stop = false;
             self.map_transition_pending = true;
             return Ok(Some(ActionPlan::Wait));
         }
@@ -2244,6 +2270,45 @@ impl ExecutionDriver {
             ),
         );
         Some(position)
+    }
+}
+
+/// 将录制时保存的内部屏幕点换算为画面归一化焦点坐标（用于弹窗区域判定）。
+fn popup_focus_ratio(point: Point) -> (f64, f64) {
+    let layout = CoordinateMapper::default().layout();
+    let width = f64::from(layout.internal_width.max(1));
+    let height = f64::from(layout.internal_height.max(1));
+    (
+        (f64::from(point.x) / width).clamp(0.0, 1.0),
+        (f64::from(point.y) / height).clamp(0.0, 1.0),
+    )
+}
+
+/// 调试用：设置 `SHOTSPACE_POPUP_DEBUG_DIR` 时，将弹窗判定命中的基线/当前画面签名保存为 PNG。
+fn dump_popup_debug_frames(baseline: &FrameSignature, current: &FrameSignature, waited_ms: i64) {
+    let Ok(dir) = std::env::var("SHOTSPACE_POPUP_DEBUG_DIR") else {
+        return;
+    };
+    if dir.trim().is_empty() {
+        return;
+    }
+    let dir = std::path::PathBuf::from(dir);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis())
+        .unwrap_or(0);
+    let _ = baseline.to_gray_image().save(dir.join(format!("popup-{stamp}-{waited_ms}-baseline.png")));
+    let _ = current.to_gray_image().save(dir.join(format!("popup-{stamp}-{waited_ms}-probe.png")));
+}
+
+/// 比例值的统一日志格式。
+fn format_ratio_percent(ratio: Option<f32>) -> String {
+    match ratio {
+        Some(value) => format!("{:.2}%", value * 100.0),
+        None => "-".to_string(),
     }
 }
 

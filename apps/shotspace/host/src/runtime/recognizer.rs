@@ -62,6 +62,12 @@ pub const FRAME_SIGNATURE_HEIGHT: u32 = 48;
 pub const POPUP_LUMA_DELTA: u8 = 24;
 /// 判定弹窗等大范围界面出现所需的变化采样格比例阈值。
 pub const POPUP_CHANGE_RATIO: f32 = 0.015;
+/// 弹窗目标点击点附近采样窗口的半宽（采样格）。
+pub const POPUP_FOCUS_HALF_WIDTH: u32 = 20;
+/// 弹窗目标点击点附近采样窗口的半高（采样格）。
+pub const POPUP_FOCUS_HALF_HEIGHT: u32 = 18;
+/// 弹窗目标点击点附近区域所需的明显变化比例阈值，用于过滤整屏镜头/动画变化。
+pub const POPUP_FOCUS_CHANGE_RATIO: f32 = 0.15;
 
 /// 窗口画面低分辨率灰度签名，用于判断弹窗等大范围界面变化是否出现。
 #[derive(Debug, Clone, PartialEq)]
@@ -136,9 +142,83 @@ impl FrameSignature {
         self.changed_cells(baseline, luma_delta) as f32 / total as f32
     }
 
+    /// 与基线相比，在归一化焦点 `(focus_x, focus_y)` 附近窗口内的变化采样格比例。
+    pub fn changed_ratio_near(
+        &self,
+        baseline: &Self,
+        luma_delta: u8,
+        focus_x: f64,
+        focus_y: f64,
+    ) -> f32 {
+        if self.width != baseline.width
+            || self.height != baseline.height
+            || self.cells.len() != baseline.cells.len()
+        {
+            return 1.0;
+        }
+        if self.width == 0 || self.height == 0 {
+            return 0.0;
+        }
+        let center_x =
+            (focus_x.clamp(0.0, 1.0) * f64::from(self.width)) as i64;
+        let center_y =
+            (focus_y.clamp(0.0, 1.0) * f64::from(self.height)) as i64;
+        let x_start = (center_x - i64::from(POPUP_FOCUS_HALF_WIDTH)).max(0) as usize;
+        let x_end = (center_x + i64::from(POPUP_FOCUS_HALF_WIDTH))
+            .min(i64::from(self.width) - 1) as usize;
+        let y_start = (center_y - i64::from(POPUP_FOCUS_HALF_HEIGHT)).max(0) as usize;
+        let y_end = (center_y + i64::from(POPUP_FOCUS_HALF_HEIGHT))
+            .min(i64::from(self.height) - 1) as usize;
+        let width = self.width as usize;
+        let mut changed = 0usize;
+        let mut total = 0usize;
+        for y in y_start..=y_end {
+            for x in x_start..=x_end {
+                let index = y * width + x;
+                total += 1;
+                if self.cells[index].abs_diff(baseline.cells[index]) >= luma_delta {
+                    changed += 1;
+                }
+            }
+        }
+        if total == 0 {
+            0.0
+        } else {
+            changed as f32 / total as f32
+        }
+    }
+
     /// 画面是否发生足以判定弹窗出现的显著变化。
     pub fn is_significantly_changed_from(&self, baseline: &Self) -> bool {
         self.changed_ratio(baseline, POPUP_LUMA_DELTA) >= POPUP_CHANGE_RATIO
+    }
+
+    /// 判定弹窗出现：既要有整屏显著变化，也要在指定点击点附近有足够密集的变化，
+    /// 避免人物移动/镜头滚动/地图动画等整屏轻微变化被误判为弹窗。
+    pub fn is_popup_visible_from(&self, baseline: &Self, focus: Option<(f64, f64)>) -> bool {
+        if !self.is_significantly_changed_from(baseline) {
+            return false;
+        }
+        match focus {
+            Some((focus_x, focus_y)) => {
+                self.changed_ratio_near(baseline, POPUP_LUMA_DELTA, focus_x, focus_y)
+                    >= POPUP_FOCUS_CHANGE_RATIO
+            }
+            None => {
+                self.changed_ratio(baseline, POPUP_LUMA_DELTA) >= POPUP_FOCUS_CHANGE_RATIO
+            }
+        }
+    }
+
+    /// 将采样网格转成灰度图（仅用于调试弹窗画面判定时落盘检查）。
+    pub fn to_gray_image(&self) -> image::GrayImage {
+        let mut image = image::GrayImage::new(self.width, self.height);
+        for (index, value) in self.cells.iter().enumerate() {
+            let x = (index % self.width as usize) as u32;
+            let y = (index / self.width as usize) as u32;
+            image.put_pixel(x, y, image::Luma([*value]));
+        }
+        image
     }
 }
 
@@ -1593,6 +1673,44 @@ mod frame_signature_tests {
         assert!(ratio >= POPUP_CHANGE_RATIO, "ratio={ratio}");
         assert!(popup.is_significantly_changed_from(&baseline));
         assert!(!baseline.is_significantly_changed_from(&baseline));
+        assert!(
+            popup.is_popup_visible_from(&baseline, Some((0.6016, 0.3021))),
+            "点击点位于大范围弹出区域内应判定弹窗出现"
+        );
+    }
+
+    #[test]
+    fn frame_signature_rejects_broad_camera_shift_as_popup() {
+        let baseline = FrameSignature {
+            width: FRAME_SIGNATURE_WIDTH,
+            height: FRAME_SIGNATURE_HEIGHT,
+            cells: vec![0; (FRAME_SIGNATURE_WIDTH * FRAME_SIGNATURE_HEIGHT) as usize],
+        };
+        // 约 9% 采样格在整屏分散变化，模拟镜头/地图动画，而非集中弹窗。
+        let mut cells = baseline.cells.clone();
+        let width = FRAME_SIGNATURE_WIDTH as usize;
+        let mut changed = 0usize;
+        for y in (0..FRAME_SIGNATURE_HEIGHT as usize).step_by(3) {
+            for x in (0..width).step_by(4) {
+                cells[y * width + x] = 200;
+                changed += 1;
+            }
+        }
+        let broad = FrameSignature {
+            width: baseline.width,
+            height: baseline.height,
+            cells,
+        };
+        let overall = broad.changed_ratio(&baseline, POPUP_LUMA_DELTA);
+        let near = broad.changed_ratio_near(&baseline, POPUP_LUMA_DELTA, 0.6016, 0.3021);
+        assert!(
+            broad.is_significantly_changed_from(&baseline),
+            "整体变化应超过基础阈值: {overall}"
+        );
+        assert!(
+            !broad.is_popup_visible_from(&baseline, Some((0.6016, 0.3021))),
+            "整屏分散变化不应被判定为弹窗: overall={overall}, near={near}, changed={changed}"
+        );
     }
 
     #[test]

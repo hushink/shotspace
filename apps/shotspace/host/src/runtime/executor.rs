@@ -2497,6 +2497,21 @@ mod tests {
         frame_signature_with_rect(Some((20, 16, 80, 60)))
     }
 
+    /// 模拟整屏分散的镜头/动画变化（约 8.3% 采样格），并非集中弹窗。
+    fn broad_camera_shift_frame() -> FrameSignature {
+        let mut image = image::RgbaImage::from_pixel(640, 480, image::Rgba([0, 0, 0, 255]));
+        for gy in (0..48u32).step_by(3) {
+            for gx in (0..64u32).step_by(4) {
+                for py in gy * 10..gy * 10 + 10 {
+                    for px in gx * 10..gx * 10 + 10 {
+                        image.put_pixel(px, py, image::Rgba([255, 255, 255, 255]));
+                    }
+                }
+            }
+        }
+        FrameSignature::from_image(&image)
+    }
+
     fn popup_plan() -> Plan {
         let interact = Step {
             id: "st-interact".into(),
@@ -2594,6 +2609,137 @@ mod tests {
             "窗口同步后画面尚未变化前仍不得执行 UI 点击"
         );
 
+        assert_eq!(
+            executor.tick(200, noon()),
+            ExecutorTick::RoundCompleted {
+                route_id: RouteId::from("r1"),
+                round: 1
+            }
+        );
+        assert_eq!(input.calls().len(), 2);
+        assert_eq!(
+            input.calls()[1],
+            InputCall::Click(ScreenPoint::new(616, 232))
+        );
+    }
+
+    #[test]
+    fn async_map_transition_check_waits_after_delayed_refresh_ack() {
+        let input = RecordingInput::new();
+        let dispatcher = ManualDispatcher::new();
+        let snapshot = TestSnapshot::with_player(100, 100);
+        let services = manual_services(&input, &snapshot, &dispatcher);
+        let ui_step = Step {
+            id: "st-ui".into(),
+            name: "点击弹窗".into(),
+            is_ui_operation: true,
+            screen_point: Some(Point { x: 900, y: 300 }),
+            coordinate: Some(Point { x: 100, y: 100 }),
+            delay_ms: None,
+            input: None,
+        };
+        let plan = map_aware_plan(plan_with(vec![route(
+            "r1",
+            vec![
+                stage_on_map("s1", "盟重省传送", "盟重省", vec![ui_step]),
+                stage_on_map(
+                    "s2",
+                    "魔灵大陆挂机",
+                    "魔灵大陆",
+                    vec![coordinate_step("st-target", 104, 100)],
+                ),
+            ],
+        )]));
+        let mut executor = executor_with(plan, services);
+
+        let mut map_name = "盟重省".to_string();
+        let mut completed_jobs = 0usize;
+        let mut now_ms = 0i64;
+        let mut complete_new_jobs = |now_ms: i64, map_name: &str| {
+            let jobs = dispatcher.jobs_for_lane(RecognitionLane::Decision);
+            for job in jobs.iter().skip(completed_jobs) {
+                let mut values = Vec::new();
+                if job.items.contains(&RecognitionItemId::CharacterPosition) {
+                    values.push((
+                        RecognitionItemId::CharacterPosition,
+                        player_value(100, 100),
+                    ));
+                }
+                if job.items.contains(&RecognitionItemId::CurrentMap) {
+                    values.push((
+                        RecognitionItemId::CurrentMap,
+                        RecognitionResult::Text {
+                            value: map_name.to_string(),
+                        },
+                    ));
+                }
+                dispatcher.complete(job, now_ms, &values);
+            }
+            completed_jobs = jobs.len();
+        };
+
+        // 第一阶段点击后，异步识别刷新返回旧地图，不应在旧地图继续执行下一阶段步骤。
+        for _ in 0..40 {
+            let outcome = executor.tick(now_ms, noon());
+            complete_new_jobs(now_ms, &map_name);
+            now_ms += 50;
+            if matches!(outcome, ExecutorTick::RoundCompleted { .. }) {
+                break;
+            }
+        }
+        assert_eq!(
+            input.calls(),
+            vec![InputCall::Click(ScreenPoint::new(900, 300))],
+            "地图仍为盟重省时不得在旧地图执行魔灵大陆阶段步骤"
+        );
+
+        map_name = "魔灵大陆".into();
+        let mut completed = false;
+        for _ in 0..120 {
+            if matches!(
+                executor.tick(now_ms, noon()),
+                ExecutorTick::RoundCompleted { .. }
+            ) {
+                completed = true;
+                break;
+            }
+            complete_new_jobs(now_ms, &map_name);
+            now_ms += 50;
+        }
+        assert!(completed, "地图切换到魔灵大陆后应继续完成后续步骤");
+        assert_eq!(
+            input.calls(),
+            vec![
+                InputCall::Click(ScreenPoint::new(900, 300)),
+                InputCall::Click(ScreenPoint::new(725, 302)),
+            ],
+            "应等地图切换后才执行下一阶段目标点击"
+        );
+    }
+
+    #[test]
+    fn popup_click_ignores_broad_screen_shift_and_waits_for_actual_popup() {
+        let input = RecordingInput::new();
+        let snapshot = PopupSnapshot::new(vec![
+            Some(flat_frame()),
+            Some(broad_camera_shift_frame()),
+            Some(popup_frame()),
+        ]);
+        let services = Arc::new(ExecutionServices::new(
+            input.clone(),
+            snapshot,
+            super::super::driver::DEFAULT_LEASE_DURATION_MS,
+        ));
+        let mut executor = executor_with(popup_plan(), services);
+
+        assert_eq!(executor.tick(0, noon()), ExecutorTick::Running);
+        assert_eq!(input.calls().len(), 1);
+        assert_eq!(executor.tick(100, noon()), ExecutorTick::Running);
+        assert_eq!(
+            input.calls().len(),
+            1,
+            "整屏分散变化不应被误判为弹窗出现而提前点击"
+        );
         assert_eq!(
             executor.tick(200, noon()),
             ExecutorTick::RoundCompleted {
