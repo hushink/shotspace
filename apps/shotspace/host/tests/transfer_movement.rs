@@ -81,6 +81,7 @@ impl InputDriver for RecordingInput {
 struct ScriptedSnapshot {
     players: Arc<Mutex<VecDeque<Option<(u32, u32)>>>>,
     auto_grind: bool,
+    calls: Arc<Mutex<Vec<(i64, Vec<RecognitionItemId>)>>>,
 }
 
 impl ScriptedSnapshot {
@@ -88,6 +89,7 @@ impl ScriptedSnapshot {
         Self {
             players: Arc::new(Mutex::new(players.into())),
             auto_grind: false,
+            calls: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
@@ -95,7 +97,12 @@ impl ScriptedSnapshot {
         Self {
             players: Arc::new(Mutex::new(players.into())),
             auto_grind: true,
+            calls: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    fn calls(&self) -> Vec<(i64, Vec<RecognitionItemId>)> {
+        self.calls.lock().expect("锁可用").clone()
     }
 }
 
@@ -104,12 +111,16 @@ impl SnapshotRecognizer for ScriptedSnapshot {
         &self,
         _plan: &Plan,
         _template_id: &shotspace_lib::plan::TemplateId,
-        _items: &[RecognitionItemId],
+        items: &[RecognitionItemId],
         window_handle: &str,
         window_fingerprint: &str,
         history: &mut RecognitionHistory,
         now_ms: i64,
     ) -> Snapshot {
+        self.calls
+            .lock()
+            .expect("锁可用")
+            .push((now_ms, items.to_vec()));
         let mut snapshot = Snapshot::new(window_fingerprint, now_ms);
         let auto_grind = RecognitionResult::Boolean {
             value: if self.auto_grind {
@@ -752,7 +763,7 @@ fn ui_operation_step_with_recorded_keyboard_moves_and_replays_at_target() {
 }
 
 #[test]
-fn obstacle_memory_skips_tried_detour_direction_until_bypassed() {
+fn obstacle_detour_success_keeps_side_direction_without_backtracking() {
     let input = RecordingInput::new();
     let mut players = vec![Some((100, 100))];
     // direct 1 原地未动，确认受阻
@@ -803,8 +814,63 @@ fn obstacle_memory_skips_tried_detour_direction_until_bypassed() {
     );
     assert_eq!(
         rights[3],
-        screen_for(MapPoint::new(100, 102), MapPoint::new(100, 100)),
-        "同一障碍再次受阻时不应重复尝试已试过的方向 1，应换个方向"
+        screen_for(MapPoint::new(100, 102), MapPoint::new(100, 104)),
+        "侧移成功不应被记为不能走，再次受阻后应继续沿同一侧绕行，而不是反向回到上一坐标"
+    );
+}
+
+#[test]
+fn obstacle_memory_skips_failed_detour_direction() {
+    let input = RecordingInput::new();
+    let mut players = vec![Some((100, 100))];
+    // 直行受阻
+    players.extend(vec![Some((100, 100)); TRANSFER_SETTLE_STUCK_POLLS as usize]);
+    // 侧移方向 1 也失败（原地不动）
+    players.extend(vec![Some((100, 100)); TRANSFER_SETTLE_STUCK_POLLS as usize]);
+    let snapshot = ScriptedSnapshot::new(players);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 108, 100)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    let mut now = 0;
+    while input
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, InputCall::Right(_)))
+        .count()
+        < 3
+    {
+        now += 50;
+        let _ = executor.tick(now, noexcept());
+        assert!(now < 30_000, "应完成障碍绕行尝试");
+    }
+    let rights: Vec<ScreenPoint> = input
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            InputCall::Right(point) => Some(point),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        rights[1],
+        screen_for(MapPoint::new(100, 100), MapPoint::new(100, 102)),
+        "受阻后先尝试侧移方向 1"
+    );
+    assert_eq!(
+        rights[2],
+        screen_for(MapPoint::new(100, 100), MapPoint::new(100, 98)),
+        "方向 1 移动失败后应记为不能走，下一步改试相反侧方向"
     );
 }
 
@@ -2345,5 +2411,133 @@ fn transfer_stage_marks_fixed_target_when_within_four_tiles() {
         input.targets(),
         vec![screen_for(MapPoint::new(100, 100), MapPoint::new(104, 100))],
         "距离进入 4 格后执行目标点击时也应标出目标位置"
+    );
+}
+
+#[test]
+fn next_step_refreshes_snapshot_after_previous_click_settles() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![Some((100, 100)); 16]);
+    let fixed_click = |id: &str, x: i32| Step {
+        id: id.into(),
+        name: id.into(),
+        is_ui_operation: true,
+        screen_point: Some(Point {
+            x: x as u32,
+            y: 300,
+        }),
+        coordinate: Some(Point { x: 100, y: 100 }),
+        delay_ms: None,
+        input: None,
+    };
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![fixed_click("step-1", 900), fixed_click("step-2", 910)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot.clone());
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    let full_recognitions = || -> Vec<(i64, Vec<RecognitionItemId>)> {
+        snapshot
+            .calls()
+            .into_iter()
+            .filter(|(_, items)| items.len() > 1)
+            .collect()
+    };
+    assert_eq!(
+        input.calls(),
+        vec![InputCall::Left(ScreenPoint::new(900, 300))],
+        "第一步点击已完成"
+    );
+
+    for now in [240, 420, 600, 780] {
+        assert_eq!(
+            executor.tick(now, noexcept()),
+            shotspace_lib::runtime::ExecutorTick::Running
+        );
+        assert_eq!(input.calls().len(), 1, "人物未停稳前不应执行下一步点击");
+    }
+
+    assert_eq!(
+        executor.tick(960, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::RoundCompleted {
+            route_id: "r1".into(),
+            round: 1,
+        }
+    );
+    let recognitions = full_recognitions();
+    assert_eq!(
+        recognitions.last().expect("停稳后应有重新识别").0,
+        960,
+        "人物停稳确认完成后必须重新识别最新画面，再执行下一步"
+    );
+    assert_eq!(
+        input.calls(),
+        vec![
+            InputCall::Left(ScreenPoint::new(900, 300)),
+            InputCall::Left(ScreenPoint::new(910, 300)),
+        ]
+    );
+}
+
+#[test]
+fn click_triggered_map_change_resyncs_position_after_teleport() {
+    let input = RecordingInput::new();
+    let mut players = vec![Some((100, 100)), Some((100, 100))];
+    players.extend(vec![Some((10, 10)); 12]);
+    let snapshot = ScriptedSnapshot::new(players);
+    let ui_click = Step {
+        id: "step-teleport".into(),
+        name: "点击传送弹窗".into(),
+        is_ui_operation: true,
+        screen_point: Some(Point { x: 900, y: 300 }),
+        coordinate: Some(Point { x: 100, y: 100 }),
+        delay_ms: None,
+        input: None,
+    };
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![ui_click, coordinate_step("step-2", 12, 10)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    let mut now = 0;
+    let mut completed = false;
+    while now < 3_000 {
+        now += 50;
+        match executor.tick(now, noexcept()) {
+            shotspace_lib::runtime::ExecutorTick::RoundCompleted { .. } => {
+                completed = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        completed,
+        "点击传送后应在新地图位置重新识别并继续执行下一步，而不是沿用旧地图坐标或等待超时"
+    );
+    assert_eq!(
+        input.calls(),
+        vec![
+            InputCall::Left(ScreenPoint::new(900, 300)),
+            InputCall::Left(screen_for(MapPoint::new(10, 10), MapPoint::new(12, 10))),
+        ],
+        "新地图人物位置 (10,10) 应被接受并用于点击目标 (12,10)"
     );
 }

@@ -234,6 +234,8 @@ pub struct ExecutionDriver {
     services: Arc<ExecutionServices>,
     pending_input: Option<PendingInput>,
     await_stop: Option<StopWait>,
+    allow_position_jump: bool,
+    position_jump_candidate: Option<MapPoint>,
     random_state: u64,
 }
 
@@ -254,6 +256,8 @@ impl ExecutionDriver {
             services,
             pending_input: None,
             await_stop: None,
+            allow_position_jump: false,
+            position_jump_candidate: None,
             random_state,
         }
     }
@@ -323,6 +327,8 @@ impl ExecutionDriver {
     /// 取消挂起批次与实例的排队 / 持有租约（停止或冻结时调用）。
     pub fn cancel(&mut self, instance_id: &InstanceId, now_ms: i64) {
         self.pending_input = None;
+        self.allow_position_jump = false;
+        self.position_jump_candidate = None;
         if let Ok(mut scheduler) = self.services.scheduler.lock() {
             scheduler.cancel(instance_id, now_ms);
         }
@@ -368,6 +374,18 @@ impl ExecutionDriver {
         items: &[RecognitionItemId],
         now_ms: i64,
     ) {
+        self.recognize_into_world(world, template_id, items, now_ms);
+        world.set_feedback(ExecutionFeedback::SnapshotReady);
+    }
+
+    /// 批量识别并写入执行世界，但不产生执行反馈。
+    fn recognize_into_world(
+        &self,
+        world: &mut ExecutionWorld,
+        template_id: &TemplateId,
+        items: &[RecognitionItemId],
+        now_ms: i64,
+    ) {
         let snapshot = {
             let ExecutionWorld {
                 plan,
@@ -388,7 +406,25 @@ impl ExecutionDriver {
         };
         world.active_template_id = Some(template_id.clone());
         world.ingest_snapshot(snapshot);
-        world.set_feedback(ExecutionFeedback::SnapshotReady);
+    }
+
+    /// 停稳等待结束后重新识别决策快照，确保下一步使用点击/传送后的最新地图与坐标。
+    fn refresh_decision_snapshot(&self, world: &mut ExecutionWorld, now_ms: i64) {
+        let template_id = world.active_template_id.clone().or_else(|| {
+            world
+                .plan
+                .default_template()
+                .map(|template| template.id.clone())
+        });
+        let Some(template_id) = template_id else {
+            return;
+        };
+        self.recognize_into_world(
+            world,
+            &template_id,
+            &crate::plan::RECOGNITION_ITEMS,
+            now_ms,
+        );
     }
 
     /// 尝试执行挂起的输入批次：先解析坐标，再申请租约并注入。
@@ -483,6 +519,8 @@ impl ExecutionDriver {
                 pending.last_click_from = Some(origin);
                 pending.last_click_kind = Some(kind);
                 pending.move_clicks += 1;
+                self.allow_position_jump = false;
+                self.position_jump_candidate = None;
                 if let Some(target) = pending.click {
                     let remaining = map_distance(predicted, target);
                     if pending.move_clicks == 1 {
@@ -542,13 +580,19 @@ impl ExecutionDriver {
             PendingAction::Standard {
                 await_stop_after, ..
             } => {
-                if result.is_ok() && await_stop_after {
+                let input_ok = result.is_ok();
+                if input_ok && await_stop_after {
                     self.await_stop = Some(StopWait {
                         started_at_ms: now_ms,
                         last_position: None,
                         same_since_ms: None,
                         next_poll_ms: None,
                     });
+                }
+                if input_ok {
+                    // 步骤点击可能触发传送/切换地图，允许随后确认到的大坐标跳变。
+                    self.allow_position_jump = true;
+                    self.position_jump_candidate = None;
                 }
                 world.set_feedback(ExecutionFeedback::InputDone(result));
                 true
@@ -562,8 +606,12 @@ impl ExecutionDriver {
         world: &mut ExecutionWorld,
         now_ms: i64,
     ) -> Result<ActionPlan, String> {
+        let awaited_stop = self.await_stop.is_some();
         if let Some(action) = self.plan_await_stop(world, now_ms) {
             return Ok(action);
+        }
+        if awaited_stop {
+            self.refresh_decision_snapshot(world, now_ms);
         }
         let uses_fixed_screen_point = pending.is_ui_operation && pending.screen_point.is_some();
         if !uses_fixed_screen_point
@@ -982,7 +1030,7 @@ impl ExecutionDriver {
     }
 
     /// 传送寻路期间刷新人物坐标；识别失败返回 `None`，由调用方沿用估算位置。
-    fn observe_position(&self, world: &mut ExecutionWorld, now_ms: i64) -> Option<MapPoint> {
+    fn observe_position(&mut self, world: &mut ExecutionWorld, now_ms: i64) -> Option<MapPoint> {
         let Some(template_id) = world.active_template_id.clone() else {
             world.position_recognized = false;
             return None;
@@ -1014,9 +1062,23 @@ impl ExecutionDriver {
             && map_distance(baseline, position) > TRANSFER_MAX_OBSERVATION_JUMP_TILES
         {
             // 单次移动最多 2 格；跳变过大通常是 OCR 误读，忽略并保留推算位置。
+            // 但步骤点击可能导致传送/切换地图：连续两次识别到同一新坐标时确认为真实位置。
+            if self.allow_position_jump {
+                if self.position_jump_candidate == Some(position) {
+                    self.position_jump_candidate = None;
+                    self.allow_position_jump = false;
+                    world.update_estimated_position(position);
+                    world.position_recognized = true;
+                    return Some(position);
+                }
+                self.position_jump_candidate = Some(position);
+            } else {
+                self.position_jump_candidate = None;
+            }
             world.position_recognized = false;
             return None;
         }
+        self.position_jump_candidate = None;
         world.update_estimated_position(position);
         world.position_recognized = true;
         Some(position)
@@ -1100,19 +1162,22 @@ fn resolve_obstacle(
         }
         MoveKind::Detour => {
             let side = pending.detour_side;
-            pending.tried_detour_sides |= detour_side_bit(side);
             if moved {
-                // 侧移成功，先尝试直行；若仍受阻会跳过已试过的方向。
+                // 侧移成功说明该方向可走，不应记为“不能走”；先尝试直行，
+                // 若仍受阻会继续沿用同一侧方向绕行，避免反向跳回上一坐标。
                 pending.detour_side = 0;
-            } else if let Some(next) =
-                next_untried_detour_side(pending.tried_detour_sides)
-            {
-                pending.detour_side = next;
             } else {
-                return Err(format!(
-                    "传送寻路无进展：障碍物各绕行方向均已尝试，人物停在 ({}, {})，目标 ({}, {})",
-                    actual.x, actual.y, target.x, target.y
-                ));
+                pending.tried_detour_sides |= detour_side_bit(side);
+                if let Some(next) =
+                    next_untried_detour_side(pending.tried_detour_sides)
+                {
+                    pending.detour_side = next;
+                } else {
+                    return Err(format!(
+                        "传送寻路无进展：障碍物各绕行方向均已尝试，人物停在 ({}, {})，目标 ({}, {})",
+                        actual.x, actual.y, target.x, target.y
+                    ));
+                }
             }
         }
     }
