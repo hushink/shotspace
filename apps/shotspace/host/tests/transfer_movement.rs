@@ -2054,6 +2054,7 @@ fn next_step_action_waits_for_character_stop_after_previous_click() {
         Some((104, 100)),
         Some((106, 100)),
         Some((106, 100)),
+        Some((106, 100)),
     ]);
     let dialog_step = Step {
         id: "step-ui".into(),
@@ -2123,6 +2124,21 @@ fn next_step_action_waits_for_character_stop_after_previous_click() {
             action_at
                 + TRANSFER_MOVE_INTERVAL_MS
                 + 2 * TRANSFER_SETTLE_POLL_MS,
+            noexcept()
+        ),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        input.calls().len(),
+        2,
+        "连续停稳确认时长未到时不应执行下一步动作"
+    );
+
+    assert_eq!(
+        executor.tick(
+            action_at
+                + TRANSFER_MOVE_INTERVAL_MS
+                + 3 * TRANSFER_SETTLE_POLL_MS,
             noexcept()
         ),
         shotspace_lib::runtime::ExecutorTick::RoundCompleted {

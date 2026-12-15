@@ -33,6 +33,11 @@ pub const TRANSFER_SETTLE_TIMEOUT_MS: i64 = 1_100;
 pub const TRANSFER_SETTLE_STUCK_POLLS: u32 = 4;
 /// 人物坐标识别失败时最多随机移动几次以刷新识别。
 pub const MAX_RANDOM_RECOVERY_MOVES: u32 = 16;
+/// 上一步动作可能触发角色移动后，下一步动作前等待停稳的确认时长（毫秒）
+/// 与上限（毫秒）；确保角色走位动画和传送弹窗已完成。
+pub const ACTION_STOP_CONFIRM_MS: i64 = 360;
+/// 上一步动作后等待停稳的超时上限（毫秒）。
+pub const ACTION_STOP_TIMEOUT_MS: i64 = 3_000;
 /// 单个传送步骤内最多右键寻路次数，覆盖跨地图长距离（每次仅移动 2 格）。
 pub const MAX_TRANSFER_MOVE_CLICKS: usize = 512;
 /// 人物连续多次未移动（原地不动）后判定寻路被卡住。
@@ -214,6 +219,7 @@ enum LeaseOutcome {
 struct StopWait {
     started_at_ms: i64,
     last_position: Option<MapPoint>,
+    same_since_ms: Option<i64>,
     next_poll_ms: Option<i64>,
 }
 
@@ -505,6 +511,7 @@ impl ExecutionDriver {
                     self.await_stop = Some(StopWait {
                         started_at_ms: now_ms,
                         last_position: None,
+                        same_since_ms: None,
                         next_poll_ms: None,
                     });
                 }
@@ -705,14 +712,19 @@ impl ExecutionDriver {
         match self.observe_position(world, now_ms) {
             Some(actual) => {
                 if wait.last_position == Some(actual) {
-                    return None;
+                    let same_since = wait.same_since_ms.unwrap_or(now_ms);
+                    if now_ms.saturating_sub(same_since) >= ACTION_STOP_CONFIRM_MS {
+                        return None;
+                    }
+                } else {
+                    wait.last_position = Some(actual);
+                    wait.same_since_ms = Some(now_ms);
                 }
-                wait.last_position = Some(actual);
                 wait.next_poll_ms = Some(now_ms.saturating_add(TRANSFER_SETTLE_POLL_MS));
                 self.await_stop = Some(wait);
                 Some(ActionPlan::Wait)
             }
-            None if elapsed >= TRANSFER_SETTLE_TIMEOUT_MS => None,
+            None if elapsed >= ACTION_STOP_TIMEOUT_MS => None,
             None => {
                 wait.next_poll_ms = Some(now_ms.saturating_add(TRANSFER_SETTLE_POLL_MS));
                 self.await_stop = Some(wait);
