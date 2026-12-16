@@ -402,6 +402,119 @@ fn transfer_stage_right_clicks_until_within_four_tiles_then_clicks_target() {
 }
 
 #[test]
+fn transfer_settle_waits_for_coordinate_when_ocr_fails_instead_of_chaining_clicks() {
+    let input = RecordingInput::new();
+    let mut players = vec![Some((100, 100))];
+    players.extend(vec![None; 3]);
+    players.extend(vec![Some((100, 100)); 24]);
+    let snapshot = ScriptedSnapshot::new(players);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 108, 100)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    assert_eq!(
+        input.calls(),
+        vec![InputCall::Right(screen_for(
+            MapPoint::new(100, 100),
+            MapPoint::new(106, 100)
+        ))]
+    );
+
+    for now in (50..=600).step_by(50) {
+        let _ = executor.tick(now, noexcept());
+    }
+    assert_eq!(
+        input.calls().len(),
+        1,
+        "坐标识别失败时应等待重新识别，不能按推算位置连续点击下一格"
+    );
+
+    let mut now = 650;
+    while input
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, InputCall::Right(_)))
+        .count()
+        < 2
+    {
+        let _ = executor.tick(now, noexcept());
+        now += 50;
+        assert!(now <= 5_000, "重新识别到坐标后应继续寻路");
+    }
+    let rights: Vec<ScreenPoint> = input
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            InputCall::Right(point) => Some(point),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        rights[1],
+        screen_for(MapPoint::new(100, 100), MapPoint::new(104, 104)),
+        "确认人物仍在原位置后应基于真实位置按连线方向绕行"
+    );
+}
+
+#[test]
+fn repeated_implausible_ocr_jump_farther_from_target_is_ignored() {
+    let input = RecordingInput::new();
+    let mut players = vec![Some((100, 100))];
+    players.extend(vec![Some((150, 100)); 2]);
+    players.extend(vec![Some((100, 100)); 24]);
+    let snapshot = ScriptedSnapshot::new(players);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 108, 100)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    assert_eq!(
+        executor.tick(0, noexcept()),
+        shotspace_lib::runtime::ExecutorTick::Running
+    );
+    let mut now = 50;
+    while input
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, InputCall::Right(_)))
+        .count()
+        < 2
+    {
+        let _ = executor.tick(now, noexcept());
+        now += 50;
+        assert!(now <= 5_000, "忽略误读后应继续寻路");
+    }
+    let rights: Vec<ScreenPoint> = input
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            InputCall::Right(point) => Some(point),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        rights[1],
+        screen_for(MapPoint::new(100, 100), MapPoint::new(104, 104)),
+        "连续误读到远离目标的位置时应忽略，不能把估算位置带偏"
+    );
+}
+
+#[test]
 fn pathfinding_resyncs_to_repeated_new_ocr_position_after_initial_misread() {
     let input = RecordingInput::new();
     let snapshot = ScriptedSnapshot::new(vec![

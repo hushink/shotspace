@@ -43,8 +43,8 @@ pub const TRANSFER_STEP_TILES: f64 = 2.0;
 pub const TRANSFER_MOVE_INTERVAL_MS: i64 = 240;
 /// 轮询人物是否停稳的间隔（毫秒）；两次相同坐标至少间隔该时长确认停稳。
 pub const TRANSFER_SETTLE_POLL_MS: i64 = 180;
-/// 人物停稳等待上限（毫秒）；超时后按推算位置继续，避免识别失败时卡死。
-pub const TRANSFER_SETTLE_TIMEOUT_MS: i64 = 1_100;
+/// 人物停稳等待上限（毫秒）；期间识别失败会持续等待重试，超时后才按推算位置继续。
+pub const TRANSFER_SETTLE_TIMEOUT_MS: i64 = 3_000;
 /// 连续多次识别仍停在移动前位置时，视为被阻挡（而非仍在移动）。
 pub const TRANSFER_SETTLE_STUCK_POLLS: u32 = 4;
 /// 人物坐标识别失败时最多随机移动几次以刷新识别。
@@ -65,6 +65,9 @@ pub const TRANSFER_PROGRESS_LOG_EVERY: usize = 10;
 /// 传送寻路期间单次观测允许的最大坐标跳变（地图格）。
 /// 每次移动最多 2 格，超过该值的 OCR 读数视为误读，继续按推算位置移动。
 pub const TRANSFER_MAX_OBSERVATION_JUMP_TILES: f64 = 4.0;
+/// 连续坐标校正仅在跳变幅度很大（通常为初始坐标严重误读）时启用，
+/// 避免普通 OCR 误读把估算位置带偏。
+pub const TRANSFER_CORRECTION_MIN_JUMP_TILES: f64 = 16.0;
 /// 点击触发切图后等待新地图识别生效的最长时间（毫秒）。
 pub const STAGE_MAP_WAIT_TIMEOUT_MS: i64 = 5_000;
 /// 等待切图期间重新识别当前地图的轮询间隔（毫秒）。
@@ -387,6 +390,7 @@ pub struct ExecutionDriver {
     recognition_epoch: u64,
     popup_baseline: PopupBaselineState,
     popup_wait: Option<PopupWait>,
+    current_target: Option<MapPoint>,
 }
 
 impl ExecutionDriver {
@@ -418,6 +422,7 @@ impl ExecutionDriver {
             recognition_epoch: 1,
             popup_baseline: PopupBaselineState::Idle,
             popup_wait: None,
+            current_target: None,
         }
     }
 
@@ -1545,6 +1550,7 @@ impl ExecutionDriver {
         world: &mut ExecutionWorld,
         now_ms: i64,
     ) -> Result<ActionPlan, String> {
+        self.current_target = pending.click;
         if !pending.is_ui_operation
             && let Some(target) = pending.click
         {
@@ -1573,15 +1579,30 @@ impl ExecutionDriver {
                     self.mark_transfer_target(world, target);
                 }
                 if observed.is_none() {
-                    logging::debug(
-                        Some(&world.instance_id),
-                        format!("传送停稳观测未识别到坐标，按推算位置继续 now={now_ms}"),
-                    );
-                    // 人物坐标识别失败：已有位置估算与目标时，按推算方向继续移动直到重新识别。
-                    pending.last_move_at_ms = None;
-                    pending.settle_last_position = None;
-                    pending.settle_next_poll_ms = None;
-                    pending.settle_origin_polls = 0;
+                    if elapsed >= TRANSFER_SETTLE_TIMEOUT_MS {
+                        logging::debug(
+                            Some(&world.instance_id),
+                            format!(
+                                "等待传送停稳观测超时（{}ms），按推算位置继续",
+                                elapsed
+                            ),
+                        );
+                        pending.last_move_at_ms = None;
+                        pending.settle_last_position = None;
+                        pending.settle_next_poll_ms = None;
+                        pending.settle_origin_polls = 0;
+                    } else {
+                        logging::debug(
+                            Some(&world.instance_id),
+                            format!(
+                                "传送停稳观测未识别到坐标，继续等待重新识别 now={now_ms} 已等待={}ms",
+                                elapsed
+                            ),
+                        );
+                        pending.settle_next_poll_ms =
+                            Some(now_ms.saturating_add(TRANSFER_SETTLE_POLL_MS));
+                        return Ok(ActionPlan::Wait);
+                    }
                 } else {
                     let origin = pending.last_click_from;
                     let stable = match observed {
@@ -2296,7 +2317,16 @@ impl ExecutionDriver {
                 }
                 self.position_jump_candidate = Some(position);
             } else if let Some(candidate) = self.position_jump_candidate {
-                if map_distance(candidate, position) <= TRANSFER_MAX_OBSERVATION_JUMP_TILES {
+                let jump = map_distance(baseline, position);
+                let closer_to_target = self.current_target.is_none_or(|target| {
+                    let before = map_distance(baseline, target);
+                    let after = map_distance(position, target);
+                    after < before || after <= TRANSFER_MAX_OBSERVATION_JUMP_TILES
+                });
+                if jump >= TRANSFER_CORRECTION_MIN_JUMP_TILES
+                    && map_distance(candidate, position) <= TRANSFER_MAX_OBSERVATION_JUMP_TILES
+                    && closer_to_target
+                {
                     self.position_jump_candidate = None;
                     world.update_estimated_position(position);
                     world.position_recognized = true;
@@ -2308,6 +2338,15 @@ impl ExecutionDriver {
                         ),
                     );
                     return Some(position);
+                }
+                if !closer_to_target || jump < TRANSFER_CORRECTION_MIN_JUMP_TILES {
+                    logging::debug(
+                        Some(&world.instance_id),
+                        format!(
+                            "忽略不可信坐标跳变：baseline=({},{}) observed=({},{}) jump={:.1} closer={closer_to_target}",
+                            baseline.x, baseline.y, position.x, position.y, jump
+                        ),
+                    );
                 }
                 self.position_jump_candidate = Some(position);
             } else {
