@@ -356,4 +356,6 @@ screendump*.png
 /ci-env/
 /ci-out/
 
+/target-*
 /target-claude-check
+release/
