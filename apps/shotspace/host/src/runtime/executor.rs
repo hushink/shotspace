@@ -1086,7 +1086,7 @@ impl InstanceExecutor {
                 .is_some_and(|expected| current_map.as_deref() != Some(expected))
             && previous_map
                 .as_deref()
-                .is_some_and(|previous| !self.is_safe_zone_map(previous));
+                .is_some_and(|previous| Some(previous) != current_map.as_deref());
         if returned_to_start {
             let current = current_map.as_deref().unwrap_or_default();
             self.last_seen_map = current_map.clone();
@@ -3923,6 +3923,70 @@ mod tests {
                 message.contains("安全区") && message.contains("切换下一条路线")
             }),
             "应记录回城安全区与路线切换日志：{logs:?}"
+        );
+    }
+
+    #[test]
+    fn return_to_route_start_map_from_another_start_map_switches_next_route() {
+        let input = RecordingInput::new();
+        let snapshot = MapSnapshot::new("魔灵大陆");
+        let services = Arc::new(ExecutionServices::new(
+            input.clone(),
+            snapshot.clone(),
+            super::super::driver::DEFAULT_LEASE_DURATION_MS,
+        ));
+        let plan = plan_with(vec![
+            route(
+                "r1",
+                vec![
+                    stage_on_map("s1", "盟重省", "盟重省", vec![key_step("A")]),
+                    stage_on_map(
+                        "s2",
+                        "魔灵大陆",
+                        "魔灵大陆",
+                        vec![input_step("st-b", key_events("B"), Some(500))],
+                    ),
+                    stage_on_map(
+                        "s3",
+                        "神灵大陆",
+                        "神灵大陆",
+                        vec![input_step("st-c", key_events("C"), None)],
+                    ),
+                ],
+            ),
+            route(
+                "r2",
+                vec![stage_on_map(
+                    "s4",
+                    "魔灵大陆挂机",
+                    "魔灵大陆",
+                    vec![input_step("st-d", key_events("D"), None)],
+                )],
+            ),
+        ]);
+        let mut executor = executor_with(plan, services);
+
+        assert_eq!(executor.tick(0, noon()), ExecutorTick::Running);
+        assert_eq!(executor.tick(50, noon()), ExecutorTick::Running);
+        executor.take_events();
+
+        // 角色在魔灵大陆（同时是 r2 起始地图）正常回城到 r1 起始地图盟重省。
+        snapshot.set_map("盟重省");
+        executor.refresh_hud_snapshot(100);
+        assert_eq!(
+            executor.tick(100, noon()),
+            ExecutorTick::RoundCompleted {
+                route_id: RouteId::from("r2"),
+                round: 2,
+            },
+            "从其他起始/安全区地图回到当前线路起始地图时也应切换下一条路线"
+        );
+        let calls = input.calls();
+        assert!(
+            calls
+                .iter()
+                .any(|call| matches!(call, InputCall::Key(key, true) if key == "D")),
+            "应执行下一条路线步骤：{calls:?}"
         );
     }
 
