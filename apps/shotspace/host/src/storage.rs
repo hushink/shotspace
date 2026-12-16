@@ -42,7 +42,17 @@ pub fn migrate_legacy_data(legacy_dir: &Path, install_dir: &Path) -> Result<(), 
         return Ok(());
     }
 
-    copy_if_missing(&legacy_dir.join(DATABASE_FILE), &database_path(install_dir))?;
+    let legacy_db = legacy_dir.join(DATABASE_FILE);
+    let target_db = database_path(install_dir);
+    if should_replace(&legacy_db, &target_db) {
+        for suffix in ["-wal", "-shm"] {
+            let sidecar = resources.join(format!("{DATABASE_FILE}{suffix}"));
+            if sidecar.is_file() {
+                std::fs::remove_file(&sidecar).map_err(|error| error.to_string())?;
+            }
+        }
+        std::fs::copy(&legacy_db, &target_db).map_err(|error| error.to_string())?;
+    }
     for suffix in ["-wal", "-shm"] {
         let source = legacy_dir.join(format!("{DATABASE_FILE}{suffix}"));
         let target = resources.join(format!("{DATABASE_FILE}{suffix}"));
@@ -73,6 +83,22 @@ pub fn migrate_legacy_data(legacy_dir: &Path, install_dir: &Path) -> Result<(), 
         }
     }
     Ok(())
+}
+
+fn should_replace(source: &Path, target: &Path) -> bool {
+    if !source.is_file() {
+        return false;
+    }
+    if !target.exists() {
+        return true;
+    }
+    match (
+        std::fs::metadata(source).and_then(|metadata| metadata.modified()),
+        std::fs::metadata(target).and_then(|metadata| metadata.modified()),
+    ) {
+        (Ok(source_time), Ok(target_time)) => source_time > target_time,
+        _ => false,
+    }
 }
 
 fn copy_if_missing(source: &Path, target: &Path) -> Result<(), String> {
@@ -141,6 +167,27 @@ mod tests {
             "{}"
         );
         assert!(!resources_dir(&install).join("unrelated.txt").exists());
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn migration_replaces_older_target_database_with_newer_legacy_database() {
+        let root = temp_dir("newer-legacy");
+        let legacy = root.join("legacy");
+        let install = root.join("install");
+        fs::create_dir_all(&legacy).unwrap();
+        fs::create_dir_all(resources_dir(&install)).unwrap();
+        fs::write(database_path(&install), "seed-db").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(legacy.join("shotspace.sqlite3"), "latest-db").unwrap();
+
+        migrate_legacy_data(&legacy, &install).expect("迁移应成功");
+
+        assert_eq!(
+            fs::read_to_string(database_path(&install)).unwrap(),
+            "latest-db"
+        );
 
         fs::remove_dir_all(root).unwrap();
     }
