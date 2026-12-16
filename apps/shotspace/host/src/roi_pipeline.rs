@@ -112,16 +112,21 @@ impl RoiTask {
     }
 }
 
-/// OCR 识别实现：逐 ROI 灰度化、放大编码后交给共享 OCR 池。
+/// OCR 识别实现：逐 ROI 放大编码后交给共享 OCR 池。
 pub struct OcrRecognizer<O: OcrText> {
     ocr: O,
     cache: Option<(crate::recognition_cache::RecognitionCache, String)>,
+    contrast_enhanced: bool,
 }
 
 impl<O: OcrText> OcrRecognizer<O> {
     /// 包装一个 OCR 服务（通常是 [`crate::ocr::OcrPool`] 的克隆）。
     pub fn new(ocr: O) -> Self {
-        Self { ocr, cache: None }
+        Self {
+            ocr,
+            cache: None,
+            contrast_enhanced: false,
+        }
     }
 
     /// 带识别缓存的构造；相同像素再次识别时直接复用文本。
@@ -133,8 +138,37 @@ impl<O: OcrText> OcrRecognizer<O> {
         Self {
             ocr,
             cache: Some((cache, key.into())),
+            contrast_enhanced: false,
         }
     }
+
+    /// 识别前拉伸 RGB 对比度，避免浅色小字被 OCR 误读。
+    pub fn with_contrast_enhancement(mut self) -> Self {
+        self.contrast_enhanced = true;
+        self
+    }
+}
+
+fn stretch_contrast(image: &RgbaImage, low: u8, high: u8) -> RgbaImage {
+    let span = u16::from(high - low).max(1);
+    RgbaImage::from_fn(image.width(), image.height(), |x, y| {
+        let pixel = image.get_pixel(x, y);
+        let stretch = |channel: u8| -> u8 {
+            if channel <= low {
+                0
+            } else if channel >= high {
+                255
+            } else {
+                ((u16::from(channel - low) * 255) / span) as u8
+            }
+        };
+        image::Rgba([
+            stretch(pixel[0]),
+            stretch(pixel[1]),
+            stretch(pixel[2]),
+            255,
+        ])
+    })
 }
 
 impl<O: OcrText> RoiRecognizer for OcrRecognizer<O> {
@@ -149,7 +183,11 @@ impl<O: OcrText> RoiRecognizer for OcrRecognizer<O> {
             return Ok(RawRecognition::Text { text });
         }
 
-        let png = encode_image(crop)?;
+        let png = if self.contrast_enhanced {
+            encode_image(&stretch_contrast(crop, 90, 230))?
+        } else {
+            encode_image(crop)?
+        };
         let text = self.ocr.recognize_png(png)?;
         if !text.trim().is_empty()
             && let (Some((cache, key)), Some(fingerprint)) = (&self.cache, fingerprint)

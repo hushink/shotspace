@@ -410,13 +410,13 @@ where
             roi.height as f32,
         );
         match &config.config {
-            RecognitionConfig::Number(_) | RecognitionConfig::Text(_) => {
-                Ok(self.ocr_task(plan, template_id, window_handle, item, roi, rect, use_cache))
-            }
+            RecognitionConfig::Number(_) | RecognitionConfig::Text(_) => Ok(self.ocr_task(
+                plan, template_id, window_handle, item, roi, rect, use_cache, false,
+            )),
             RecognitionConfig::Boolean(recognition) => match &recognition.method {
-                BooleanRecognitionMethod::Ocr { .. } => {
-                    Ok(self.ocr_task(plan, template_id, window_handle, item, roi, rect, use_cache))
-                }
+                BooleanRecognitionMethod::Ocr { .. } => Ok(self.ocr_task(
+                    plan, template_id, window_handle, item, roi, rect, use_cache, true,
+                )),
                 BooleanRecognitionMethod::TemplateMatch(spec) => {
                     let template = self.templates.load_template(&spec.template_image)?;
                     let recognizer = TemplateMatchRecognizer::from_config(template, spec)?;
@@ -436,6 +436,7 @@ where
         roi: crate::plan::Rect,
         rect: BaseRect,
         use_cache: bool,
+        contrast_enhanced: bool,
     ) -> RoiTask {
         let recognizer = if use_cache {
             let cache_key = format!(
@@ -452,6 +453,11 @@ where
             OcrRecognizer::with_cache(self.ocr.clone(), self.cache.clone(), cache_key)
         } else {
             OcrRecognizer::new(self.ocr.clone())
+        };
+        let recognizer = if contrast_enhanced {
+            recognizer.with_contrast_enhancement()
+        } else {
+            recognizer
         };
         RoiTask::new(item.key(), rect, recognizer)
     }
@@ -902,6 +908,70 @@ mod tests {
         assert_eq!(
             history.last_valid(RecognitionItemId::Hp),
             Some(&RecognitionResult::Number { value: 500.0 })
+        );
+    }
+
+    #[derive(Clone)]
+    struct PixelOcr;
+
+    impl OcrText for PixelOcr {
+        fn recognize_png(&self, png: Vec<u8>) -> Result<String, String> {
+            let image = image::load_from_memory(&png)
+                .map_err(|error| error.to_string())?
+                .to_rgba8();
+            let pixel = image.get_pixel(image.width() / 2, image.height() / 2);
+            Ok(format!("{},{}", pixel[0], pixel[1]))
+        }
+    }
+
+    #[test]
+    fn boolean_ocr_enhances_contrast_before_recognition_while_text_keeps_color() {
+        let mut image = RgbaImage::from_pixel(1024, 768, Rgba([255, 255, 255, 255]));
+        fill(&mut image, 0, 0, 10, 10, [90, 230, 165, 255]);
+        let mut boolean = boolean_ocr_config(RecognitionItemId::AutoGrind, rect(0, 0, 10, 10));
+        boolean.config = RecognitionConfig::Boolean(BooleanRecognition {
+            roi: rect(0, 0, 10, 10),
+            method: BooleanRecognitionMethod::Ocr {
+                parse: BooleanParseRule::Contains {
+                    value: "0,255".into(),
+                },
+            },
+        });
+        let plan = plan_with(vec![
+            text_config(RecognitionItemId::CurrentMap, rect(0, 0, 10, 10)),
+            boolean,
+        ]);
+        let recognizer = RuntimeRecognizer::new(
+            TestFrames::with_image(image),
+            PixelOcr,
+            TestTemplates::new(loot_template()),
+            RecognitionCache::default(),
+        );
+        let mut history = RecognitionHistory::default();
+
+        let snapshot = recognizer.recognize_snapshot(
+            &plan,
+            &TemplateId::from("default"),
+            &[RecognitionItemId::CurrentMap, RecognitionItemId::AutoGrind],
+            "0x1",
+            "fp",
+            &mut history,
+            0,
+        );
+
+        assert_eq!(
+            snapshot.get(RecognitionItemId::CurrentMap),
+            Some(&RecognitionResult::Text {
+                value: "90,230".into()
+            }),
+            "文本识别应保留原始彩色通道"
+        );
+        assert_eq!(
+            snapshot.get(RecognitionItemId::AutoGrind),
+            Some(&RecognitionResult::Boolean {
+                value: BooleanOutcome::True
+            }),
+            "布尔 OCR 应先拉伸对比度，避免浅色字被误读"
         );
     }
 
