@@ -4324,9 +4324,9 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "playact"
-version = "0.4.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "625c49bab3e8ef69767cdfe1b686e881d44a2d7b4e53a6f8f3b8cb67b7010ba6"
+checksum = "04da84c54b61c2ec4262a08a877692f41df9ae431a1dd1c85f5c4c9aa381f357"
 dependencies = [
  "playact-macros",
  "schemars 1.2.3",
@@ -4337,9 +4337,9 @@ dependencies = [
 
 [[package]]
 name = "playact-macros"
-version = "0.4.0"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7177cf120ca9471198cbe1f1c651be4612b9c2a1d1b01e377b52f47723b8ffb5"
+checksum = "fe3689f2bd94f728b523897f7aa67d2ab5ad9f116add3b71af927978a1cbe105"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",

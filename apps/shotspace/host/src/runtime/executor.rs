@@ -330,6 +330,20 @@ impl InstanceExecutor {
                         return ExecutorTick::Running;
                     }
                 }
+                Status::Skipped => {
+                    logging::debug(
+                        Some(&self.world.instance_id),
+                        format!("行为树本轮返回 Skipped，保持运行等待下一帧 now={now_ms}"),
+                    );
+                    return ExecutorTick::Running;
+                }
+                _ => {
+                    logging::warn(
+                        Some(&self.world.instance_id),
+                        format!("行为树返回未知状态，保持运行等待下一帧 now={now_ms}"),
+                    );
+                    return ExecutorTick::Running;
+                }
             }
         }
         ExecutorTick::Running
@@ -1899,6 +1913,34 @@ mod tests {
         ) -> Result<(), String> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn skipped_tree_root_keeps_round_running_without_failure() {
+        let input = RecordingInput::new();
+        let snapshot = TestSnapshot::with_player(100, 100);
+        let services = services(&input, &snapshot);
+        let plan = plan_with(vec![route(
+            "r1",
+            vec![stage("s1", vec![coordinate_step("st1", 102, 101)])],
+        )]);
+        let mut executor = executor_with(plan, services);
+        executor.tree = playact::BehaviorTreeBuilder::<ExecutionWorld>::new("skipped")
+            .action("skip", |_| Status::Skipped)
+            .build()
+            .expect("构建跳过行为树");
+
+        assert_eq!(executor.tick(0, noon()), ExecutorTick::Running);
+        assert_eq!(executor.tick(100, noon()), ExecutorTick::Running);
+        assert!(input.calls().is_empty());
+        assert!(executor.active_round.is_some(), "Skipped 不应结束当前轮次");
+        let events = executor.take_events();
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event.kind, RuntimeEventKind::StepFailed { .. })),
+            "Skipped 不是失败，不应产生 StepFailed 事件: {events:?}"
+        );
     }
 
     #[test]
