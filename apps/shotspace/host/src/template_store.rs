@@ -1,11 +1,10 @@
-//! 模板图存储：把用户选择的图片复制到应用数据目录，供模板匹配识别读取。
+//! 模板图存储：把用户选择的图片复制到安装目录的 `resources/template-images/`，供模板匹配识别读取。
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use image::{ImageFormat, RgbaImage};
 use serde::Serialize;
-use tauri::Manager;
 
 /// 已导入的模板图：配置中保存 `name`，预览使用 `bytes`。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -17,13 +16,10 @@ pub struct TemplateImageInfo {
     pub bytes: Vec<u8>,
 }
 
-/// 应用数据目录下的模板图目录。
+/// 安装目录 `resources/template-images/` 下的模板图目录。
 pub fn store_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    let dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| error.to_string())?
-        .join("template-images");
+    let install_dir = crate::storage::install_dir(app)?;
+    let dir = crate::storage::template_images_dir(&install_dir);
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     Ok(dir)
 }

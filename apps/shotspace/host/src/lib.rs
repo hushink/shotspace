@@ -10,6 +10,7 @@ pub mod recognition;
 pub mod recognition_cache;
 pub mod roi_pipeline;
 pub mod runtime;
+pub mod storage;
 pub mod template_store;
 pub mod tray;
 pub mod window_scan;
@@ -39,28 +40,32 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
-            let data_dir = app
+            let install_dir = app
                 .path()
-                .app_data_dir()
+                .resource_dir()
                 .map_err(|error| std::io::Error::other(error.to_string()))?;
-            std::fs::create_dir_all(&data_dir)?;
-            let template_dir = data_dir.join("template-images");
+            if let Ok(legacy_dir) = app.path().app_data_dir() {
+                storage::migrate_legacy_data(&legacy_dir, &install_dir)
+                    .map_err(std::io::Error::other)?;
+            }
+            let resources_dir = storage::resources_dir(&install_dir);
+            std::fs::create_dir_all(&resources_dir)?;
+            let template_dir = storage::template_images_dir(&install_dir);
             std::fs::create_dir_all(&template_dir)?;
             let database = tauri::async_runtime::block_on(db::Database::open(
-                &data_dir.join("shotspace.sqlite3"),
+                &storage::database_path(&install_dir),
             ))
             .map_err(std::io::Error::other)?;
             app.manage(database.clone());
             let manifest_ocr = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("resources")
                 .join("ocr");
-            let ocr_dir = app
-                .path()
-                .resource_dir()
-                .ok()
-                .map(|dir| dir.join("resources").join("ocr"))
-                .filter(|dir| ocr::has_ocr_models(dir))
-                .unwrap_or(manifest_ocr);
+            let ocr_candidate = resources_dir.join("ocr");
+            let ocr_dir = if ocr::has_ocr_models(&ocr_candidate) {
+                ocr_candidate
+            } else {
+                manifest_ocr
+            };
             let (det_model, rec_model, dict_model) = ocr::select_model_paths(&ocr_dir);
             let ocr_pool = ocr::OcrPool::new(
                 det_model,

@@ -28,7 +28,7 @@ impl FrameSource for CaptureFrameSource {
     }
 }
 
-/// 生产模板图来源：从应用数据的 `template-images/` 目录按文件名读取。
+/// 生产模板图来源：从安装目录 `resources/template-images/` 目录按文件名读取。
 #[derive(Debug, Clone)]
 pub struct DirectoryTemplateSource {
     dir: PathBuf,

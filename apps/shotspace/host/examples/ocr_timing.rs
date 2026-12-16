@@ -19,9 +19,20 @@ use shotspace_lib::roi_pipeline::{self, OcrRecognizer, RoiSpec, RoiTask};
 use shotspace_lib::window_scan;
 
 fn main() -> Result<(), String> {
-    let db_path = PathBuf::from(std::env::var("APPDATA").map_err(|error| error.to_string())?)
-        .join("com.hushink.shotspace")
-        .join("shotspace.sqlite3");
+    let exe_dir = std::env::current_exe()
+        .map_err(|error| error.to_string())?
+        .parent()
+        .map(PathBuf::from)
+        .ok_or_else(|| "无法定位可执行文件目录".to_string())?;
+    let install_dir = if exe_dir.ends_with("examples") {
+        exe_dir
+            .parent()
+            .map(PathBuf::from)
+            .ok_or_else(|| "无法定位安装目录".to_string())?
+    } else {
+        exe_dir
+    };
+    let db_path = shotspace_lib::storage::database_path(&install_dir);
     let library = tauri::async_runtime::block_on(async {
         let database = Database::open(&db_path)
             .await
