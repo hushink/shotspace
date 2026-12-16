@@ -1024,13 +1024,13 @@ fn obstacle_detour_success_keeps_side_direction_without_backtracking() {
         .collect();
     assert_eq!(
         rights[1],
-        screen_for(MapPoint::new(100, 100), MapPoint::new(100, 106)),
-        "第一次绕障应尝试垂直侧移方向 1"
+        screen_for(MapPoint::new(100, 100), MapPoint::new(104, 104)),
+        "第一次绕障应优先尝试最接近人物→目标连线的方向"
     );
     assert_eq!(
         rights[3],
-        screen_for(MapPoint::new(100, 102), MapPoint::new(101, 107)),
-        "侧移成功不应被记为不能走，再次受阻后应继续沿同一侧绕行，而不是反向回到上一坐标"
+        screen_for(MapPoint::new(100, 102), MapPoint::new(104, 106)),
+        "侧移成功不应被记为不能走，再次受阻后应继续按连线方向重新选择绕行"
     );
 }
 
@@ -1079,13 +1079,13 @@ fn obstacle_memory_skips_failed_detour_direction() {
         .collect();
     assert_eq!(
         rights[1],
-        screen_for(MapPoint::new(100, 100), MapPoint::new(100, 106)),
-        "受阻后先尝试侧移方向 1"
+        screen_for(MapPoint::new(100, 100), MapPoint::new(104, 104)),
+        "受阻后先尝试最接近目标连线的斜向绕行"
     );
     assert_eq!(
         rights[2],
-        screen_for(MapPoint::new(100, 100), MapPoint::new(100, 94)),
-        "方向 1 移动失败后应记为不能走，下一步改试相反侧方向"
+        screen_for(MapPoint::new(100, 100), MapPoint::new(104, 96)),
+        "该方向移动失败后应记为不能走，下一步改试另一侧更接近连线且未受阻的方向"
     );
 }
 
@@ -1134,8 +1134,8 @@ fn obstacle_memory_clears_after_direct_progress() {
         .collect();
     assert_eq!(
         rights[4],
-        screen_for(MapPoint::new(102, 102), MapPoint::new(104, 107)),
-        "绕过障碍并直行推进后应清除绕障记录，下次受阻重新从方向 1 尝试"
+        screen_for(MapPoint::new(102, 102), MapPoint::new(106, 98)),
+        "绕过障碍并直行推进后应清除绕障记录，下次受阻重新按连线方向尝试绕行"
     );
 }
 
@@ -1191,9 +1191,9 @@ fn transfer_stage_detours_sideways_when_blocked_by_obstacle() {
         input.calls().last(),
         Some(&InputCall::Right(screen_for(
             MapPoint::new(100, 100),
-            MapPoint::new(100, 106)
+            MapPoint::new(104, 104)
         ))),
-        "被障碍挡住时应右键侧移绕行"
+        "被障碍挡住时应优先按接近目标连线的方向右键绕行"
     );
 
     let t_detour_poll = t_blocked + TRANSFER_MOVE_INTERVAL_MS;
@@ -1255,15 +1255,15 @@ fn transfer_dead_reckoning_predicts_two_map_steps_in_click_direction() {
     assert_eq!(
         calls.last(),
         Some(&InputCall::Right(screen_for(
-            MapPoint::new(102, 100),
-            MapPoint::new(107, 103)
+            MapPoint::new(102, 102),
+            MapPoint::new(107, 104)
         ))),
-        "点击方向按屏幕主轴（向东）推算移动 2 格到 (102,100)，而不是点击点 (105,103)"
+        "点击偏移 (+5,+3) 按游戏 8 方向规则应斜向移动 2 格到 (102,102)，而不是点击点 (105,103)"
     );
     assert_eq!(
         input.targets().last(),
-        Some(&screen_for(MapPoint::new(102, 100), MapPoint::new(108, 104))),
-        "目标标记投影应基于推算后的当前位置 (102,100)"
+        Some(&screen_for(MapPoint::new(102, 102), MapPoint::new(108, 104))),
+        "目标标记投影应基于推算后的当前位置 (102,102)"
     );
 }
 
@@ -1604,6 +1604,50 @@ fn transfer_pathfinding_tries_all_eight_unique_directions_before_failing() {
     assert_eq!(
         unique, expected_set,
         "受阻时应覆盖 8 个方向而不是反复点击同一侧或正前方"
+    );
+}
+
+#[test]
+fn transfer_pathfinding_non_axis_target_attempts_east_direction_when_blocked() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![Some((135, 174)); 400]);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 123, 158)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    let mut failed = false;
+    for now in (0..=30_000).step_by(50) {
+        let _ = executor.tick(now, noexcept());
+        for event in executor.take_events() {
+            if let RuntimeEventKind::StepFailed { reason, .. } = event.kind
+                && reason.contains("无进展")
+            {
+                failed = true;
+            }
+        }
+        if failed {
+            break;
+        }
+    }
+    assert!(failed, "所有方向受阻后应结束步骤");
+    let rights: Vec<ScreenPoint> = input
+        .calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            InputCall::Right(point) => Some(point),
+            _ => None,
+        })
+        .collect();
+    let anchor = MapPoint::new(135, 174);
+    assert!(
+        rights.contains(&screen_for(anchor, MapPoint::new(141, 174))),
+        "非坐标轴目标受阻时也必须尝试正东方向，不能因错误落点预测被过滤: {rights:?}"
     );
 }
 
@@ -2048,12 +2092,12 @@ fn transfer_pathfinding_falls_back_to_axis_detours_when_side_detours_are_blocked
         rights,
         vec![
             screen_for(MapPoint::new(100, 100), MapPoint::new(105, 103)),
-            screen_for(MapPoint::new(100, 100), MapPoint::new(97, 105)),
-            screen_for(MapPoint::new(100, 100), MapPoint::new(103, 95)),
-            screen_for(MapPoint::new(100, 100), MapPoint::new(100, 104)),
-            screen_for(MapPoint::new(100, 100), MapPoint::new(104, 104)),
+            screen_for(MapPoint::new(100, 100), MapPoint::new(106, 100)),
+            screen_for(MapPoint::new(100, 100), MapPoint::new(100, 106)),
+            screen_for(MapPoint::new(100, 100), MapPoint::new(104, 96)),
+            screen_for(MapPoint::new(100, 100), MapPoint::new(96, 104)),
         ],
-        "垂直侧移受阻后，应继续尝试沿目标轴线/斜向绕行方向"
+        "受阻后应按接近人物→目标连线的方向依次尝试绕行"
     );
 }
 

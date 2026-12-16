@@ -2462,47 +2462,42 @@ fn push_unique_point(points: &mut Vec<(u32, u32)>, point: MapPoint) {
     }
 }
 
-/// 绕障候选点：先保留原有垂直侧移/轴向前进顺序，再补齐其余 8 方向候选，
-/// 所有候选按与目标的距离从近到远排序，避免只反复尝试同一侧。
+/// 绕障候选点：按与人物→目标连线的方向一致程度从高到低排序，
+/// 每个方向取大于 4 格的点击点（正交 6 格、斜向约 4 格）。
 fn detour_candidates(current: MapPoint, target: MapPoint) -> Vec<MapPoint> {
-    let mut candidates = Vec::new();
-    let mut push = |waypoint: MapPoint| {
+    const DIRECTIONS: [(i64, i64); 8] = [
+        (1, 0),
+        (-1, 0),
+        (0, 1),
+        (0, -1),
+        (1, 1),
+        (1, -1),
+        (-1, 1),
+        (-1, -1),
+    ];
+    let step = TRANSFER_MOVE_CLICK_DISTANCE.round() as i64;
+    let diagonal = (TRANSFER_MOVE_CLICK_DISTANCE / 2.0_f64.sqrt()).round() as i64;
+    let dx = i64::from(target.x) - i64::from(current.x);
+    let dy = i64::from(target.y) - i64::from(current.y);
+    let mut directions: Vec<((i64, i64), f64)> = DIRECTIONS
+        .into_iter()
+        .map(|(sx, sy)| {
+            let alignment = (sx as f64 * dx as f64 + sy as f64 * dy as f64)
+                / ((sx * sx + sy * sy) as f64).sqrt();
+            ((sx, sy), alignment)
+        })
+        .collect();
+    directions.sort_by(|left, right| right.1.total_cmp(&left.1));
+    let mut candidates = Vec::with_capacity(directions.len());
+    for ((sx, sy), _) in directions {
+        let distance = if sx == 0 || sy == 0 { step } else { diagonal };
+        let x = (i64::from(current.x) + sx * distance).clamp(0, i64::from(u32::MAX)) as u32;
+        let y = (i64::from(current.y) + sy * distance).clamp(0, i64::from(u32::MAX)) as u32;
+        let waypoint = MapPoint::new(x, y);
         if waypoint != current && !candidates.contains(&waypoint) {
             candidates.push(waypoint);
         }
-    };
-    let step = TRANSFER_MOVE_CLICK_DISTANCE;
-    push(perpendicular_detour_waypoint(current, target, 1, step));
-    push(perpendicular_detour_waypoint(current, target, -1, step));
-    push(axis_detour_waypoint(current, target, true, step));
-    push(axis_detour_waypoint(current, target, false, step));
-    let far = step.round() as i64;
-    let diagonal = (step / 2.0_f64.sqrt()).round() as i64;
-    let mut extra = Vec::new();
-    for (dx, dy) in [
-        (far, 0i64),
-        (-far, 0),
-        (0, far),
-        (0, -far),
-        (diagonal, diagonal),
-        (diagonal, -diagonal),
-        (-diagonal, diagonal),
-        (-diagonal, -diagonal),
-    ] {
-        let x = (i64::from(current.x) + dx).clamp(0, i64::from(u32::MAX)) as u32;
-        let y = (i64::from(current.y) + dy).clamp(0, i64::from(u32::MAX)) as u32;
-        let waypoint = MapPoint::new(x, y);
-        if waypoint != current
-            && !candidates.contains(&waypoint)
-            && !extra.contains(&waypoint)
-        {
-            extra.push(waypoint);
-        }
     }
-    extra.sort_by(|left, right| {
-        map_distance(*left, target).total_cmp(&map_distance(*right, target))
-    });
-    candidates.extend(extra);
     candidates
 }
 
@@ -2569,17 +2564,13 @@ fn predicted_after_move(current: MapPoint, waypoint: MapPoint) -> MapPoint {
         (0, sy)
     } else if ady == 0 {
         (sx, 0)
+    } else if ady * 2 >= adx && adx * 2 >= ady {
+        // 游戏按地图格偏移判定 8 方向，斜向阈值约为两轴 1:2。
+        (sx, sy)
+    } else if adx > ady {
+        (sx, 0)
     } else {
-        // 按屏幕方向（横向 72px、纵向 48px）判断 8 方向中的横向/纵向/斜向。
-        let screen_x = adx * 3;
-        let screen_y = ady * 2;
-        if screen_y * 5 <= screen_x * 2 {
-            (sx, 0)
-        } else if screen_x * 5 <= screen_y * 2 {
-            (0, sy)
-        } else {
-            (sx, sy)
-        }
+        (0, sy)
     };
     MapPoint::new(
         (i64::from(current.x) + step_x * 2).max(0) as u32,
@@ -2625,61 +2616,6 @@ fn click_waypoint(current: MapPoint, target: MapPoint, step: f64) -> MapPoint {
         current.y as f64 + dy / len * step,
         step,
     )
-}
-
-/// 垂直于目标方向的侧移中间点（用于绕过障碍）。
-fn perpendicular_detour_waypoint(
-    current: MapPoint,
-    target: MapPoint,
-    side: i8,
-    step: f64,
-) -> MapPoint {
-    let dx = target.x as f64 - current.x as f64;
-    let dy = target.y as f64 - current.y as f64;
-    let len = (dx * dx + dy * dy).sqrt();
-    if len == 0.0 {
-        return current;
-    }
-    let sign = if side >= 0 { 1.0 } else { -1.0 };
-    let px = -dy / len * sign;
-    let py = dx / len * sign;
-    nearest_step_point(
-        current,
-        current.x as f64 + px * step,
-        current.y as f64 + py * step,
-        step,
-    )
-}
-
-/// 沿目标主轴（primary=true）或次轴移动指定格数的中间点。
-fn axis_detour_waypoint(
-    current: MapPoint,
-    target: MapPoint,
-    primary: bool,
-    step: f64,
-) -> MapPoint {
-    let dx = i64::from(target.x) - i64::from(current.x);
-    let dy = i64::from(target.y) - i64::from(current.y);
-    let x_is_primary = dx.abs() >= dy.abs();
-    let use_x = if primary {
-        x_is_primary
-    } else {
-        !x_is_primary
-    };
-    let max_step = step.abs().round() as i64;
-    if use_x {
-        if dx == 0 {
-            return current;
-        }
-        let next_x = i64::from(current.x) + dx.clamp(-max_step, max_step);
-        MapPoint::new(next_x.max(0) as u32, current.y)
-    } else {
-        if dy == 0 {
-            return current;
-        }
-        let next_y = i64::from(current.y) + dy.clamp(-max_step, max_step);
-        MapPoint::new(current.x, next_y.max(0) as u32)
-    }
 }
 
 /// 在不超过 `max_step` 的相邻格点中找最接近理想坐标的点，确保每次点击不超过目标距离。
