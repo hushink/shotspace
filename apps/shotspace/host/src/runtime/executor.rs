@@ -664,6 +664,59 @@ impl InstanceExecutor {
             "恢复冲突：当前地图「{current_map}」与检查点环节 {}「{}」地图「{}」不一致",
             stage.id.0, stage.name, stage.map_name
         );
+        let route_start_map = route
+            .stages
+            .first()
+            .map(|stage| normalize_map_name(&stage.map_name))
+            .unwrap_or_default();
+        if !route_start_map.is_empty() && route_start_map == normalized_current {
+            if let Some(new_route_index) =
+                self.next_route_by_rotation(&route.id, time_of_day, &plan)
+            {
+                let new_route = &plan.route_plan.routes[new_route_index];
+                let target_stage = new_route
+                    .stages
+                    .iter()
+                    .find(|stage| {
+                        normalize_map_name(&stage.map_name) == normalized_current
+                    })
+                    .or_else(|| new_route.stages.first());
+                if let Some(target_stage) = target_stage {
+                    let first_step = target_stage
+                        .steps
+                        .first()
+                        .map_or("", |step| step.name.as_str());
+                    let stage_position = new_route
+                        .stages
+                        .iter()
+                        .position(|candidate| candidate.id == target_stage.id)
+                        .map_or(0, |index| index + 1);
+                    self.pending_resume = Some(RuntimeCheckpoint {
+                        plan_id: plan.id.clone(),
+                        route_id: new_route.id.clone(),
+                        stage_id: target_stage.id.clone(),
+                        step_index: 0,
+                        round: checkpoint.round,
+                        saved_at: now_ms,
+                    });
+                    self.world.emit(
+                        now_ms,
+                        RuntimeEventKind::Log {
+                            level: EventLevel::Warn,
+                            message: format!(
+                                "{conflict}，角色已回到线路起始地图「{current_map}」，已按轮转策略切换路线 {}「{}」，从环节 {:02} {}「{}」步骤 01「{first_step}」开始",
+                                new_route.id.0,
+                                new_route.name,
+                                stage_position,
+                                target_stage.id.0,
+                                target_stage.name
+                            ),
+                        },
+                    );
+                    return self.finish_resume_validation();
+                }
+            }
+        }
         if let Some((stage_index, target_stage)) = route.stages.iter().enumerate().find(|(_, stage)| {
             let map = normalize_map_name(&stage.map_name);
             !map.is_empty() && map == normalized_current
@@ -753,6 +806,51 @@ impl InstanceExecutor {
             ),
         );
         true
+    }
+
+    /// 按轮转策略选取指定路线之后的下一条可执行路线。
+    fn next_route_by_rotation(
+        &mut self,
+        after_route_id: &RouteId,
+        time_of_day: TimeOfDay,
+        plan: &Plan,
+    ) -> Option<usize> {
+        let routes = &plan.route_plan.routes;
+        let loop_forever = plan.route_plan.rotation.loop_forever;
+        let candidates: Vec<usize> = routes
+            .iter()
+            .enumerate()
+            .filter(|(_, route)| {
+                route.enabled
+                    && !route.stages.is_empty()
+                    && route
+                        .time_window
+                        .is_none_or(|window| window.contains(time_of_day))
+                    && (loop_forever || !self.used_routes.contains(&route.id))
+            })
+            .map(|(index, _)| index)
+            .collect();
+        if candidates.is_empty() {
+            return None;
+        }
+        match plan.route_plan.rotation.mode {
+            RouteRotationMode::Sequential | RouteRotationMode::Ai => {
+                let after = routes
+                    .iter()
+                    .position(|route| &route.id == after_route_id)
+                    .map_or(self.next_index, |index| index + 1);
+                let start = after % routes.len().max(1);
+                candidates
+                    .iter()
+                    .copied()
+                    .find(|index| *index >= start)
+                    .or_else(|| candidates.first().copied())
+            }
+            RouteRotationMode::Random => {
+                let pick = (self.next_random() % candidates.len() as u64) as usize;
+                Some(candidates[pick])
+            }
+        }
     }
 
     /// 按轮转策略从方案中挑选包含当前地图环节的路线，并返回该路线内最早匹配的环节。
@@ -859,18 +957,14 @@ impl InstanceExecutor {
     }
 
     /// 读取最近快照中的生命状态：(是否死亡, 是否已在安全区回城复活)。
-    /// 每个路线的第一个环节地图就是回城点/安全区：回到该地图即视为已回城复活。
+    /// 每个路线的第一个环节地图就是线路起始地图/回城点：回到该地图并确认复活可用后视为已回城复活。
     fn current_life_state(&self) -> Option<(bool, bool)> {
         let snapshot = self.snapshot()?;
-        let is_dead = matches!(
-            snapshot.get(RecognitionItemId::IsDead),
-            Some(RecognitionResult::Boolean {
-                value: BooleanOutcome::True
-            })
-        );
+        let is_dead = snapshot_is_dead(snapshot);
+        let revive_available = snapshot_revive_available(snapshot);
         let map_known = snapshot_map_text(snapshot)
             .is_some_and(|map| self.is_safe_zone_map(&map));
-        Some((is_dead, !is_dead && map_known))
+        Some((is_dead, !is_dead && revive_available && map_known))
     }
 
     /// 判断地图名是否属于任一启用路线首环节的回城点/安全区地图。
@@ -917,40 +1011,60 @@ impl InstanceExecutor {
     }
 
     /// 根据最新快照处理死亡/复活/回城状态变化：
-    /// 死亡后中止当前轮次；回到回城点安全区地图后切换下一条路线。
+    /// 回到线路起始地图时按轮转策略切换下一路线；死亡时等待复活可用后再切换。
     fn observe_death_and_revive(&mut self, now_ms: i64) {
-        let Some((is_dead, revived_in_city)) = self.current_life_state() else {
+        let Some(snapshot) = self.snapshot() else {
             return;
         };
-        let current_map = self
-            .snapshot()
-            .and_then(snapshot_map_text)
+        let is_dead = snapshot_is_dead(snapshot);
+        let revive_available = snapshot_revive_available(snapshot);
+        let current_map = snapshot_map_text(snapshot)
             .map(|map| normalize_map_name(&map))
             .filter(|map| !map.is_empty());
+        let on_start_map = current_map
+            .as_deref()
+            .is_some_and(|map| self.is_safe_zone_map(map));
         if is_dead {
-            self.last_seen_map = current_map;
+            self.last_seen_map = current_map.clone();
             if !self.death_pending_switch {
                 self.death_pending_switch = true;
                 logging::warn(
                     Some(&self.world.instance_id),
-                    format!("检测到角色死亡状态：now={now_ms}，中止当前轮次等待复活"),
+                    format!("检测到角色死亡状态：now={now_ms}，中止当前轮次等待复活可用"),
                 );
                 self.abort_round_for_death(now_ms);
                 self.world.emit(
                     now_ms,
                     RuntimeEventKind::Log {
                         level: EventLevel::Warn,
-                        message: "检测到角色死亡，中止当前轮次并等待回城复活后切换下一条路线"
+                        message: "检测到角色死亡，中止当前轮次并等待复活可用后切换下一条路线"
                             .to_string(),
                     },
                 );
             }
             return;
         }
-        if self.death_pending_switch && revived_in_city {
+        if self.death_pending_switch {
+            self.last_seen_map = current_map.clone();
+            if !revive_available {
+                logging::debug(
+                    Some(&self.world.instance_id),
+                    format!("等待复活可用：now={now_ms} map={current_map:?}"),
+                );
+                return;
+            }
+            if !on_start_map {
+                self.death_pending_switch = false;
+                logging::info(
+                    Some(&self.world.instance_id),
+                    format!(
+                        "角色已复活但不在线路起始地图：now={now_ms} map={current_map:?}，继续当前路线"
+                    ),
+                );
+                return;
+            }
             self.death_pending_switch = false;
             self.switch_next_route = true;
-            self.last_seen_map = current_map;
             logging::info(
                 Some(&self.world.instance_id),
                 format!("检测到安全区回城复活：now={now_ms}，准备切换下一路线"),
@@ -964,38 +1078,59 @@ impl InstanceExecutor {
             );
             return;
         }
-        if self.death_pending_switch {
-            self.last_seen_map = current_map;
-            return;
-        }
-        let previous_map = current_map
-            .as_ref()
-            .and_then(|current| self.last_seen_map.replace(current.clone()));
-        if self.active_round.is_some()
-            && let (Some(current), Some(expected)) =
-                (current_map.as_deref(), self.active_stage_map())
-            && current != expected
-            && self.is_safe_zone_map(current)
+        let expected = self.active_stage_map();
+        let previous_map = self.last_seen_map.clone();
+        let returned_to_start = on_start_map
+            && expected
+                .as_deref()
+                .is_some_and(|expected| current_map.as_deref() != Some(expected))
             && previous_map
                 .as_deref()
-                .is_some_and(|previous| !self.is_safe_zone_map(previous))
-        {
+                .is_some_and(|previous| !self.is_safe_zone_map(previous));
+        if returned_to_start {
+            let current = current_map.as_deref().unwrap_or_default();
+            self.last_seen_map = current_map.clone();
+            if !revive_available {
+                logging::info(
+                    Some(&self.world.instance_id),
+                    format!(
+                        "检测到回到线路起始地图「{current}」但复活状态不可用，等待复活可用后切换下一路线 now={now_ms}"
+                    ),
+                );
+                if !self.death_pending_switch {
+                    self.death_pending_switch = true;
+                    self.abort_round_for_death(now_ms);
+                    self.world.emit(
+                        now_ms,
+                        RuntimeEventKind::Log {
+                            level: EventLevel::Warn,
+                            message: "检测到角色回到起始地图，等待复活可用后切换下一条路线"
+                                .to_string(),
+                        },
+                    );
+                }
+                return;
+            }
             self.abort_round_for_death(now_ms);
             self.switch_next_route = true;
             logging::warn(
                 Some(&self.world.instance_id),
-                format!("检测到角色回到安全区地图「{current}」：now={now_ms}，切换下一路线"),
+                format!(
+                    "检测到角色回到线路起始地图「{current}」：now={now_ms}，切换下一路线"
+                ),
             );
             self.world.emit(
                 now_ms,
                 RuntimeEventKind::Log {
                     level: EventLevel::Warn,
                     message: format!(
-                        "检测到角色已回到安全区（当前地图「{current}」），切换下一条路线"
+                        "检测到角色已回到线路起始地图/安全区（当前地图「{current}」），切换下一条路线"
                     ),
                 },
             );
+            return;
         }
+        self.last_seen_map = current_map;
     }
 
     /// 轮次失败时按死亡/城中复活组合条件决定是否切换下一条路线；
@@ -1394,6 +1529,26 @@ fn snapshot_auto_grinding(snapshot: &Snapshot) -> bool {
         snapshot.get(RecognitionItemId::AutoGrind),
         Some(RecognitionResult::Boolean {
             value: BooleanOutcome::True
+        })
+    )
+}
+
+/// 从快照读取死亡状态；仅明确识别为真时视为死亡。
+fn snapshot_is_dead(snapshot: &Snapshot) -> bool {
+    matches!(
+        snapshot.get(RecognitionItemId::IsDead),
+        Some(RecognitionResult::Boolean {
+            value: BooleanOutcome::True
+        })
+    )
+}
+
+/// 从快照读取复活可用状态；仅在明确识别为不可用时视为等待复活。
+fn snapshot_revive_available(snapshot: &Snapshot) -> bool {
+    !matches!(
+        snapshot.get(RecognitionItemId::ReviveAvailable),
+        Some(RecognitionResult::Boolean {
+            value: BooleanOutcome::False
         })
     )
 }
@@ -3772,6 +3927,159 @@ mod tests {
     }
 
     #[test]
+    fn death_revive_waits_until_revive_available_before_switching_route() {
+        let input = RecordingInput::new();
+        let snapshot = MapSnapshot::new("测试地图");
+        let services = Arc::new(ExecutionServices::new(
+            input.clone(),
+            snapshot.clone(),
+            super::super::driver::DEFAULT_LEASE_DURATION_MS,
+        ));
+        let plan = plan_with(vec![
+            route(
+                "r1",
+                vec![stage(
+                    "s1",
+                    vec![input_step("st-a", key_events("A"), Some(500))],
+                )],
+            ),
+            route(
+                "r2",
+                vec![stage(
+                    "s2",
+                    vec![input_step("st-b", key_events("B"), None)],
+                )],
+            ),
+        ]);
+        let mut executor = executor_with(plan, services);
+
+        assert_eq!(executor.tick(0, noon()), ExecutorTick::Running);
+        assert_eq!(executor.tick(50, noon()), ExecutorTick::Running);
+        executor.take_events();
+
+        snapshot.set_dead(true);
+        snapshot.set_revive_available(false);
+        executor.refresh_hud_snapshot(100);
+        assert_eq!(executor.tick(100, noon()), ExecutorTick::Running);
+        assert!(
+            !input
+                .calls()
+                .iter()
+                .any(|call| matches!(call, InputCall::Key(key, _) if key == "B")),
+            "死亡后不应切换路线"
+        );
+
+        snapshot.set_dead(false);
+        snapshot.set_revive_available(false);
+        executor.refresh_hud_snapshot(150);
+        assert_eq!(
+            executor.tick(150, noon()),
+            ExecutorTick::Running,
+            "角色虽已复活但复活状态仍不可用时不得切换路线"
+        );
+        assert!(
+            !input
+                .calls()
+                .iter()
+                .any(|call| matches!(call, InputCall::Key(key, _) if key == "B")),
+            "复活不可用时不得切换路线"
+        );
+
+        snapshot.set_revive_available(true);
+        executor.refresh_hud_snapshot(200);
+        assert_eq!(
+            executor.tick(200, noon()),
+            ExecutorTick::RoundCompleted {
+                route_id: RouteId::from("r2"),
+                round: 2,
+            },
+            "复活可用后才切换并执行下一条路线"
+        );
+        assert!(
+            input
+                .calls()
+                .iter()
+                .any(|call| matches!(call, InputCall::Key(key, _) if key == "B")),
+            "切换后应执行下一条路线: {:?}",
+            input.calls()
+        );
+    }
+
+    #[test]
+    fn resume_conflict_in_route_start_map_switches_next_route_by_rotation() {
+        let input = RecordingInput::new();
+        let snapshot = MapSnapshot::new("盟重省");
+        let services = Arc::new(ExecutionServices::new(
+            input.clone(),
+            snapshot,
+            super::super::driver::DEFAULT_LEASE_DURATION_MS,
+        ));
+        let plan = map_aware_plan(plan_with(vec![
+            route(
+                "r1",
+                vec![
+                    stage_on_map(
+                        "s1",
+                        "盟重省传送",
+                        "盟重省",
+                        vec![input_step("st-a", key_events("A"), None)],
+                    ),
+                    stage_on_map(
+                        "s2",
+                        "神灵大陆挂机",
+                        "神灵大陆",
+                        vec![input_step("st-b", key_events("B"), None)],
+                    ),
+                ],
+            ),
+            route(
+                "r2",
+                vec![stage_on_map(
+                    "s3",
+                    "魔灵大陆挂机",
+                    "魔灵大陆",
+                    vec![input_step("st-c", key_events("C"), None)],
+                )],
+            ),
+        ]));
+        let checkpoint = RuntimeCheckpoint {
+            plan_id: "p1".into(),
+            route_id: "r1".into(),
+            stage_id: "s2".into(),
+            step_index: 0,
+            round: 2,
+            saved_at: 50,
+        };
+        let mut executor = executor_with_checkpoint(plan, services, checkpoint);
+
+        assert_eq!(
+            executor.tick(0, noon()),
+            ExecutorTick::RoundCompleted {
+                route_id: RouteId::from("r2"),
+                round: 2,
+            },
+            "恢复时已在原路线起始地图，应按轮转策略切换到下一条路线"
+        );
+        assert_eq!(
+            input.calls(),
+            vec![
+                InputCall::Key("C".into(), true),
+                InputCall::Key("C".into(), false),
+            ],
+            "应执行下一条路线的步骤"
+        );
+        let logs = log_messages(&mut executor);
+        assert!(
+            logs.iter().any(|message| {
+                message.contains("恢复冲突")
+                    && message.contains("切换路线")
+                    && message.contains("r2")
+            }),
+            "切换路线应记录冲突处理结果：{logs:?}"
+        );
+    }
+
+    #[test]
     fn death_during_active_round_aborts_and_waits_revive_before_switching() {
         let input = RecordingInput::new();
         let snapshot = MapSnapshot::new("测试地图");
@@ -3881,10 +4189,11 @@ mod tests {
         executor.refresh_hud_snapshot(150);
         assert_eq!(
             executor.tick(150, noon()),
-            ExecutorTick::RoundFailed {
-                route_id: RouteId::from("r1"),
+            ExecutorTick::RoundCompleted {
+                route_id: RouteId::from("r2"),
                 round: 3,
-            }
+            },
+            "回到线路起始地图后应立即按轮转策略切换到下一条路线"
         );
         assert_eq!(
             executor.tick(200, noon()),
@@ -3892,7 +4201,7 @@ mod tests {
                 route_id: RouteId::from("r2"),
                 round: 4,
             },
-            "失败后在首环节安全区地图复活时应切换到下一条路线"
+            "切换路线后正常完成继续执行当前路线"
         );
     }
 
