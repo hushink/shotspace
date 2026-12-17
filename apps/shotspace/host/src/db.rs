@@ -143,16 +143,18 @@ async fn remove_retired_schema(db: &DatabaseConnection) -> Result<(), DbErr> {
     Ok(())
 }
 
-fn sqlite_url(path: &Path) -> String {
-    format!(
-        "sqlite://{}?mode=rwc",
-        path.to_string_lossy().replace('\\', "/")
-    )
-}
-
 fn connect_options(url: impl Into<String>) -> ConnectOptions {
     let mut options = ConnectOptions::new(url);
     options.max_connections(1);
+    options
+}
+
+fn file_connect_options(path: &Path) -> ConnectOptions {
+    let mut options = connect_options("sqlite://shotspace.sqlite3?mode=rwc");
+    let path = path.to_path_buf();
+    options.map_sqlx_sqlite_opts(move |sqlite| {
+        sqlite.filename(&path).create_if_missing(true)
+    });
     options
 }
 
@@ -504,7 +506,7 @@ fn step_from_row(row: step::Model) -> Result<Step, StoreError> {
 impl Database {
     /// 打开（或创建）指定路径的方案库。
     pub async fn open(path: &Path) -> Result<Self, StoreError> {
-        let db = SeaDatabase::connect(connect_options(sqlite_url(path))).await?;
+        let db = SeaDatabase::connect(file_connect_options(path)).await?;
         Self::from_connection(db).await
     }
 
@@ -1739,7 +1741,7 @@ mod tests {
             db.save_plan(&plan).await.unwrap();
         }
 
-        let raw = SeaDatabase::connect(connect_options(sqlite_url(&path)))
+        let raw = SeaDatabase::connect(file_connect_options(&path))
             .await
             .unwrap();
         raw.execute_unprepared("ALTER TABLE steps DROP COLUMN is_ui_operation")

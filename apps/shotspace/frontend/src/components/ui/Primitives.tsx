@@ -323,24 +323,31 @@ export function PageHeader({
   return (
     <Flex
       width="full"
-      minH="92px"
+      minH={{ base: 'auto', lg: '92px' }}
       justify="space-between"
-      align="flex-end"
-      gap="18px"
+      align={{ base: 'center', lg: 'flex-end' }}
+      gap={{ base: '6px 12px', lg: '18px' }}
       flexShrink={0}
+      flexWrap={{ base: 'wrap', lg: 'nowrap' }}
     >
-      <Box minW="0">
-        <Eyebrow>{path}</Eyebrow>
-        <Flex align="flex-end" gap="12px" mt="9px" minW="0">
+      <Box minW="0" flex={{ base: '1 1 auto', lg: 'initial' }}>
+        <Eyebrow display={{ base: 'none', lg: 'block' }}>{path}</Eyebrow>
+        <Flex
+          align="flex-end"
+          gap="12px"
+          mt={{ base: '5px', lg: '9px' }}
+          minW="0"
+        >
           <Text
             as="h1"
             fontFamily="heading"
-            fontSize={titleSize}
+            fontSize={{ base: '20px', lg: titleSize }}
             fontWeight="600"
             color="textMain"
             letterSpacing="0.5px"
-            lineHeight={titleLineHeight}
+            lineHeight={{ base: '28px', lg: titleLineHeight }}
             whiteSpace="nowrap"
+            truncate
           >
             {title}
           </Text>
@@ -348,7 +355,7 @@ export function PageHeader({
             <Text
               fontSize="10px"
               color="textFaint"
-              pb="6px"
+              pb={{ base: '2px', lg: '6px' }}
               whiteSpace="nowrap"
             >
               {note}
@@ -356,13 +363,25 @@ export function PageHeader({
           ) : null}
         </Flex>
         {subtitle ? (
-          <Text fontSize="12px" color="textSub" mt="9px" lineHeight="17px">
+          <Text
+            fontSize={{ base: '10px', lg: '12px' }}
+            color="textSub"
+            mt={{ base: '2px', lg: '9px' }}
+            lineHeight="17px"
+            truncate
+          >
             {subtitle}
           </Text>
         ) : null}
       </Box>
       {actions ? (
-        <Flex gap="9px" align="center" flexShrink={0} pb="3px">
+        <Flex
+          gap={{ base: '6px', lg: '9px' }}
+          align="center"
+          flexShrink={0}
+          flexWrap="wrap"
+          pb={{ base: '0', lg: '3px' }}
+        >
           {actions}
         </Flex>
       ) : null}

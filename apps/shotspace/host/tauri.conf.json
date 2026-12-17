@@ -19,8 +19,9 @@
     "windows": [
       {
         "title": "传奇助手",
-        "width": 1440,
-        "height": 960,
+        "width": 900,
+        "height": 620,
+        "resizable": false,
         "decorations": false,
         "transparent": false
       }

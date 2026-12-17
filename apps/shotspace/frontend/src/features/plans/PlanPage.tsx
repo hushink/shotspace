@@ -336,12 +336,12 @@ function PlanSidebar({
   return (
     <Flex
       direction="column"
-      width="304px"
+      width={{ base: '176px', lg: '304px' }}
       flexShrink={0}
       minH="0"
       bg="inkRaise"
-      p="22px 20px"
-      gap="16px"
+      p={{ base: '8px 12px', lg: '22px 20px' }}
+      gap={{ base: '4px', lg: '16px' }}
     >
       <Text
         as="h1"
@@ -353,30 +353,50 @@ function PlanSidebar({
       >
         方案库
       </Text>
-      <Flex align="center" justify="space-between" height="20px">
+      <Flex align="center" justify="space-between" gap="4px" height="20px">
         <Flex align="center" gap="8px">
           <GoldRule height="13px" />
           <Text fontSize="13.5px" color="textMain" lineHeight="20px">
             方案库
           </Text>
         </Flex>
-        <MonoText fontSize="10.5px" color="gold">
-          {String(plans.length).padStart(2, '0')}
-        </MonoText>
+        <Flex align="center" gap="12px">
+          <chakra.button
+            type="button"
+            aria-label="新建方案"
+            display={{ base: 'inline-flex', lg: 'none' }}
+            alignItems="center"
+            gap="5px"
+            color="gold"
+            fontSize="10.5px"
+            onClick={onNew}
+          >
+            <Plus size={10} /> 新建
+          </chakra.button>
+          <MonoText fontSize="10.5px" color="gold">
+            {String(plans.length).padStart(2, '0')}
+          </MonoText>
+        </Flex>
       </Flex>
-      <Text fontSize="9.5px" color="textFaint" lineHeight="14px">
+      <Text
+        fontSize="9.5px"
+        color="textFaint"
+        lineHeight="14px"
+        display={{ base: 'none', lg: 'block' }}
+      >
         PLAN LIBRARY · {plans.length} 个方案
       </Text>
 
-      <Flex direction="column" gap="4px">
+      <Flex direction="column" gap="4px" overflowX="hidden" overflowY="auto">
         {plans.map((plan) => {
           const active = plan.id === selectedId;
           return (
             <PlanCardButton
               key={plan.id}
               type="button"
-              width="264px"
-              height="58px"
+              width={{ base: '148px', lg: '264px' }}
+              height={{ base: '40px', lg: '58px' }}
+              flexShrink={0}
               position="relative"
               textAlign="left"
               bg={active ? 'panelHi' : 'transparent'}
@@ -394,26 +414,32 @@ function PlanSidebar({
                 <Box
                   position="absolute"
                   left="0"
-                  top="10px"
+                  top={{ base: '6px', lg: '10px' }}
                   width="2px"
-                  height="28px"
+                  height={{ base: '28px', lg: '28px' }}
                   bg="gold"
                 />
               ) : null}
               <MonoText
                 position="absolute"
                 left="12px"
-                top="23px"
+                top={{ base: '13px', lg: '23px' }}
                 fontSize="9.5px"
                 color={active ? 'gold' : 'textFaint'}
               >
                 {formatOrdinal(plan.ordinal)}
               </MonoText>
-              <Box position="absolute" left="35px" top="11px">
+              <Box
+                position="absolute"
+                left="35px"
+                top={{ base: '10px', lg: '11px' }}
+                maxW={{ base: '108px', lg: '220px' }}
+              >
                 <Text
                   fontSize="12.5px"
                   color={active ? 'textMain' : 'textSub'}
                   lineHeight="18px"
+                  truncate
                 >
                   {plan.name}
                 </Text>
@@ -422,6 +448,7 @@ function PlanSidebar({
                   color="textFaint"
                   lineHeight="14px"
                   mt="4px"
+                  display={{ base: 'none', lg: 'block' }}
                 >
                   {plan.instances} 个实例
                 </Text>
@@ -431,7 +458,7 @@ function PlanSidebar({
         })}
         <chakra.button
           type="button"
-          display="flex"
+          display={{ base: 'none', lg: 'flex' }}
           alignItems="center"
           gap="8px"
           width="264px"
@@ -450,9 +477,14 @@ function PlanSidebar({
         </chakra.button>
       </Flex>
 
-      <Box flex="1" />
+      <Box flex="1" display={{ base: 'none', lg: 'block' }} />
 
-      <Box borderTopWidth="1px" borderColor="lineSoft" pt="12px">
+      <Box
+        borderTopWidth="1px"
+        borderColor="lineSoft"
+        pt="12px"
+        display={{ base: 'none', lg: 'block' }}
+      >
         <Text fontSize="9px" color="textFaint" lineHeight="13px">
           配置摘要 · SCOPE
         </Text>
@@ -506,7 +538,14 @@ function PlanTabs({
   hint: string;
 }) {
   return (
-    <Flex align="center" gap="26px" height="44px" flexShrink={0}>
+    <Flex
+      align="center"
+      gap={{ base: '12px', lg: '26px' }}
+      height={{ base: '32px', lg: '44px' }}
+      flexShrink={0}
+      minW="0"
+      overflowX="auto"
+    >
       {tabs.map((tab) => {
         const selected = tab.value === active;
         return (
@@ -519,7 +558,7 @@ function PlanTabs({
             alignItems="center"
             width="51px"
             flexShrink={0}
-            height="44px"
+            height={{ base: '32px', lg: '44px' }}
             p="0"
             justifyContent="flex-end"
             cursor="pointer"
@@ -543,7 +582,13 @@ function PlanTabs({
         );
       })}
       <Box flex="1" />
-      <Text fontSize="9px" color="textFaint" whiteSpace="nowrap" flexShrink={0}>
+      <Text
+        display={{ base: 'none', lg: 'block' }}
+        fontSize="9px"
+        color="textFaint"
+        whiteSpace="nowrap"
+        flexShrink={0}
+      >
         {hint}
       </Text>
     </Flex>
@@ -681,8 +726,21 @@ function BindingSection({
   };
 
   return (
-    <Flex direction="column" gap="16px" height="646px" flexShrink={0}>
-      <Flex align="center" gap="24px" height="37px" flexShrink={0}>
+    <Flex
+      direction="column"
+      gap={{ base: '10px', lg: '16px' }}
+      height={{ base: 'auto', lg: '646px' }}
+      flexShrink={0}
+      minW="0"
+    >
+      <Flex
+        display={{ base: 'none', lg: 'flex' }}
+        align="center"
+        gap={{ base: '12px', lg: '24px' }}
+        height={{ base: 'auto', lg: '37px' }}
+        flexShrink={0}
+        flexWrap={{ base: 'wrap', lg: 'nowrap' }}
+      >
         {[
           ['匹配规则 →', `${groups.length} 组`, 'textMain'],
           ['条件', `${conditionCount} 条 · AND/OR`, 'textSub'],
@@ -790,11 +848,18 @@ function BindingSection({
           </Flex>
         </Panel>
       ) : (
-        <Panel flex="1" minH="0" display="flex" flexDirection="column">
+        <Panel
+          flex="1"
+          minH={{ base: '180px', lg: '0' }}
+          display="flex"
+          flexDirection="column"
+          minW="0"
+          overflowX={{ base: 'hidden', lg: 'auto' }}
+        >
           <Flex
             align="center"
             gap="12px"
-            height="46px"
+            height={{ base: '38px', lg: '46px' }}
             px="18px"
             borderBottomWidth="1px"
             borderColor="lineSoft"
@@ -808,12 +873,17 @@ function BindingSection({
               {matched.length} 个命中窗口 · 仅用于绑定配置预览
             </Text>
             <Box flex="1" />
-            <MonoText fontSize="9px" color="textFaint">
+            <MonoText
+              display={{ base: 'none', lg: 'inline' }}
+              fontSize="9px"
+              color="textFaint"
+            >
               RULE {groups[0]?.name ?? '—'} · TEMP SCAN
             </MonoText>
           </Flex>
 
           <Flex
+            display={{ base: 'none', lg: 'flex' }}
             align="center"
             gap="10px"
             height="29px"
@@ -886,85 +956,116 @@ function BindingSection({
               </Flex>
             ) : (
               matched.map((candidate, index) => (
-                <Flex
-                  key={candidate.fingerprint}
-                  data-testid="window-candidate-row"
-                  align="center"
-                  gap="10px"
-                  height="40px"
-                  px="18px"
-                  borderBottomWidth="1px"
-                  borderColor="lineSoft"
-                >
-                  <MonoText
-                    width="28px"
-                    flexShrink={0}
-                    fontSize="9px"
-                    color="textFaint"
+                <Fragment key={candidate.fingerprint}>
+                  <Flex
+                    display={{ base: 'none', lg: 'flex' }}
+                    key={candidate.fingerprint}
+                    data-testid="window-candidate-row"
+                    align="center"
+                    gap="10px"
+                    height="40px"
+                    px="18px"
+                    borderBottomWidth="1px"
+                    borderColor="lineSoft"
                   >
-                    {index + 1}
-                  </MonoText>
-                  <Text
-                    width="140px"
-                    flexShrink={0}
-                    fontSize="10px"
-                    color="textMain"
-                    truncate
-                  >
-                    {candidate.processName || candidate.appName || '未知进程'} ·{' '}
-                    {shortHandle(candidate.handle)}
-                  </Text>
-                  <Text
-                    flex="1"
-                    minW="0"
-                    fontSize="11px"
-                    color="textMain"
-                    truncate
-                  >
-                    {candidate.title}
-                  </Text>
-                  <MonoText
-                    width="92px"
-                    flexShrink={0}
-                    fontSize="9.5px"
-                    color="textSub"
-                  >
-                    {candidate.width} × {candidate.height}
-                  </MonoText>
-                  <Text
-                    width="92px"
-                    flexShrink={0}
-                    fontSize="9.5px"
-                    color="textSub"
-                    truncate
-                  >
-                    {zoneFromTitle(candidate.title)}
-                  </Text>
-                  <MonoText
-                    width="92px"
-                    flexShrink={0}
-                    fontSize="9px"
-                    color="textFaint"
-                  >
-                    {candidate.fingerprint}
-                  </MonoText>
-                  <Flex width="178px" flexShrink={0} align="center" gap="7px">
-                    <Dot tone="jade" size="4px" />
-                    <Text fontSize="9.5px" color="jade" truncate>
-                      命中「{candidate.matchedGroup}」
-                    </Text>
-                    <Box flex="1" />
+                    <MonoText
+                      width="28px"
+                      flexShrink={0}
+                      fontSize="9px"
+                      color="textFaint"
+                    >
+                      {index + 1}
+                    </MonoText>
                     <Text
+                      width="140px"
+                      flexShrink={0}
+                      fontSize="10px"
+                      color="textMain"
+                      truncate
+                    >
+                      {candidate.processName || candidate.appName || '未知进程'}{' '}
+                      · {shortHandle(candidate.handle)}
+                    </Text>
+                    <Text
+                      flex="1"
+                      minW="0"
+                      fontSize="11px"
+                      color="textMain"
+                      truncate
+                    >
+                      {candidate.title}
+                    </Text>
+                    <MonoText
+                      width="92px"
+                      flexShrink={0}
                       fontSize="9.5px"
-                      color="gold"
-                      cursor="pointer"
-                      whiteSpace="nowrap"
+                      color="textSub"
+                    >
+                      {candidate.width} × {candidate.height}
+                    </MonoText>
+                    <Text
+                      width="92px"
+                      flexShrink={0}
+                      fontSize="9.5px"
+                      color="textSub"
+                      truncate
+                    >
+                      {zoneFromTitle(candidate.title)}
+                    </Text>
+                    <MonoText
+                      width="92px"
+                      flexShrink={0}
+                      fontSize="9px"
+                      color="textFaint"
+                    >
+                      {candidate.fingerprint}
+                    </MonoText>
+                    <Flex width="178px" flexShrink={0} align="center" gap="7px">
+                      <Dot tone="jade" size="4px" />
+                      <Text fontSize="9.5px" color="jade" truncate>
+                        命中「{candidate.matchedGroup}」
+                      </Text>
+                      <Box flex="1" />
+                      <Text
+                        fontSize="9.5px"
+                        color="gold"
+                        cursor="pointer"
+                        whiteSpace="nowrap"
+                        onClick={() => excludeWindow(candidate.fingerprint)}
+                      >
+                        排除
+                      </Text>
+                    </Flex>
+                  </Flex>
+                  <Flex
+                    display={{ base: 'flex', lg: 'none' }}
+                    align="center"
+                    gap="8px"
+                    px="12px"
+                    py="10px"
+                    borderBottomWidth="1px"
+                    borderColor="lineSoft"
+                    minW="0"
+                  >
+                    <Dot tone="jade" size="5px" />
+                    <Box flex="1" minW="0">
+                      <Text fontSize="11px" color="textMain" truncate>
+                        {candidate.title}
+                      </Text>
+                      <Text fontSize="9px" color="textFaint" truncate>
+                        {candidate.processName || candidate.appName} ·{' '}
+                        {candidate.width} × {candidate.height} ·{' '}
+                        {candidate.fingerprint}
+                      </Text>
+                    </Box>
+                    <KButton
+                      size="xs"
                       onClick={() => excludeWindow(candidate.fingerprint)}
                     >
                       排除
-                    </Text>
+                    </KButton>
                   </Flex>
-                </Flex>
+                </Fragment>
               ))
             )}
           </Box>
@@ -972,11 +1073,15 @@ function BindingSection({
           <Flex
             align="center"
             gap="10px"
-            height="42px"
+            height={{ base: 'auto', lg: '42px' }}
             px="18px"
             flexShrink={0}
           >
-            <Text fontSize="9px" color="textFaint">
+            <Text
+              display={{ base: 'none', lg: 'block' }}
+              fontSize="9px"
+              color="textFaint"
+            >
               临时扫描，不影响运行时 ·
               仅显示命中规则的窗口；加入排除名单后立即停止控制。
             </Text>
@@ -994,8 +1099,14 @@ function BindingSection({
         </Panel>
       )}
 
-      <Flex gap="16px" height="79px" flexShrink={0}>
-        <Panel width="520px" px="16px" py="12px">
+      <Flex
+        direction={{ base: 'column', lg: 'row' }}
+        gap="16px"
+        height={{ base: 'auto', lg: '79px' }}
+        flexShrink={0}
+        minW="0"
+      >
+        <Panel width={{ base: '100%', lg: '520px' }} px="16px" py="12px">
           <Flex justify="space-between" align="center">
             <Text fontSize="11.5px" color="textSub">
               路线间轮转
@@ -1393,10 +1504,12 @@ function RulesSection({
   return (
     <>
       <Flex
-        minH="116px"
+        minH={{ base: 'auto', lg: '116px' }}
         justify="space-between"
         align="flex-end"
         flexShrink={0}
+        flexWrap={{ base: 'wrap', lg: 'nowrap' }}
+        gap="12px"
       >
         <Box>
           <Text
@@ -1408,15 +1521,17 @@ function RulesSection({
           >
             ‹ 返回窗口绑定
           </Text>
-          <Eyebrow mt="9px">方案 / {plan.name} / 窗口绑定 / 匹配规则</Eyebrow>
-          <Flex align="flex-end" gap="12px" mt="9px">
+          <Eyebrow mt="9px" display={{ base: 'none', lg: 'block' }}>
+            方案 / {plan.name} / 窗口绑定 / 匹配规则
+          </Eyebrow>
+          <Flex align="flex-end" gap="12px" mt={{ base: '2px', lg: '9px' }}>
             <Text
               as="h1"
               fontFamily="heading"
-              fontSize="30px"
+              fontSize={{ base: '20px', lg: '30px' }}
               fontWeight="600"
               color="textMain"
-              lineHeight="43px"
+              lineHeight={{ base: '28px', lg: '43px' }}
             >
               匹配规则
             </Text>
@@ -1424,11 +1539,16 @@ function RulesSection({
               {groups.length} 组 · {conditionCount} 条条件
             </Text>
           </Flex>
-          <Text fontSize="12px" color="textSub" mt="9px">
+          <Text
+            fontSize="12px"
+            color="textSub"
+            mt="9px"
+            display={{ base: 'none', lg: 'block' }}
+          >
             方案 {planLabel} · 命中即自动接管 · 规则变化实时重算
           </Text>
         </Box>
-        <Flex gap="9px" align="center" pb="3px">
+        <Flex gap="9px" align="center" pb="3px" flexWrap="wrap">
           <PlanSwitch
             checked={plan.enabled}
             onChange={(next) => {
@@ -1438,7 +1558,12 @@ function RulesSection({
               );
             }}
           />
-          <Box width="1px" height="22px" bg="line" />
+          <Box
+            width="1px"
+            height="22px"
+            bg="line"
+            display={{ base: 'none', lg: 'block' }}
+          />
           <KButton
             size="lg"
             onClick={() => pushToast('窗口扫描接口尚未接入，无法测试匹配')}
@@ -1478,7 +1603,13 @@ function RulesSection({
         hint={`${groups.length} 组规则 · 改动即时生效`}
       />
 
-      <Flex direction="column" gap="14px" height="622px" flexShrink={0}>
+      <Flex
+        direction="column"
+        gap="14px"
+        height={{ base: 'auto', lg: '622px' }}
+        flexShrink={0}
+        minW="0"
+      >
         <Panel
           height="45px"
           flexShrink={0}
@@ -1494,11 +1625,19 @@ function RulesSection({
             {groups.length} 组 · {conditionCount} 条条件
           </Text>
           <Box width="1px" height="16px" bg="line" />
-          <Text fontSize="10.5px" color="textFaint">
+          <Text
+            fontSize="10.5px"
+            color="textFaint"
+            display={{ base: 'none', lg: 'block' }}
+          >
             组内逻辑可切换（AND/OR），组间任一满足（OR）
           </Text>
           <Box flex="1" />
-          <Text fontSize="11px" color="textFaint">
+          <Text
+            fontSize="11px"
+            color="textFaint"
+            display={{ base: 'none', lg: 'block' }}
+          >
             命中统计将在运行时生成
           </Text>
           <KButton
@@ -1525,10 +1664,22 @@ function RulesSection({
           </KButton>
         </Panel>
 
-        <Flex gap="14px" height="563px" flexShrink={0}>
-          <Flex direction="column" gap="14px" width="712px" flexShrink={0}>
+        <Flex
+          direction={{ base: 'column', lg: 'row' }}
+          gap="14px"
+          height={{ base: 'auto', lg: '563px' }}
+          flexShrink={0}
+          minW="0"
+        >
+          <Flex
+            direction="column"
+            gap="14px"
+            width={{ base: '100%', lg: '712px' }}
+            flexShrink={0}
+            minW="0"
+          >
             {groups.map((group) => (
-              <Panel key={group.id} flexShrink={0}>
+              <Panel key={group.id} flexShrink={0} overflowX="auto">
                 <Flex align="center" height="40px" px="16px" gap="10px">
                   <MonoText fontSize="10px" color="gold">
                     {group.id}
@@ -1587,7 +1738,7 @@ function RulesSection({
                         matchFieldLabels[condition.field] ?? condition.field
                       }`}
                       listLabel="匹配字段"
-                      width="124px"
+                      width="96px"
                       menuWidth="156px"
                       value={condition.field}
                       options={matchFieldOptions}
@@ -1601,7 +1752,7 @@ function RulesSection({
                         condition.operator
                       }`}
                       listLabel="匹配操作符"
-                      width="86px"
+                      width="72px"
                       menuWidth="124px"
                       value={condition.operator}
                       options={matchOperatorOptions}
@@ -1733,7 +1884,13 @@ function RulesSection({
             </Panel>
           </Flex>
 
-          <Flex direction="column" gap="14px" width="330px" flexShrink={0}>
+          <Flex
+            direction="column"
+            gap="14px"
+            width={{ base: '100%', lg: '330px' }}
+            flexShrink={0}
+            minW="0"
+          >
             <Panel height="173px" flexShrink={0}>
               <Flex align="center" gap="8px" height="38px" px="14px">
                 <GoldRule height="11px" />
@@ -1858,17 +2015,26 @@ function RoutesSection({
   } | null>(null);
   return (
     <>
-      <Flex minH="92px" justify="space-between" align="flex-end" flexShrink={0}>
+      <Flex
+        minH={{ base: 'auto', lg: '92px' }}
+        justify="space-between"
+        align="flex-end"
+        flexShrink={0}
+        flexWrap={{ base: 'wrap', lg: 'nowrap' }}
+        gap="12px"
+      >
         <Box>
-          <Eyebrow>方案 / {plan.name} / 进图路线 · ROUTES × STAGES</Eyebrow>
-          <Flex align="flex-end" gap="12px" mt="9px">
+          <Eyebrow display={{ base: 'none', lg: 'block' }}>
+            方案 / {plan.name} / 进图路线 · ROUTES × STAGES
+          </Eyebrow>
+          <Flex align="flex-end" gap="12px" mt={{ base: '0', lg: '9px' }}>
             <Text
               as="h1"
               fontFamily="heading"
-              fontSize="30px"
+              fontSize={{ base: '20px', lg: '30px' }}
               fontWeight="600"
               color="textMain"
-              lineHeight="43px"
+              lineHeight={{ base: '28px', lg: '43px' }}
             >
               进图路线
             </Text>
@@ -1876,13 +2042,18 @@ function RoutesSection({
               {routes.length} 条路线 · {stageCount} 个环节
             </Text>
           </Flex>
-          <Text fontSize="12px" color="textSub" mt="9px">
+          <Text
+            fontSize="12px"
+            color="textSub"
+            mt="9px"
+            display={{ base: 'none', lg: 'block' }}
+          >
             {routes.length > 0
               ? `${routes.map((route) => `${route.name}${route.enabled ? '' : '（关闭）'}`).join(' → ')} · 路线间${routeMode}轮转 · 线内环节固定顺序`
               : '还没有路线 · 添加后按顺序轮转 · 线内环节固定顺序'}
           </Text>
         </Box>
-        <Flex gap="9px" align="center" pb="3px">
+        <Flex gap="9px" align="center" pb="3px" flexWrap="wrap">
           <PlanSwitch
             checked={plan.enabled}
             onChange={(next) => {
@@ -1892,8 +2063,13 @@ function RoutesSection({
               );
             }}
           />
-          <Box width="1px" height="22px" bg="line" />
-          <Flex align="center" gap="7px">
+          <Box
+            width="1px"
+            height="22px"
+            bg="line"
+            display={{ base: 'none', lg: 'block' }}
+          />
+          <Flex align="center" gap="7px" display={{ base: 'none', lg: 'flex' }}>
             <Dot tone="jade" />
             <Text fontSize="9px" color="textFaint" whiteSpace="nowrap">
               已自动保存 · {formatClock(plan.updatedAt)}
@@ -1915,8 +2091,20 @@ function RoutesSection({
         hint={`${routes.length} 条路线 · 改动即时生效`}
       />
 
-      <Flex direction="column" gap="20px" height="646px" flexShrink={0}>
-        <Flex align="center" gap="14px" height="25px" flexShrink={0}>
+      <Flex
+        direction="column"
+        gap={{ base: '10px', lg: '20px' }}
+        height={{ base: 'auto', lg: '646px' }}
+        flexShrink={0}
+        minW="0"
+      >
+        <Flex
+          align="center"
+          gap="14px"
+          height={{ base: 'auto', lg: '25px' }}
+          flexShrink={0}
+          flexWrap={{ base: 'wrap', lg: 'nowrap' }}
+        >
           <Flex
             bg="ink"
             borderWidth="1px"
@@ -1950,7 +2138,12 @@ function RoutesSection({
               </chakra.button>
             ))}
           </Flex>
-          <Box width="1px" height="16px" bg="line" />
+          <Box
+            width="1px"
+            height="16px"
+            bg="line"
+            display={{ base: 'none', lg: 'block' }}
+          />
           <Flex align="center" gap="8px">
             {routeRows.map((route, index) => (
               <Flex key={route.id} align="center" gap="8px">
@@ -1982,17 +2175,22 @@ function RoutesSection({
             ))}
           </Flex>
           <Box flex="1" />
-          <Text fontSize="9px" color="textFaint">
+          <Text
+            fontSize="9px"
+            color="textFaint"
+            display={{ base: 'none', lg: 'block' }}
+          >
             顺序按序 · 随机抽取 · AI 自动择优 · 线内固定顺序
           </Text>
         </Flex>
 
         <Panel
-          height="601px"
+          height={{ base: 'min(360px, calc(100vh - 260px))', lg: '601px' }}
           flexShrink={0}
           display="flex"
           flexDirection="column"
-          overflow="hidden"
+          overflowX={{ base: 'hidden', lg: 'auto' }}
+          overflowY="hidden"
         >
           <Flex
             align="center"
@@ -2016,6 +2214,7 @@ function RoutesSection({
             </Text>
           </Flex>
           <Flex
+            display={{ base: 'none', lg: 'flex' }}
             align="center"
             gap="12px"
             height="27px"
@@ -2103,9 +2302,9 @@ function RoutesSection({
                   <Box key={route.id}>
                     <Flex
                       align="center"
-                      gap="12px"
-                      height="34px"
-                      px="18px"
+                      gap={{ base: '7px', lg: '12px' }}
+                      height={{ base: '42px', lg: '34px' }}
+                      px={{ base: '10px', lg: '18px' }}
                       bg={route.enabled ? 'panelHi' : 'panel'}
                       borderBottomWidth="1px"
                       borderColor="lineSoft"
@@ -2136,22 +2335,29 @@ function RoutesSection({
                         )}
                       </chakra.button>
                       <Text
-                        width="56px"
+                        width={{ base: '48px', lg: '56px' }}
                         flexShrink={0}
                         fontSize="10px"
                         color={route.enabled ? 'gold' : 'textFaint'}
                       >
                         路线 {route.id}
                       </Text>
-                      <Box width="110px" flexShrink={0} />
+                      <Box
+                        width="110px"
+                        flexShrink={0}
+                        display={{ base: 'none', lg: 'block' }}
+                      />
                       <Text
+                        flex={{ base: '1', lg: 'initial' }}
+                        minW="0"
                         fontSize="12.5px"
                         color={route.enabled ? 'textMain' : 'textSub'}
-                        whiteSpace="nowrap"
+                        truncate
                       >
                         {route.name}
                       </Text>
                       <Flex
+                        display={{ base: 'none', lg: 'flex' }}
                         align="center"
                         gap="5px"
                         height="17px"
@@ -2176,7 +2382,7 @@ function RoutesSection({
                       </Flex>
                       <Box flex="1" />
                       <Text
-                        width="90px"
+                        width={{ base: '48px', lg: '90px' }}
                         flexShrink={0}
                         fontSize="10px"
                         color={route.enabled ? 'textSub' : 'textFaint'}
@@ -2184,7 +2390,7 @@ function RoutesSection({
                         {route.stages.length} 个环节
                       </Text>
                       <Flex
-                        width="64px"
+                        width={{ base: '58px', lg: '64px' }}
                         flexShrink={0}
                         gap="8px"
                         justify="flex-end"
@@ -2259,15 +2465,15 @@ function RoutesSection({
                           <Flex
                             key={`${route.id}-${stage.id}`}
                             align="center"
-                            gap="12px"
-                            height="33px"
-                            pl="44px"
-                            pr="18px"
+                            gap={{ base: '7px', lg: '12px' }}
+                            height={{ base: '40px', lg: '33px' }}
+                            pl={{ base: '14px', lg: '44px' }}
+                            pr={{ base: '10px', lg: '18px' }}
                             borderBottomWidth="1px"
                             borderColor="lineSoft"
                           >
                             <MonoText
-                              width="56px"
+                              width={{ base: '40px', lg: '56px' }}
                               flexShrink={0}
                               fontSize="10.5px"
                               color={route.enabled ? 'gold' : 'textFaint'}
@@ -2275,7 +2481,7 @@ function RoutesSection({
                               {stage.id}
                             </MonoText>
                             <MonoText
-                              width="110px"
+                              width={{ base: '50px', lg: '110px' }}
                               flexShrink={0}
                               fontSize="10.5px"
                               color={route.enabled ? 'textSub' : 'textFaint'}
@@ -2283,15 +2489,17 @@ function RoutesSection({
                               {stage.kind}
                             </MonoText>
                             <Text
-                              width="240px"
-                              flexShrink={0}
+                              width={{ base: 'auto', lg: '240px' }}
+                              flex={{ base: '1', lg: 'initial' }}
+                              minW="0"
+                              flexShrink={{ base: 1, lg: 0 }}
                               fontSize="12px"
                               color={route.enabled ? 'textMain' : 'textFaint'}
                             >
                               {stage.name}
                             </Text>
                             <Text
-                              width="64px"
+                              width={{ base: '40px', lg: '64px' }}
                               flexShrink={0}
                               fontSize="10.5px"
                               color={route.enabled ? 'textSub' : 'textFaint'}
@@ -2301,6 +2509,7 @@ function RoutesSection({
                             <Text
                               width="200px"
                               flexShrink={0}
+                              display={{ base: 'none', lg: 'block' }}
                               fontSize="10.5px"
                               color={route.enabled ? 'textSub' : 'textFaint'}
                             >
@@ -2848,7 +3057,7 @@ export function PlanPage({
 
   return (
     <PlanWorkspaceContext.Provider value={workspace}>
-      <Flex flex="1" minW="0" minH="0">
+      <Flex flex="1" minW="0" minH="100%" height="100%" direction="row">
         <PlanSidebar
           plans={plans}
           selectedId={plan.id}
@@ -2874,8 +3083,9 @@ export function PlanPage({
           flex="1"
           minW="0"
           minH="0"
-          p="30px 40px"
-          gap="20px"
+          overflowY={{ base: 'auto', lg: 'visible' }}
+          p={{ base: '12px', lg: '30px 40px' }}
+          gap={{ base: '10px', lg: '20px' }}
         >
           {rules ? (
             <RulesSection
@@ -2911,15 +3121,22 @@ export function PlanPage({
                     />
                     {section === 'binding' ? (
                       <>
-                        <Box width="1px" height="22px" bg="line" />
+                        <Box
+                          display={{ base: 'none', lg: 'block' }}
+                          width="1px"
+                          height="22px"
+                          bg="line"
+                        />
                         <KButton
                           size="lg"
+                          display={{ base: 'none', lg: 'inline-flex' }}
                           onClick={() => onSectionChange('rules')}
                         >
                           匹配规则 →
                         </KButton>
                         <KButton
                           size="lg"
+                          display={{ base: 'none', lg: 'inline-flex' }}
                           onClick={() => onSectionChange('routes')}
                         >
                           进图路线 →

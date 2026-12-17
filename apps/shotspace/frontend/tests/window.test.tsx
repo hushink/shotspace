@@ -42,16 +42,6 @@ function calls() {
   return (globalThis as { __windowCalls?: string[] }).__windowCalls ?? [];
 }
 
-function state() {
-  return (globalThis as { __windowState?: { maximized: boolean } })
-    .__windowState;
-}
-
-function setMaximized(value: boolean) {
-  const current = state();
-  if (current) current.maximized = value;
-}
-
 function markTauri() {
   Object.defineProperty(window, '__TAURI_INTERNALS__', {
     value: {},
@@ -69,7 +59,6 @@ afterEach(() => {
   cleanup();
   delete (window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
   calls().length = 0;
-  setMaximized(false);
 });
 
 describe('window chrome', () => {
@@ -105,9 +94,8 @@ describe('window chrome', () => {
     expect(calls()).toContain('drag');
   });
 
-  test('shows the restore control while the window is maximized', async () => {
+  test('shows only minimize and close controls for the fixed window', async () => {
     markTauri();
-    setMaximized(true);
     render(
       <ChakraProvider value={system}>
         <WindowControls />
@@ -115,7 +103,10 @@ describe('window chrome', () => {
     );
     await settle();
 
-    expect(screen.getByRole('button', { name: '还原' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '最小化' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: '关闭窗口' }),
+    ).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '最大化' })).toBeNull();
   });
 });

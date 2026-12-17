@@ -1986,13 +1986,14 @@ function DetailPanel({
   return (
     <Flex
       direction="column"
-      width="724px"
-      height="503px"
+      width={{ base: '100%', lg: '724px' }}
+      minW="0"
+      height={{ base: 'auto', lg: '503px' }}
       bg="panel"
       borderWidth="1px"
       borderColor="line"
       flexShrink={0}
-      overflow="hidden"
+      overflow={{ base: 'visible', lg: 'hidden' }}
     >
       <Flex
         align="center"
@@ -2019,13 +2020,13 @@ function DetailPanel({
         p="14px"
         flex="1"
         minH="0"
-        overflowY="auto"
+        overflowY={{ base: 'visible', lg: 'auto' }}
         css={{
           scrollbarWidth: 'none',
           '&::-webkit-scrollbar': { display: 'none' },
         }}
       >
-        <Flex align="center" gap="8px" height="24px" flexShrink={0}>
+        <Flex align="center" wrap="wrap" gap="8px" minH="24px" flexShrink={0}>
           <Text
             width="56px"
             fontSize="8.5px"
@@ -2040,7 +2041,7 @@ function DetailPanel({
             由数据项定义，不可修改
           </Text>
         </Flex>
-        <Flex align="center" gap="8px" height="24px" flexShrink={0}>
+        <Flex align="center" wrap="wrap" gap="8px" minH="24px" flexShrink={0}>
           <Text
             width="56px"
             fontSize="8.5px"
@@ -2097,6 +2098,7 @@ function DetailPanel({
         </Flex>
         <Flex
           align="center"
+          wrap="wrap"
           gap="10px"
           minH="34px"
           flexShrink={0}
@@ -2143,6 +2145,13 @@ function DetailPanel({
         borderTopWidth="1px"
         borderColor="lineSoft"
         flexShrink={0}
+        position={{ base: 'fixed', lg: 'static' }}
+        bottom={{ base: '0', lg: 'auto' }}
+        left={{ base: '0', lg: 'auto' }}
+        width={{ base: '100%', lg: 'auto' }}
+        bg="panel"
+        zIndex={{ base: '20', lg: 'auto' }}
+        boxShadow={{ base: '0 -8px 24px rgba(0, 0, 0, 0.35)', lg: 'none' }}
       >
         <KButton size="sm" disabled={testing} onClick={onTest}>
           {testing ? '识别中…' : '测试识别'}
@@ -2610,24 +2619,31 @@ export function TemplatesSection() {
   };
 
   return (
-    <Flex direction="column" gap="14px" height="646px" flexShrink={0}>
-      <Flex align="center" gap="10px" height="60px" flexShrink={0}>
+    <Flex
+      direction="column"
+      gap={{ base: '8px', lg: '14px' }}
+      height={{ base: 'auto', lg: '646px' }}
+      minW="0"
+      flexShrink={0}
+      pb={{ base: '60px', lg: '0' }}
+    >
+      <Flex
+        align="center"
+        gap="10px"
+        minH={{ base: '42px', lg: '60px' }}
+        flexShrink={0}
+        minW="0"
+      >
         <Text width="24px" fontSize="10px" color="textFaint">
           模板
         </Text>
-        <Flex
-          gap="10px"
-          align="center"
-          width="660px"
-          flexShrink={0}
-          overflow="hidden"
-        >
+        <Flex gap="10px" align="center" flex="1" minW="0" overflowX="auto">
           {templates.slice(0, 5).map((template) => (
             <TemplateButton
               key={template.id}
               type="button"
               width="160px"
-              height="46px"
+              height={{ base: '36px', lg: '46px' }}
               flexShrink={0}
               textAlign="left"
               px="12px"
@@ -2673,7 +2689,7 @@ export function TemplatesSection() {
             </TemplateButton>
           ))}
         </Flex>
-        <Flex gap="0" align="center">
+        <Flex gap="0" align="center" display={{ base: 'none', lg: 'flex' }}>
           <Flex boxSize="22px" align="center" justify="center" cursor="pointer">
             <ChevronLeft size={11} color="var(--chakra-colors-text-sub)" />
           </Flex>
@@ -2686,7 +2702,9 @@ export function TemplatesSection() {
           display="flex"
           alignItems="center"
           justifyContent="center"
-          boxSize="46px"
+          boxSize={{ base: '36px', lg: '46px' }}
+          flexShrink={0}
+          aria-label="新建模板"
           borderWidth="1px"
           borderColor="line"
           cursor="pointer"
@@ -2703,6 +2721,7 @@ export function TemplatesSection() {
           flex="1"
           minW="0"
           overflow="hidden"
+          display={{ base: 'none', lg: 'flex' }}
         >
           <Dot tone="gold" size="4px" />
           <Text fontSize="9px" color="textSub" truncate>
@@ -2714,17 +2733,17 @@ export function TemplatesSection() {
       <Flex
         align="center"
         gap="10px"
-        height="35px"
+        minH="35px"
         px="14px"
         bg="amberWash"
         borderWidth="1px"
         borderColor="#5A4222"
         flexShrink={0}
       >
-        <Text fontSize="10.5px" color="amber">
+        <Text fontSize="10.5px" color="amber" minW="0">
           !
         </Text>
-        <Text fontSize="10.5px" color="amber">
+        <Text fontSize="10.5px" color="amber" truncate>
           必录 4 项 · 已就绪 {readyRequired} 项
           {missingRequired.length > 0
             ? ` · 本模板缺「${missingRequired.join('、')}」`
@@ -2732,10 +2751,16 @@ export function TemplatesSection() {
         </Text>
       </Flex>
 
-      <Flex gap="12px" height="503px" flexShrink={0}>
+      <Flex
+        gap={{ base: '8px', lg: '12px' }}
+        height={{ base: 'auto', lg: '503px' }}
+        direction={{ base: 'column', lg: 'row' }}
+        minW="0"
+        flexShrink={0}
+      >
         <Flex
-          width="320px"
-          height="503px"
+          width={{ base: '100%', lg: '320px' }}
+          height={{ base: '120px', lg: '503px' }}
           direction="column"
           bg="panel"
           borderWidth="1px"

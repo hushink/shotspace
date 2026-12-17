@@ -1,7 +1,6 @@
 import { Box, chakra, Flex, Text } from '@chakra-ui/react';
 import { Download } from 'lucide-react';
 import {
-  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   useEffect,
   useState,
@@ -63,17 +62,12 @@ export function TopBar({
     void runWindowAction('drag');
   };
 
-  const handleDoubleClick = (event: ReactMouseEvent<HTMLDivElement>) => {
-    if (isControl(event.target)) return;
-    void runWindowAction('toggle-maximize');
-  };
-
   return (
     <Flex
       as="header"
-      height="78px"
-      px="36px"
-      gap="34px"
+      height={{ base: '50px', lg: '78px' }}
+      px={{ base: '12px', lg: '36px' }}
+      gap={{ base: '8px', lg: '34px' }}
       align="center"
       bg="ink"
       flexShrink={0}
@@ -81,7 +75,6 @@ export function TopBar({
       position="relative"
       zIndex="10"
       onPointerDown={handlePointerDown}
-      onDoubleClick={handleDoubleClick}
     >
       <Brand />
 
@@ -90,7 +83,7 @@ export function TopBar({
       <Flex
         as="nav"
         aria-label="主导航"
-        gap="26px"
+        gap={{ base: '10px', lg: '26px' }}
         align="center"
         flexShrink={0}
       >
@@ -110,7 +103,7 @@ export function TopBar({
               onClick={() => onNavigate(item.view)}
             >
               <Text
-                fontSize="13.5px"
+                fontSize={{ base: '12px', lg: '13.5px' }}
                 lineHeight="20px"
                 color={active ? 'gold' : 'textSub'}
                 _hover={{ color: active ? 'gold' : 'textMain' }}
@@ -132,12 +125,18 @@ export function TopBar({
 
       <Flex
         align="center"
-        gap="12px"
+        gap={{ base: '0', lg: '12px' }}
         flexShrink={0}
-        width="181px"
+        width={{ base: '56px', lg: '181px' }}
         height="16px"
       >
-        <Flex align="center" gap="6px" width="113px" flexShrink={0}>
+        <Flex
+          align="center"
+          gap="6px"
+          width="113px"
+          flexShrink={0}
+          display={{ base: 'none', lg: 'flex' }}
+        >
           <Box
             boxSize="5px"
             borderRadius="full"
@@ -200,8 +199,8 @@ export function TopBar({
         alignItems="center"
         gap="6px"
         height="25px"
-        width="111px"
-        px="10px"
+        width={{ base: '28px', lg: '111px' }}
+        px={{ base: '0', lg: '10px' }}
         justifyContent="center"
         bg="goldWash"
         borderWidth="1px"
@@ -210,17 +209,35 @@ export function TopBar({
         cursor="pointer"
         flexShrink={0}
         onClick={() => onScenarioChange('update')}
+        aria-label="查看更新"
+        title="查看更新"
       >
         <Download size={12} color="var(--chakra-colors-gold)" />
-        <Text fontSize="10.5px" color="gold" whiteSpace="nowrap">
+        <Text
+          display={{ base: 'none', lg: 'block' }}
+          fontSize="10.5px"
+          color="gold"
+          whiteSpace="nowrap"
+        >
           可更新
         </Text>
-        <Text fontFamily="mono" fontSize="9.5px" color="goldDim">
+        <Text
+          display={{ base: 'none', lg: 'block' }}
+          fontFamily="mono"
+          fontSize="9.5px"
+          color="goldDim"
+        >
           v1.5.0
         </Text>
       </chakra.button>
 
-      <Box width="1px" height="18px" bg="line" flexShrink={0} />
+      <Box
+        width="1px"
+        height="18px"
+        bg="line"
+        flexShrink={0}
+        display={{ base: 'none', lg: 'block' }}
+      />
 
       <Text
         fontFamily="mono"
@@ -229,11 +246,14 @@ export function TopBar({
         flexShrink={0}
         width="62px"
         whiteSpace="nowrap"
+        display={{ base: 'none', lg: 'block' }}
       >
         WIN10 X64
       </Text>
 
-      <Clock />
+      <Box display={{ base: 'none', lg: 'block' }}>
+        <Clock />
+      </Box>
 
       <WindowControls />
     </Flex>

@@ -16,6 +16,7 @@ pub mod tray;
 pub mod window_scan;
 
 use tauri::Manager;
+use tauri_plugin_log::{Target, TargetKind};
 
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 #[tauri::command]
@@ -33,6 +34,8 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::default().build())
         .plugin(
             tauri_plugin_log::Builder::new()
+                .clear_targets()
+                .target(Target::new(TargetKind::LogDir { file_name: None }))
                 .level(log::LevelFilter::Info)
                 .level_for("shotspace::runtime", log::LevelFilter::Debug)
                 .max_file_size(20_000_000)
@@ -40,10 +43,7 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
-            let install_dir = app
-                .path()
-                .resource_dir()
-                .map_err(|error| std::io::Error::other(error.to_string()))?;
+            let install_dir = storage::install_dir(app.handle()).map_err(std::io::Error::other)?;
             if let Ok(legacy_dir) = app.path().app_data_dir() {
                 storage::migrate_legacy_data(&legacy_dir, &install_dir)
                     .map_err(std::io::Error::other)?;

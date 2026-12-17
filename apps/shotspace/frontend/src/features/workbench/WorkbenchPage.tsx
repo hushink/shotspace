@@ -158,12 +158,13 @@ function InstanceSidebar({
   return (
     <Flex
       direction="column"
-      width="304px"
+      width={{ base: '176px', lg: '304px' }}
       flexShrink={0}
       minH="0"
       bg="inkRaise"
-      p="22px 20px"
-      gap="16px"
+      p={{ base: '8px 12px', lg: '22px 20px' }}
+      gap={{ base: '4px', lg: '16px' }}
+      display={empty ? { base: 'none', lg: 'flex' } : 'flex'}
     >
       <Flex align="center" justify="space-between" gap="8px" height="20px">
         <Flex align="center" gap="8px">
@@ -181,13 +182,25 @@ function InstanceSidebar({
           {countLabel ?? `${items.length} 个实例`}
         </Text>
       </Flex>
-      <Text fontSize="9.5px" color="textFaint" lineHeight="14px">
+      <Text
+        fontSize="9.5px"
+        color="textFaint"
+        lineHeight="14px"
+        display={{ base: 'none', lg: 'block' }}
+      >
         {empty
           ? 'INSTANCES · 服务待启用 · 新建方案后开始扫描'
           : 'INSTANCES · 自动接管 · 无需手动加入'}
       </Text>
 
-      <Flex direction="column" gap="8px" minH="0" overflowY="auto">
+      <Flex
+        direction="column"
+        gap="8px"
+        minH="0"
+        overflowX="hidden"
+        overflowY="auto"
+        display={empty ? { base: 'none', lg: 'flex' } : 'flex'}
+      >
         {empty ? (
           <Flex
             direction="column"
@@ -217,15 +230,15 @@ function InstanceSidebar({
               <InstanceCardButton
                 key={`${instance.id}-${instance.server}`}
                 type="button"
-                width="264px"
-                height="89px"
+                width={{ base: '148px', lg: '264px' }}
+                height={{ base: '54px', lg: '89px' }}
                 textAlign="left"
                 position="relative"
                 bg={selected ? 'panel' : 'transparent'}
                 border="none"
                 cursor="pointer"
-                px="14px"
-                py="13px"
+                px={{ base: '8px', lg: '14px' }}
+                py={{ base: '6px', lg: '13px' }}
                 flexShrink={0}
                 aria-pressed={selected}
                 _hover={{ bg: selected ? 'panel' : 'panelHi' }}
@@ -242,18 +255,18 @@ function InstanceSidebar({
                 {selected ? (
                   <Box
                     position="absolute"
-                    left="14px"
-                    top="13px"
+                    left={{ base: '8px', lg: '14px' }}
+                    top={{ base: '6px', lg: '13px' }}
                     width="2px"
-                    height="58px"
+                    height={{ base: '40px', lg: '58px' }}
                     bg="gold"
                   />
                 ) : null}
                 <Flex
                   direction="column"
-                  gap="6px"
-                  ml="14px"
-                  width="222px"
+                  gap={{ base: '3px', lg: '6px' }}
+                  ml={{ base: '8px', lg: '14px' }}
+                  width={{ base: '118px', lg: '222px' }}
                   minW="0"
                 >
                   <Flex align="center" gap="8px" height="20px">
@@ -280,7 +293,12 @@ function InstanceSidebar({
                   >
                     {instance.server} · {instance.route}
                   </Text>
-                  <Flex align="center" gap="9px" height="16px">
+                  <Flex
+                    align="center"
+                    gap="9px"
+                    height="16px"
+                    display={{ base: 'none', lg: 'flex' }}
+                  >
                     <Text fontSize="9px" color="textFaint" whiteSpace="nowrap">
                       {instance.stage}
                     </Text>
@@ -314,8 +332,13 @@ function InstanceSidebar({
         )}
       </Flex>
 
-      <Box flex="1" />
-      <Text fontSize="9px" color="textFaint" lineHeight="13px">
+      <Box flex="1" display={{ base: 'none', lg: 'block' }} />
+      <Text
+        fontSize="9px"
+        color="textFaint"
+        lineHeight="13px"
+        display={{ base: 'none', lg: 'block' }}
+      >
         {footer}
       </Text>
 
@@ -459,7 +482,7 @@ function StatusPanel({
   const activeRouteId = view ? view.status.route.split(' · ')[0] : null;
   return (
     <Panel
-      height="119px"
+      height={{ base: 'auto', lg: '119px' }}
       flexShrink={0}
       px="20px"
       py="16px"
@@ -485,14 +508,23 @@ function StatusPanel({
           01 白天刷图
         </Text>
       )}
-      <Flex align="center" height="35px" gap="22px">
+      <Flex
+        align="center"
+        height={{ base: 'auto', lg: '35px' }}
+        gap={{ base: '10px 18px', lg: '22px' }}
+        flexWrap={{ base: 'wrap', lg: 'nowrap' }}
+      >
         {metrics.map(([label, value, tone]) => (
-          <Box key={label} minW="0">
+          <Box
+            key={label}
+            minW="0"
+            flex={{ base: '1 1 120px', lg: '0 1 auto' }}
+          >
             <Text
               fontSize="10px"
               color="textFaint"
               lineHeight="14px"
-              whiteSpace="nowrap"
+              whiteSpace={{ base: 'normal', lg: 'nowrap' }}
             >
               {label}
             </Text>
@@ -527,7 +559,14 @@ function StatusPanel({
       <Box mt="12px">
         <ProgressBar value={view ? view.status.progress : 46} height="4px" />
       </Box>
-      <Flex align="center" gap="8px" mt="12px" height="24px">
+      <Flex
+        align="center"
+        gap="8px"
+        mt="12px"
+        height="24px"
+        minW="0"
+        overflowX="auto"
+      >
         <Text fontSize="9px" color="goldDim" whiteSpace="nowrap">
           轮转概览
         </Text>
@@ -698,7 +737,13 @@ function StepTable({
     );
   });
   return (
-    <Panel width="696px" height="510px" flexShrink={0} overflow="hidden">
+    <Panel
+      width={{ base: '100%', lg: '696px' }}
+      height="510px"
+      flexShrink={0}
+      overflow="hidden"
+      minW="0"
+    >
       <Flex direction="column" height="full">
         <Flex
           align="center"
@@ -1296,7 +1341,7 @@ function RoundBanner({
   return (
     <Flex
       align="center"
-      height="49px"
+      height={{ base: 'auto', lg: '49px' }}
       px="18px"
       py="11px"
       gap="12px"
@@ -1304,8 +1349,13 @@ function RoundBanner({
       borderWidth="1px"
       borderColor="goldDim"
       flexShrink={0}
+      flexWrap={{ base: 'wrap', lg: 'nowrap' }}
     >
-      <Text fontSize="11.5px" color="gold" whiteSpace="nowrap">
+      <Text
+        fontSize="11.5px"
+        color="gold"
+        whiteSpace={{ base: 'normal', lg: 'nowrap' }}
+      >
         {settled
           ? '第 03 轮完成 · 路线 01 白天刷图 · 00:42 后切到路线 02 回城补给'
           : view
@@ -1393,7 +1443,7 @@ function LiveWorkbench({
     instanceRows[0];
   if (!selected) return null;
   return (
-    <Flex flex="1" minW="0" minH="0">
+    <Flex flex="1" minW="0" minH="100%" height="100%" direction="row">
       <InstanceSidebar
         selectedId={selectedId}
         onSelect={setSelectedId}
@@ -1405,8 +1455,9 @@ function LiveWorkbench({
         flex="1"
         minW="0"
         minH="0"
-        p="30px 40px"
-        gap="20px"
+        overflowY={{ base: 'auto', lg: 'visible' }}
+        p={{ base: '12px', lg: '30px 40px' }}
+        gap={{ base: '10px', lg: '20px' }}
       >
         <PageHeader
           path={`工作台 · 实例 ${selected.id} / RUNTIME LIVE`}
@@ -1436,9 +1487,21 @@ function LiveWorkbench({
         />
         <Flex direction="column" gap="16px" flex="1" minH="0">
           <StatusPanel mode={mode} />
-          <Flex gap="16px" height="510px" flexShrink={0}>
+          <Flex
+            direction={{ base: 'column', lg: 'row' }}
+            gap="16px"
+            height={{ base: 'auto', lg: '510px' }}
+            flexShrink={0}
+            minW="0"
+          >
             <StepTable mode={mode} />
-            <Flex direction="column" gap="16px" width="344px" flexShrink={0}>
+            <Flex
+              direction="column"
+              gap="16px"
+              width={{ base: '100%', lg: '344px' }}
+              flexShrink={0}
+              minW="0"
+            >
               <HudPanel />
               <EventPanel />
             </Flex>
@@ -1452,7 +1515,7 @@ function LiveWorkbench({
 
 function UnboundWorkbench() {
   return (
-    <Flex flex="1" minW="0" minH="0">
+    <Flex flex="1" minW="0" minH="100%" height="100%" direction="row">
       <InstanceSidebar
         empty
         items={[]}
@@ -1464,8 +1527,9 @@ function UnboundWorkbench() {
         flex="1"
         minW="0"
         minH="0"
-        p="30px 40px"
-        gap="20px"
+        overflowY={{ base: 'auto', lg: 'visible' }}
+        p={{ base: '12px', lg: '30px 40px' }}
+        gap={{ base: '10px', lg: '20px' }}
       >
         <Text
           as="h1"
@@ -1478,10 +1542,12 @@ function UnboundWorkbench() {
           还没有实例
         </Text>
         <Flex
-          minH="92px"
+          minH={{ base: '76px', lg: '92px' }}
           justify="space-between"
           align="flex-end"
           flexShrink={0}
+          flexWrap={{ base: 'wrap', lg: 'nowrap' }}
+          gap="12px"
         >
           <Box>
             <Eyebrow>工作台 / 首页 · OVERVIEW</Eyebrow>
@@ -1501,7 +1567,7 @@ function UnboundWorkbench() {
               匹配不到时可手动绑定
             </Text>
           </Box>
-          <Flex gap="9px" pb="3px">
+          <Flex gap="9px" pb="3px" flexWrap="wrap">
             <KButton size="lg">重新扫描</KButton>
             <KButton size="lg" disabled>
               开始运行
@@ -1510,15 +1576,18 @@ function UnboundWorkbench() {
         </Flex>
 
         <Panel
-          height="616px"
+          height={{ base: 'auto', lg: '616px' }}
+          minH={{ base: '0', lg: undefined }}
           flexShrink={0}
           display="flex"
           flexDirection="column"
           alignItems="center"
+          p={{ base: '16px', lg: '0' }}
+          textAlign="center"
         >
           <Box flex="1" />
           <Flex
-            boxSize="72px"
+            boxSize={{ base: '44px', lg: '72px' }}
             borderWidth="1px"
             borderColor="goldDim"
             align="center"
@@ -1534,7 +1603,7 @@ function UnboundWorkbench() {
             </Text>
           </Flex>
           <Text
-            mt="18px"
+            mt={{ base: '8px', lg: '18px' }}
             fontFamily="mono"
             fontSize="9.5px"
             color="gold"
@@ -1543,9 +1612,9 @@ function UnboundWorkbench() {
             NO PLAN · INSTANCES 0 / 5
           </Text>
           <Text
-            mt="18px"
+            mt={{ base: '8px', lg: '18px' }}
             fontFamily="heading"
-            fontSize="26px"
+            fontSize={{ base: '20px', lg: '26px' }}
             fontWeight="600"
             color="textMain"
             lineHeight="37px"
@@ -1553,8 +1622,8 @@ function UnboundWorkbench() {
             还没有分配方案或者匹配不到窗口
           </Text>
           <Text
-            mt="18px"
-            width="420px"
+            mt={{ base: '8px', lg: '18px' }}
+            width={{ base: '100%', lg: '420px' }}
             fontSize="12.5px"
             color="textSub"
             textAlign="center"
@@ -1562,7 +1631,12 @@ function UnboundWorkbench() {
           >
             先新建方案并配置匹配规则，再启动游戏；命中的窗口会自动接管并分配到方案。
           </Text>
-          <Flex gap="10px" mt="18px">
+          <Flex
+            gap="10px"
+            mt={{ base: '8px', lg: '18px' }}
+            flexWrap="wrap"
+            justify="center"
+          >
             {[
               ['01', '新建方案', '配置路线与规则'],
               ['02', '启动游戏客户端', 'game.exe 运行中'],
@@ -1571,14 +1645,14 @@ function UnboundWorkbench() {
               <Flex
                 key={index}
                 direction="column"
-                gap="6px"
+                gap={{ base: '2px', lg: '6px' }}
                 width="196px"
-                height="79px"
+                height={{ base: '60px', lg: '79px' }}
                 bg="ink"
                 borderWidth="1px"
                 borderColor="lineSoft"
                 px="14px"
-                py="12px"
+                py={{ base: '6px', lg: '12px' }}
               >
                 <MonoText fontSize="9px" color="goldDim">
                   {index}
@@ -1592,10 +1666,15 @@ function UnboundWorkbench() {
               </Flex>
             ))}
           </Flex>
-          <KButton variant="primary" size="xl" mt="18px" px="18px">
+          <KButton
+            variant="primary"
+            size="xl"
+            mt={{ base: '8px', lg: '18px' }}
+            px="18px"
+          >
             新建方案
           </KButton>
-          <Flex align="center" gap="8px" mt="12px">
+          <Flex align="center" gap="8px" mt={{ base: '8px', lg: '12px' }}>
             <Dot tone="amber" />
             <Text fontSize="9.5px" color="textFaint">
               AUTO-BIND 待启用 · 新建方案并配置规则后开始每 60 秒扫描
@@ -1604,7 +1683,12 @@ function UnboundWorkbench() {
           <Box flex="1" />
         </Panel>
 
-        <Flex gap="16px" height="78px" flexShrink={0}>
+        <Flex
+          gap="16px"
+          height={{ base: 'auto', lg: '78px' }}
+          flexShrink={0}
+          flexWrap={{ base: 'wrap', lg: 'nowrap' }}
+        >
           {[
             ['授权额度', 'QUOTA', '0 / 5 实例', 'PRO · 365 天'],
             ['环境状态', 'ENV', '已内置 · 免安装', '运行库与识别模型随包加载'],
@@ -1654,7 +1738,7 @@ function SettledWorkbench() {
     settledInstances.find((instance) => instance.id === selectedId) ??
     settledInstances[0];
   return (
-    <Flex flex="1" minW="0" minH="0">
+    <Flex flex="1" minW="0" minH="100%" height="100%" direction="row">
       <InstanceSidebar
         selectedId={selectedId}
         onSelect={setSelectedId}
@@ -1666,8 +1750,9 @@ function SettledWorkbench() {
         flex="1"
         minW="0"
         minH="0"
-        p="30px 40px"
-        gap="20px"
+        overflowY={{ base: 'auto', lg: 'visible' }}
+        p={{ base: '12px', lg: '30px 40px' }}
+        gap={{ base: '10px', lg: '20px' }}
       >
         <PageHeader
           path={`工作台 · 实例 ${selected.id} / ROUND SETTLED`}
@@ -1783,9 +1868,21 @@ function SettledWorkbench() {
               </Text>
             </Flex>
           </Panel>
-          <Flex gap="16px" height="510px" flexShrink={0}>
+          <Flex
+            direction={{ base: 'column', lg: 'row' }}
+            gap="16px"
+            height={{ base: 'auto', lg: '510px' }}
+            flexShrink={0}
+            minW="0"
+          >
             <StepTable settled mode="settled" />
-            <Flex direction="column" gap="16px" width="344px" flexShrink={0}>
+            <Flex
+              direction="column"
+              gap="16px"
+              width={{ base: '100%', lg: '344px' }}
+              flexShrink={0}
+              minW="0"
+            >
               <HudPanel settled />
               <EventPanel settled />
             </Flex>
@@ -1965,7 +2062,7 @@ function RuntimeLiveWorkbench({ data }: { data: RuntimeWorkbenchData }) {
   const openPlan = () => navigate({ to: `/plans/${planId}/binding` });
 
   return (
-    <Flex flex="1" minW="0" minH="0">
+    <Flex flex="1" minW="0" minH="100%" height="100%" direction="row">
       <InstanceSidebar
         selectedId={selected.id}
         onSelect={data.selectInstance}
@@ -1979,8 +2076,9 @@ function RuntimeLiveWorkbench({ data }: { data: RuntimeWorkbenchData }) {
         flex="1"
         minW="0"
         minH="0"
-        p="30px 40px"
-        gap="20px"
+        overflowY={{ base: 'auto', lg: 'visible' }}
+        p={{ base: '12px', lg: '30px 40px' }}
+        gap={{ base: '10px', lg: '20px' }}
       >
         <PageHeader
           path={`工作台 · 实例 ${selected.id} / RUNTIME ${view.status.liveLabel}`}
@@ -2012,9 +2110,21 @@ function RuntimeLiveWorkbench({ data }: { data: RuntimeWorkbenchData }) {
         />
         <Flex direction="column" gap="16px" flex="1" minH="0">
           <StatusPanel mode="live" view={view} />
-          <Flex gap="16px" height="510px" flexShrink={0}>
+          <Flex
+            direction={{ base: 'column', lg: 'row' }}
+            gap="16px"
+            height={{ base: 'auto', lg: '510px' }}
+            flexShrink={0}
+            minW="0"
+          >
             <StepTable view={view} onOpenPlan={openPlan} />
-            <Flex direction="column" gap="16px" width="344px" flexShrink={0}>
+            <Flex
+              direction="column"
+              gap="16px"
+              width={{ base: '100%', lg: '344px' }}
+              flexShrink={0}
+              minW="0"
+            >
               <HudPanel view={view} />
               <EventPanel view={view} />
             </Flex>
@@ -2081,7 +2191,7 @@ function RuntimeUnboundWorkbench({ data }: { data: RuntimeWorkbenchData }) {
     navigate({ to: `/plans/${data.plans[0]?.id ?? '01'}/binding` });
 
   return (
-    <Flex flex="1" minW="0" minH="0">
+    <Flex flex="1" minW="0" minH="100%" height="100%" direction="row">
       <InstanceSidebar
         empty
         items={[]}
@@ -2095,8 +2205,9 @@ function RuntimeUnboundWorkbench({ data }: { data: RuntimeWorkbenchData }) {
         flex="1"
         minW="0"
         minH="0"
-        p="30px 40px"
-        gap="20px"
+        overflowY={{ base: 'auto', lg: 'visible' }}
+        p={{ base: '12px', lg: '30px 40px' }}
+        gap={{ base: '10px', lg: '20px' }}
       >
         <Text
           as="h1"
@@ -2109,10 +2220,12 @@ function RuntimeUnboundWorkbench({ data }: { data: RuntimeWorkbenchData }) {
           还没有实例
         </Text>
         <Flex
-          minH="92px"
+          minH={{ base: '76px', lg: '92px' }}
           justify="space-between"
           align="flex-end"
           flexShrink={0}
+          flexWrap={{ base: 'wrap', lg: 'nowrap' }}
+          gap="12px"
         >
           <Box>
             <Eyebrow>工作台 / 首页 · OVERVIEW</Eyebrow>
@@ -2135,7 +2248,7 @@ function RuntimeUnboundWorkbench({ data }: { data: RuntimeWorkbenchData }) {
               · 急停 {EMERGENCY_HOTKEY_LABEL}
             </Text>
           </Box>
-          <Flex gap="9px" pb="3px">
+          <Flex gap="9px" pb="3px" flexWrap="wrap">
             <KButton size="lg" onClick={handleRescan}>
               重新扫描
             </KButton>
@@ -2151,15 +2264,18 @@ function RuntimeUnboundWorkbench({ data }: { data: RuntimeWorkbenchData }) {
         </Flex>
 
         <Panel
-          height="616px"
+          height={{ base: 'auto', lg: '616px' }}
+          minH={{ base: '0', lg: undefined }}
           flexShrink={0}
           display="flex"
           flexDirection="column"
           alignItems="center"
+          p={{ base: '16px', lg: '0' }}
+          textAlign="center"
         >
           <Box flex="1" />
           <Flex
-            boxSize="72px"
+            boxSize={{ base: '44px', lg: '72px' }}
             borderWidth="1px"
             borderColor="goldDim"
             align="center"
@@ -2175,7 +2291,7 @@ function RuntimeUnboundWorkbench({ data }: { data: RuntimeWorkbenchData }) {
             </Text>
           </Flex>
           <Text
-            mt="18px"
+            mt={{ base: '8px', lg: '18px' }}
             fontFamily="mono"
             fontSize="9.5px"
             color="gold"
@@ -2184,9 +2300,9 @@ function RuntimeUnboundWorkbench({ data }: { data: RuntimeWorkbenchData }) {
             NO INSTANCE · {data.status.state.toUpperCase()}
           </Text>
           <Text
-            mt="18px"
+            mt={{ base: '8px', lg: '18px' }}
             fontFamily="heading"
-            fontSize="26px"
+            fontSize={{ base: '20px', lg: '26px' }}
             fontWeight="600"
             color="textMain"
             lineHeight="37px"
@@ -2194,8 +2310,8 @@ function RuntimeUnboundWorkbench({ data }: { data: RuntimeWorkbenchData }) {
             还没有分配方案或者匹配不到窗口
           </Text>
           <Text
-            mt="18px"
-            width="420px"
+            mt={{ base: '8px', lg: '18px' }}
+            width={{ base: '100%', lg: '420px' }}
             fontSize="12.5px"
             color="textSub"
             textAlign="center"
@@ -2204,7 +2320,12 @@ function RuntimeUnboundWorkbench({ data }: { data: RuntimeWorkbenchData }) {
             已加载 {data.plans.length}{' '}
             个方案；先新建方案并配置匹配规则，再启动游戏，命中的窗口会自动接管并分配到方案。
           </Text>
-          <Flex gap="10px" mt="18px">
+          <Flex
+            gap="10px"
+            mt={{ base: '8px', lg: '18px' }}
+            flexWrap="wrap"
+            justify="center"
+          >
             {[
               ['01', '新建方案', '配置路线与规则'],
               ['02', '启动游戏客户端', 'game.exe 运行中'],
@@ -2213,14 +2334,14 @@ function RuntimeUnboundWorkbench({ data }: { data: RuntimeWorkbenchData }) {
               <Flex
                 key={index}
                 direction="column"
-                gap="6px"
+                gap={{ base: '2px', lg: '6px' }}
                 width="196px"
-                height="79px"
+                height={{ base: '60px', lg: '79px' }}
                 bg="ink"
                 borderWidth="1px"
                 borderColor="lineSoft"
                 px="14px"
-                py="12px"
+                py={{ base: '6px', lg: '12px' }}
               >
                 <MonoText fontSize="9px" color="goldDim">
                   {index}
@@ -2237,13 +2358,13 @@ function RuntimeUnboundWorkbench({ data }: { data: RuntimeWorkbenchData }) {
           <KButton
             variant="primary"
             size="xl"
-            mt="18px"
+            mt={{ base: '8px', lg: '18px' }}
             px="18px"
             onClick={openPlan}
           >
             新建方案
           </KButton>
-          <Flex align="center" gap="8px" mt="12px">
+          <Flex align="center" gap="8px" mt={{ base: '8px', lg: '12px' }}>
             <Dot tone={serviceRunning ? 'jade' : 'amber'} />
             <Text fontSize="9.5px" color="textFaint">
               {serviceRunning ? 'AUTO-BIND 扫描中' : 'AUTO-BIND 待启用'} ·{' '}
@@ -2253,7 +2374,12 @@ function RuntimeUnboundWorkbench({ data }: { data: RuntimeWorkbenchData }) {
           <Box flex="1" />
         </Panel>
 
-        <Flex gap="16px" height="78px" flexShrink={0}>
+        <Flex
+          gap="16px"
+          height={{ base: 'auto', lg: '78px' }}
+          flexShrink={0}
+          flexWrap={{ base: 'wrap', lg: 'nowrap' }}
+        >
           {[
             [
               '授权额度',

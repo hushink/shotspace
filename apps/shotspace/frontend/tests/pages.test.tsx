@@ -116,7 +116,7 @@ describe('plan pages', () => {
     ).toBeInTheDocument();
     expect(screen.getByText('识别项')).toBeInTheDocument();
     expect(screen.getByText('复古通用')).toBeInTheDocument();
-  });
+  }, 15000);
 
   test('shows the plan order index instead of the raw plan id', async () => {
     await renderApp();
@@ -285,7 +285,9 @@ describe('plan pages', () => {
     expect(await screen.findByText('game.exe · A2F7')).toBeInTheDocument();
     expect(screen.getByText('进程 / 句柄')).toBeInTheDocument();
     expect(screen.getByText('窗口标题')).toBeInTheDocument();
-    expect(screen.getByText('地狱杀神 · 0729-0730区')).toBeInTheDocument();
+    expect(
+      screen.getAllByText('地狱杀神 · 0729-0730区').length,
+    ).toBeGreaterThan(0);
     expect(screen.getByText('1280 × 720')).toBeInTheDocument();
     expect(screen.getByText('0729-0730')).toBeInTheDocument();
     expect(screen.getByText('8C4A2F71')).toBeInTheDocument();

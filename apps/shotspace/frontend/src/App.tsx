@@ -5,7 +5,7 @@ import {
   QueryClientProvider,
 } from '@tanstack/react-query';
 import { RouterProvider } from '@tanstack/react-router';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AppStateProvider } from './app/appState';
 import {
   isColorPickOverlayWindow,
@@ -18,6 +18,7 @@ import { createAppRouter } from './app/router';
 import { scenarioOptions, scenarioPath } from './app/scenarios';
 import { isTrayMenuWindow } from './app/tray';
 import type { Scenario } from './app/types';
+import { isTauriWindow } from './app/windowControls';
 import { ToastProvider } from './components/ui/Toast';
 import { ColorPickWindow } from './features/templates/ColorPickWindow';
 import { CoordinateRecordingWindow } from './features/templates/CoordinateRecordingWindow';
@@ -36,6 +37,27 @@ function readInitialScenario(): Scenario {
 }
 
 function MainApp() {
+  useEffect(() => {
+    if (!isTauriWindow()) return;
+    void (async () => {
+      const { getCurrentWindow, LogicalSize } = await import(
+        '@tauri-apps/api/window'
+      );
+      const current = getCurrentWindow();
+      const width = Math.min(
+        900,
+        Math.max(320, Math.floor(window.screen.availWidth) - 24),
+      );
+      const height = Math.min(
+        620,
+        Math.max(320, Math.floor(window.screen.availHeight) - 24),
+      );
+      await current.setSize(new LogicalSize(width, height));
+      await current.unminimize();
+      await current.show();
+      await current.setFocus();
+    })().catch(() => undefined);
+  }, []);
   const initialScenario = readInitialScenario();
   const initialActivated =
     new URLSearchParams(

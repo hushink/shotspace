@@ -9,7 +9,6 @@ import {
   MessageCircle,
   Minus,
   ShieldCheck,
-  Square,
   X,
   XCircle,
 } from 'lucide-react';
@@ -26,13 +25,12 @@ const redBorder = '#5A2A22';
 function LicenseTitleBar({ caption }: { caption: string }) {
   const controls = [
     ['最小化', 'minimize', <Minus key="minus" size={12} />],
-    ['最大化', 'toggle-maximize', <Square key="square" size={10} />],
     ['关闭窗口', 'close', <X key="x" size={12} />],
   ] as const;
   return (
     <Flex
       height="48px"
-      px="28px"
+      px={{ base: '16px', lg: '28px' }}
       justify="space-between"
       align="center"
       flexShrink={0}
@@ -40,10 +38,6 @@ function LicenseTitleBar({ caption }: { caption: string }) {
       onPointerDown={(event) => {
         if ((event.target as HTMLElement).closest('button')) return;
         void runWindowAction('drag');
-      }}
-      onDoubleClick={(event) => {
-        if ((event.target as HTMLElement).closest('button')) return;
-        void runWindowAction('toggle-maximize');
       }}
     >
       <Flex align="center" gap="10px">
@@ -139,8 +133,9 @@ function LicenseFrame({
 
   return (
     <Flex
-      width="1440px"
-      height="960px"
+      width={{ base: '100%', lg: '1440px' }}
+      minH={{ base: '100%', lg: '960px' }}
+      height={{ base: 'auto', lg: '960px' }}
       bg="ink"
       direction="column"
       flexShrink={0}
@@ -148,21 +143,31 @@ function LicenseFrame({
       <LicenseTitleBar caption={caption} />
       <Box
         position="relative"
-        width="1344px"
-        height="864px"
-        mx="48px"
+        width={{ base: 'calc(100% - 32px)', lg: '1344px' }}
+        minH={{ base: 'calc(100vh - 64px)', lg: undefined }}
+        height={{ base: 'auto', lg: '864px' }}
+        mx={{ base: '16px', lg: '48px' }}
         flexShrink={0}
         borderWidth="1px"
         borderColor={goldBorder}
+        display="flex"
+        flexDirection="column"
+        alignItems="center"
+        py={{ base: '16px', lg: '0' }}
       >
-        <Box position="absolute" left="40px" top="36px">
+        <Box
+          position="absolute"
+          left="40px"
+          top="36px"
+          display={{ base: 'none', lg: 'block' }}
+        >
           <Brand variant="license" />
         </Box>
 
         <Flex
-          position="absolute"
-          right="69px"
-          top="40px"
+          position={{ base: 'static', lg: 'absolute' }}
+          right={{ base: 'auto', lg: '69px' }}
+          top={{ base: 'auto', lg: '40px' }}
           height="27px"
           px="12px"
           gap="8px"
@@ -171,6 +176,8 @@ function LicenseFrame({
           borderWidth="1px"
           borderColor={tone.borderColor}
           borderRadius="1px"
+          alignSelf={{ base: 'flex-end', lg: 'auto' }}
+          mr={{ base: '16px', lg: '0' }}
         >
           <Dot tone={tone.dot} />
           <Text fontSize="10.5px" color={tone.color} letterSpacing="1px">
@@ -181,13 +188,15 @@ function LicenseFrame({
         {children}
 
         <Flex
-          position="absolute"
+          position={{ base: 'static', lg: 'absolute' }}
           left="0"
           bottom="0"
           width="full"
-          height="45px"
+          height={{ base: 'auto', lg: '45px' }}
           borderTopWidth="1px"
           borderColor="lineSoft"
+          flexWrap={{ base: 'wrap', lg: 'nowrap' }}
+          mt={{ base: 'auto', lg: '0' }}
         >
           {[
             ['授权状态', footer.status],
@@ -195,8 +204,15 @@ function LicenseFrame({
             ['设备', footer.device],
             ['有效期', footer.validity],
           ].map(([label, value], index) => (
-            <Flex key={label} flex="1" minW="0">
-              <Flex flex="1" align="center" px="40px" gap="10px" minW="0">
+            <Flex key={label} flex={{ base: '1 1 45%', lg: '1' }} minW="0">
+              <Flex
+                flex="1"
+                align="center"
+                px={{ base: '12px', lg: '40px' }}
+                py={{ base: '8px', lg: '0' }}
+                gap="10px"
+                minW="0"
+              >
                 <Text fontSize="11px" color="textFaint" whiteSpace="nowrap">
                   {label}
                 </Text>
@@ -213,7 +229,13 @@ function LicenseFrame({
                 </Text>
               </Flex>
               {index < 3 ? (
-                <Box width="1px" height="45px" bg="lineSoft" flexShrink={0} />
+                <Box
+                  width="1px"
+                  height="45px"
+                  bg="lineSoft"
+                  flexShrink={0}
+                  display={{ base: 'none', lg: 'block' }}
+                />
               ) : null}
             </Flex>
           ))}
@@ -239,7 +261,7 @@ function ActivationBadge({
   const p = palette[tone];
   return (
     <Flex
-      boxSize="64px"
+      boxSize={{ base: '42px', lg: '64px' }}
       bg={p.bg}
       borderWidth="1px"
       borderColor={p.border}
@@ -273,7 +295,7 @@ function MachineCodePanel() {
       bg="panel"
       borderWidth="1px"
       borderColor="line"
-      p="16px 20px"
+      p={{ base: '10px 14px', lg: '16px 20px' }}
     >
       <Flex justify="space-between" align="center" gap="10px" height="17px">
         <Text
@@ -297,8 +319,8 @@ function MachineCodePanel() {
       </Flex>
       <MonoText
         display="block"
-        mt="10px"
-        fontSize="20px"
+        mt={{ base: '6px', lg: '10px' }}
+        fontSize={{ base: '16px', lg: '20px' }}
         color="textMain"
         letterSpacing="2px"
         whiteSpace="nowrap"
@@ -345,15 +367,15 @@ function SerialField({
         </chakra.button>
       </Flex>
       <Flex
-        mt="10px"
-        height="94px"
+        mt={{ base: '6px', lg: '10px' }}
+        height={{ base: '64px', lg: '94px' }}
         bg="panel"
         borderWidth="1px"
         borderColor="goldDim"
         direction="column"
-        px="16px"
-        py="12px"
-        gap="6px"
+        px={{ base: '12px', lg: '16px' }}
+        py={{ base: '6px', lg: '12px' }}
+        gap={{ base: '2px', lg: '6px' }}
         position="relative"
       >
         <Flex align="center" gap="10px" flex="1">
@@ -404,7 +426,14 @@ function SecondaryLinks({
   onImport?: () => void;
 }) {
   return (
-    <Flex align="center" justify="center" gap="14px" width="full" py="9px">
+    <Flex
+      align="center"
+      justify="center"
+      gap={{ base: '8px', lg: '14px' }}
+      width="full"
+      py="9px"
+      flexWrap="wrap"
+    >
       <Text fontSize="11px" color="textFaint" whiteSpace="nowrap">
         还没有序列号？
       </Text>
@@ -479,13 +508,15 @@ function LicenseLock({ onActivate }: { onActivate: () => void }) {
       }}
     >
       <Flex
-        position="absolute"
-        left="400px"
-        top="128px"
-        width="640px"
+        position={{ base: 'static', lg: 'absolute' }}
+        left={{ base: 'auto', lg: '400px' }}
+        top={{ base: 'auto', lg: '128px' }}
+        width={{ base: '100%', lg: '640px' }}
+        maxW="640px"
         direction="column"
         align="center"
-        gap="18px"
+        gap={{ base: '8px', lg: '18px' }}
+        px={{ base: '16px', lg: '0' }}
       >
         <ActivationBadge tone="red" icon="lock" />
         <Text
@@ -499,16 +530,16 @@ function LicenseLock({ onActivate }: { onActivate: () => void }) {
         <Text
           as="h1"
           fontFamily="heading"
-          fontSize="36px"
+          fontSize={{ base: '26px', lg: '36px' }}
           fontWeight="600"
           color="textMain"
           letterSpacing="1.5px"
-          lineHeight="52px"
+          lineHeight={{ base: '36px', lg: '52px' }}
         >
           需要激活才能使用
         </Text>
         <Text
-          width="480px"
+          width={{ base: '100%', lg: '480px' }}
           fontSize="13.5px"
           color="textSub"
           lineHeight="24px"
@@ -575,13 +606,15 @@ function LicenseGrace({ onActivate }: { onActivate: () => void }) {
       }}
     >
       <Flex
-        position="absolute"
-        left="400px"
-        top="142px"
-        width="640px"
+        position={{ base: 'static', lg: 'absolute' }}
+        left={{ base: 'auto', lg: '400px' }}
+        top={{ base: 'auto', lg: '142px' }}
+        width={{ base: '100%', lg: '640px' }}
+        maxW="640px"
         direction="column"
         align="center"
-        gap="14px"
+        gap={{ base: '8px', lg: '14px' }}
+        px={{ base: '16px', lg: '0' }}
       >
         <ActivationBadge tone="red" icon="lock" />
         <Text fontSize="10.5px" color="amber" letterSpacing="3px">
@@ -590,16 +623,16 @@ function LicenseGrace({ onActivate }: { onActivate: () => void }) {
         <Text
           as="h1"
           fontFamily="heading"
-          fontSize="36px"
+          fontSize={{ base: '26px', lg: '36px' }}
           fontWeight="600"
           color="textMain"
           letterSpacing="1.5px"
-          lineHeight="52px"
+          lineHeight={{ base: '36px', lg: '52px' }}
         >
           授权已过期
         </Text>
         <Text
-          width="480px"
+          width={{ base: '100%', lg: '480px' }}
           fontSize="13.5px"
           color="textSub"
           lineHeight="1.8"
@@ -657,10 +690,10 @@ function ChangeStateCard({
   const failure = phase === 'failure';
   return (
     <Flex
-      position="absolute"
-      left="390px"
-      top={phase === 'verifying' ? '230px' : '230px'}
-      width="660px"
+      position={{ base: 'static', lg: 'absolute' }}
+      left={{ base: 'auto', lg: '390px' }}
+      top={{ base: 'auto', lg: '230px' }}
+      width={{ base: 'calc(100% - 32px)', lg: '660px' }}
       bg="panel"
       borderWidth="1px"
       borderColor={failure ? 'red' : 'line'}
@@ -856,13 +889,15 @@ function LicenseChange({ onActivate }: { onActivate: () => void }) {
     >
       {phase === 'input' ? (
         <Flex
-          position="absolute"
-          left="400px"
-          top="127px"
-          width="640px"
+          position={{ base: 'static', lg: 'absolute' }}
+          left={{ base: 'auto', lg: '400px' }}
+          top={{ base: 'auto', lg: '127px' }}
+          width={{ base: '100%', lg: '640px' }}
+          maxW="640px"
           direction="column"
           align="center"
-          gap="15px"
+          gap={{ base: '8px', lg: '15px' }}
+          px={{ base: '16px', lg: '0' }}
         >
           <ActivationBadge tone="gold" icon="shield" />
           <Text fontSize="10.5px" color="amber" letterSpacing="3px">
@@ -871,17 +906,17 @@ function LicenseChange({ onActivate }: { onActivate: () => void }) {
           <Text
             as="h1"
             fontFamily="heading"
-            fontSize="36px"
+            fontSize={{ base: '26px', lg: '36px' }}
             fontWeight="600"
             color="textMain"
             letterSpacing="1.5px"
-            lineHeight="52px"
+            lineHeight={{ base: '36px', lg: '52px' }}
             textAlign="center"
           >
             更换密钥 · 只换号，不换机
           </Text>
           <Text
-            width="480px"
+            width={{ base: '100%', lg: '480px' }}
             fontSize="13.5px"
             color="textSub"
             lineHeight="1.8"

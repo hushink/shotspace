@@ -71,7 +71,8 @@ describe('license lock', () => {
   test('exposes the window controls on the lock screen', async () => {
     await renderApp();
 
-    for (const label of ['最小化', '最大化', '关闭窗口']) {
+    expect(screen.queryByRole('button', { name: '最大化' })).toBeNull();
+    for (const label of ['最小化', '关闭窗口']) {
       fireEvent.click(screen.getByRole('button', { name: label }));
     }
   });

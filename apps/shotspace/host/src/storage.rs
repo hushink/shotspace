@@ -13,9 +13,21 @@ const DATABASE_FILE: &str = "shotspace.sqlite3";
 
 /// 软件安装目录（Windows 下为可执行文件所在目录）。
 pub fn install_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    app.path()
+    let bundled_dir = app.path()
         .resource_dir()
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    Ok(project_install_dir(std::env::current_exe().ok().as_deref()).unwrap_or(bundled_dir))
+}
+
+fn project_install_dir(executable: Option<&Path>) -> Option<PathBuf> {
+    let host_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let project_root = host_dir.ancestors().nth(3)?;
+    let executable = executable?;
+    if executable.starts_with(project_root) && database_path(host_dir).is_file() {
+        Some(host_dir.to_path_buf())
+    } else {
+        None
+    }
 }
 
 /// 安装目录下的 `resources/` 持久化根目录。
@@ -44,19 +56,13 @@ pub fn migrate_legacy_data(legacy_dir: &Path, install_dir: &Path) -> Result<(), 
 
     let legacy_db = legacy_dir.join(DATABASE_FILE);
     let target_db = database_path(install_dir);
-    if should_replace(&legacy_db, &target_db) {
-        for suffix in ["-wal", "-shm"] {
-            let sidecar = resources.join(format!("{DATABASE_FILE}{suffix}"));
-            if sidecar.is_file() {
-                std::fs::remove_file(&sidecar).map_err(|error| error.to_string())?;
-            }
-        }
+    if legacy_db.is_file() && !target_db.exists() {
         std::fs::copy(&legacy_db, &target_db).map_err(|error| error.to_string())?;
-    }
-    for suffix in ["-wal", "-shm"] {
-        let source = legacy_dir.join(format!("{DATABASE_FILE}{suffix}"));
-        let target = resources.join(format!("{DATABASE_FILE}{suffix}"));
-        copy_if_missing(&source, &target)?;
+        for suffix in ["-wal", "-shm"] {
+            let source = legacy_dir.join(format!("{DATABASE_FILE}{suffix}"));
+            let target = resources.join(format!("{DATABASE_FILE}{suffix}"));
+            copy_if_missing(&source, &target)?;
+        }
     }
 
     let legacy_templates = legacy_dir.join(TEMPLATE_IMAGES_DIR);
@@ -83,22 +89,6 @@ pub fn migrate_legacy_data(legacy_dir: &Path, install_dir: &Path) -> Result<(), 
         }
     }
     Ok(())
-}
-
-fn should_replace(source: &Path, target: &Path) -> bool {
-    if !source.is_file() {
-        return false;
-    }
-    if !target.exists() {
-        return true;
-    }
-    match (
-        std::fs::metadata(source).and_then(|metadata| metadata.modified()),
-        std::fs::metadata(target).and_then(|metadata| metadata.modified()),
-    ) {
-        (Ok(source_time), Ok(target_time)) => source_time > target_time,
-        _ => false,
-    }
 }
 
 fn copy_if_missing(source: &Path, target: &Path) -> Result<(), String> {
@@ -172,7 +162,7 @@ mod tests {
     }
 
     #[test]
-    fn migration_replaces_older_target_database_with_newer_legacy_database() {
+    fn migration_preserves_target_database_even_when_legacy_is_newer() {
         let root = temp_dir("newer-legacy");
         let legacy = root.join("legacy");
         let install = root.join("install");
@@ -186,7 +176,7 @@ mod tests {
 
         assert_eq!(
             fs::read_to_string(database_path(&install)).unwrap(),
-            "latest-db"
+            "seed-db"
         );
 
         fs::remove_dir_all(root).unwrap();

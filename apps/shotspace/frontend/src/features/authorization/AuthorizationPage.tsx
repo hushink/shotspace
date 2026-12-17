@@ -81,8 +81,8 @@ export function AuthorizationPage({
       minW="0"
       minH="0"
       direction="column"
-      p="30px 40px"
-      gap="20px"
+      p={{ base: '16px', lg: '30px 40px' }}
+      gap={{ base: '16px', lg: '20px' }}
     >
       <PageHeader
         path="设置 / 授权 · LICENSE"
@@ -98,7 +98,7 @@ export function AuthorizationPage({
 
       <Flex direction="column" gap="14px" flex="1" minH="0">
         <Flex
-          height="87px"
+          height={{ base: 'auto', lg: '87px' }}
           px="18px"
           py="16px"
           gap="22px"
@@ -107,6 +107,7 @@ export function AuthorizationPage({
           borderColor="goldDim"
           align="center"
           flexShrink={0}
+          flexWrap={{ base: 'wrap', lg: 'nowrap' }}
         >
           <Flex direction="column" gap="4px" minW="152px">
             <Text fontSize="12.5px" color="gold">
@@ -160,9 +161,26 @@ export function AuthorizationPage({
           </KButton>
         </Flex>
 
-        <Flex gap="16px" flex="1" minH="0" align="flex-start">
-          <Flex direction="column" gap="12px" width="1008px" flexShrink={0}>
-            <Panel height="120px" flexShrink={0} overflow="hidden">
+        <Flex
+          direction={{ base: 'column', lg: 'row' }}
+          gap="16px"
+          flex="1"
+          minH="0"
+          align="flex-start"
+          minW="0"
+        >
+          <Flex
+            direction="column"
+            gap="12px"
+            width={{ base: '100%', lg: '1008px' }}
+            flexShrink={0}
+            minW="0"
+          >
+            <Panel
+              height={{ base: 'auto', lg: '120px' }}
+              flexShrink={0}
+              overflow="hidden"
+            >
               <SectionHeader
                 title="授权信息"
                 action={
@@ -173,11 +191,12 @@ export function AuthorizationPage({
               />
               <Flex
                 mx="16px"
-                height="79px"
+                height={{ base: 'auto', lg: '79px' }}
                 borderWidth="1px"
                 borderColor="lineSoft"
                 bg="lineSoft"
                 gap="1px"
+                flexWrap={{ base: 'wrap', lg: 'nowrap' }}
               >
                 {[
                   [
@@ -193,7 +212,12 @@ export function AuthorizationPage({
                     ['验签方式', '内置公钥 · 离线'],
                   ],
                 ].map((column) => (
-                  <Flex key={column[0][0]} flex="1" gap="1px">
+                  <Flex
+                    key={column[0][0]}
+                    flex="1"
+                    gap="1px"
+                    minW={{ base: '240px', lg: '0' }}
+                  >
                     {column.map(([label, value]) => (
                       <Box key={label} flex="1">
                         <InfoCell label={label} value={value} />

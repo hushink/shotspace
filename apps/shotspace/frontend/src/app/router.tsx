@@ -54,15 +54,14 @@ function RootLayout() {
 
   return (
     <Flex
-      width="1440px"
-      height="960px"
-      minW="1440px"
-      minH="960px"
+      width="100vw"
+      height="100vh"
+      minW="0"
+      minH="0"
       direction="column"
       bg="ink"
       overflow="hidden"
       position="relative"
-      mx="auto"
     >
       <TrayBridge />
       {!licenseShell && !standalone ? (
@@ -84,8 +83,18 @@ function RootLayout() {
           onScenarioChange={openScenario}
         />
       ) : null}
-      <Flex flex="1" minH="0" minW="0">
-        <Outlet />
+      <Flex
+        as="main"
+        aria-label="页面内容"
+        flex="1"
+        minH="0"
+        minW="0"
+        overflow="auto"
+        tabIndex={0}
+      >
+        <Flex minW="0" minH="100%" width="100%" flex="1">
+          <Outlet />
+        </Flex>
       </Flex>
       <ScenarioSelect value={scenario} onChange={openScenario} />
     </Flex>
