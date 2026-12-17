@@ -27,16 +27,51 @@ fn capture_with_xcap(address: usize) -> Result<RgbaImage, String> {
 pub fn capture_window(handle: &str) -> Result<RgbaImage, String> {
     let address = parse_handle(handle)?;
     #[cfg(windows)]
-    if let Ok(image) = crate::persistent_capture::capture_window(address) {
-        return Ok(image);
+    {
+        let persistent_error = match crate::persistent_capture::capture_window(address) {
+            Ok(image) => return Ok(image),
+            Err(error) => error,
+        };
+        let xcap_error = match capture_with_xcap(address) {
+            Ok(image) => return Ok(image),
+            Err(error) => error,
+        };
+        let gdi_error = match crate::gdi_capture::capture_window(address) {
+            Ok(image) => return Ok(image),
+            Err(error) => error,
+        };
+        return Err(format!(
+            "截取游戏窗口失败：持续图形捕获：{persistent_error}；单帧图形捕获：{xcap_error}；备用截图：{gdi_error}。请确认游戏窗口仍打开且未最小化"
+        ));
     }
+    #[cfg(not(windows))]
     capture_with_xcap(address)
 }
 
 /// 绕过持久 WGC 缓存直接截取一帧，用于录制 OCR 重试时避免复用旧帧/坏帧。
 pub fn capture_window_fresh(handle: &str) -> Result<RgbaImage, String> {
     let address = parse_handle(handle)?;
-    capture_with_xcap(address)
+    capture_with_xcap(address).or_else(|error| {
+        #[cfg(windows)]
+        {
+            crate::gdi_capture::capture_window(address)
+                .map_err(|fallback| format!("{error}；备用截图失败：{fallback}"))
+        }
+        #[cfg(not(windows))]
+        {
+            Err(error)
+        }
+    })
+}
+
+/// 清理窗口的持续捕获状态，供识别超时后重新建立采集会话。
+pub fn reset_window_capture(handle: &str) -> Result<(), String> {
+    let address = parse_handle(handle)?;
+    #[cfg(windows)]
+    crate::persistent_capture::reset_window(address)?;
+    #[cfg(not(windows))]
+    let _ = address;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -46,6 +81,12 @@ mod tests {
     #[test]
     fn fresh_capture_rejects_invalid_handle() {
         let error = capture_window_fresh("not-a-handle").expect_err("无效句柄应失败");
+        assert!(error.contains("窗口句柄无效"));
+    }
+
+    #[test]
+    fn reset_capture_rejects_invalid_handle() {
+        let error = reset_window_capture("not-a-handle").expect_err("无效句柄应失败");
         assert!(error.contains("窗口句柄无效"));
     }
 }

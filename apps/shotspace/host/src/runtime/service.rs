@@ -141,6 +141,7 @@ pub fn start_runtime(
     );
 
     let input = EnigoInputDriver::new()?;
+    let warmup_ocr = ocr.clone();
     let recognizer = RuntimeRecognizer::new(
         CaptureFrameSource,
         ocr,
@@ -184,7 +185,14 @@ pub fn start_runtime(
     std::thread::Builder::new()
         .name("shotspace-runtime".into())
         .spawn(move || {
-            runtime_loop(app, loop_shared, database, checkpoints, intervention_rx);
+            runtime_loop(
+                app,
+                loop_shared,
+                database,
+                checkpoints,
+                intervention_rx,
+                warmup_ocr,
+            );
         })
         .map_err(|error| {
             logging::error(
@@ -203,12 +211,14 @@ fn runtime_loop(
     database: Database,
     checkpoints: Arc<SyncedCheckpointStore>,
     intervention_rx: mpsc::Receiver<InterventionReason>,
+    ocr: OcrPool,
 ) {
     let mut last_status_emit = Instant::now() - Duration::from_secs(1);
     let mut last_plan_reload = Instant::now() - Duration::from_secs(PLAN_RELOAD_INTERVAL_SECS);
     let mut last_hud_refresh = Instant::now() - Duration::from_secs(1);
     let mut last_emitted_status: Option<super::instance::RuntimeStatus> = None;
     let mut gate = InterventionGate::new();
+    let mut ocr_warmed = false;
     logging::info(
         None,
         format!(
@@ -222,13 +232,49 @@ fn runtime_loop(
 
     loop {
         std::thread::sleep(Duration::from_millis(TICK_INTERVAL_MS));
-        let now_ms = system_now_ms();
-        let time_of_day = local_time_of_day(now_ms);
+        let mut now_ms = system_now_ms();
 
-        let current_state = runtime
+        let mut current_state = runtime
             .lock()
             .map(|manager| manager.status().state)
             .unwrap_or(RuntimeState::Stopped);
+        if current_state == RuntimeState::Running && !ocr_warmed {
+            logging::info(None, "识别服务预热开始：初始化并试运行 OCR 引擎");
+            let started = Instant::now();
+            match ocr.warm_up(RECOGNITION_WORKERS) {
+                Ok(()) => {
+                    ocr_warmed = true;
+                    now_ms = system_now_ms();
+                    current_state = runtime
+                        .lock()
+                        .map(|manager| manager.status().state)
+                        .unwrap_or(RuntimeState::Stopped);
+                    logging::info(
+                        None,
+                        format!(
+                            "识别服务预热完成：OCR 引擎数={} 耗时={}ms",
+                            RECOGNITION_WORKERS,
+                            started.elapsed().as_millis()
+                        ),
+                    );
+                }
+                Err(error) => {
+                    logging::error(None, format!("识别服务预热失败：{error}"));
+                    if let Ok(mut manager) = runtime.lock()
+                        && manager.status().state == RuntimeState::Running
+                    {
+                        manager.notify(
+                            now_ms,
+                            EventLevel::Error,
+                            format!("识别服务预热失败：{error}"),
+                        );
+                        let _ = manager.set_master_switch(false, now_ms);
+                    }
+                    continue;
+                }
+            }
+        }
+        let time_of_day = local_time_of_day(now_ms);
         if should_reload_plans(current_state, last_plan_reload.elapsed()) {
             let loaded = tauri::async_runtime::block_on(database.load_library()).ok();
             if let Some(library) = loaded

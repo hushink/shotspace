@@ -766,6 +766,21 @@ impl RuntimeManager {
                 }
                 continue;
             }
+            if let Err(error) = self.windows.prewarm_window(&assignment.handle) {
+                logging::warn(
+                    None,
+                    format!("窗口截图预热失败：handle={} error={error}", assignment.handle),
+                );
+                self.push_event(
+                    now_ms,
+                    None,
+                    RuntimeEventKind::Notification {
+                        level: EventLevel::Warn,
+                        message: format!("窗口截图尚不可用，等待重新扫描：{error}"),
+                    },
+                );
+                continue;
+            }
             self.create_instance(&assignment, now_ms);
         }
     }
@@ -1335,6 +1350,7 @@ mod tests {
     struct TestWindows {
         windows: Arc<Mutex<Vec<RuntimeWindow>>>,
         calls: Arc<AtomicUsize>,
+        warmup_failures: Arc<AtomicUsize>,
     }
 
     impl TestWindows {
@@ -1342,6 +1358,7 @@ mod tests {
             Self {
                 windows: Arc::new(Mutex::new(windows)),
                 calls: Arc::new(AtomicUsize::new(0)),
+                warmup_failures: Arc::new(AtomicUsize::new(0)),
             }
         }
 
@@ -1352,12 +1369,25 @@ mod tests {
         fn calls(&self) -> usize {
             self.calls.load(Ordering::SeqCst)
         }
+
+        fn fail_next_warmups(&self, count: usize) {
+            self.warmup_failures.store(count, Ordering::SeqCst);
+        }
     }
 
     impl WindowSource for TestWindows {
         fn scan_windows(&self) -> Vec<RuntimeWindow> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.windows.lock().expect("锁可用").clone()
+        }
+
+        fn prewarm_window(&self, _handle: &str) -> Result<(), String> {
+            self.warmup_failures
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |remaining| {
+                    (remaining > 0).then(|| remaining - 1)
+                })
+                .map(|_| Err("首帧尚未就绪".to_string()))
+                .unwrap_or(Ok(()))
         }
     }
 
@@ -1843,6 +1873,25 @@ mod tests {
         assert!(status.instances.is_empty());
         assert!(harness.input.calls().is_empty());
         assert!(harness.manager.events().is_empty());
+    }
+
+    #[test]
+    fn manager_waits_for_capture_warmup_before_starting_instance() {
+        let mut harness = harness(
+            vec![plan_with("Mir2", click_step(None))],
+            vec![runtime_window("A", "Mir2.exe", "0x1")],
+            true,
+        );
+        harness.windows.fail_next_warmups(1);
+
+        harness.manager.tick(100, noon());
+        assert!(harness.manager.status().instances.is_empty());
+        assert!(harness.snapshot.calls().is_empty());
+        assert!(harness.input.calls().is_empty());
+
+        harness.manager.tick(1_200, noon());
+        assert_eq!(harness.manager.status().instances.len(), 1);
+        assert_eq!(harness.snapshot.calls().len(), 1);
     }
 
     #[test]

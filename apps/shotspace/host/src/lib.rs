@@ -2,6 +2,8 @@ pub mod capture;
 pub mod commands;
 pub mod db;
 pub mod entity;
+#[cfg(windows)]
+mod gdi_capture;
 pub mod ocr;
 #[cfg(windows)]
 pub mod persistent_capture;

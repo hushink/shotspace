@@ -26,6 +26,19 @@ impl FrameSource for CaptureFrameSource {
     fn capture_frame(&self, handle: &str) -> Result<RgbaImage, String> {
         crate::capture::capture_window(handle)
     }
+
+    fn recover_capture(&self, handle: &str) -> bool {
+        match crate::capture::reset_window_capture(handle) {
+            Ok(()) => true,
+            Err(error) => {
+                logging::warn(
+                    None,
+                    format!("重置窗口截图失败：handle={handle} error={error}"),
+                );
+                false
+            }
+        }
+    }
 }
 
 /// 生产模板图来源：从安装目录 `resources/template-images/` 目录按文件名读取。
@@ -73,6 +86,10 @@ impl WindowSource for DesktopWindowSource {
                 })
             })
             .collect()
+    }
+
+    fn prewarm_window(&self, handle: &str) -> Result<(), String> {
+        crate::capture::capture_window(handle).map(|_| ())
     }
 }
 

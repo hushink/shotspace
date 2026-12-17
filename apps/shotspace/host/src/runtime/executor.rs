@@ -1572,7 +1572,7 @@ fn normalize_map_name(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, VecDeque};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
     use legend_coords::ScreenPoint;
@@ -1662,6 +1662,8 @@ mod tests {
     struct TestSnapshot {
         values: BTreeMap<crate::plan::RecognitionItemId, RecognitionResult>,
         calls: Arc<Mutex<Vec<SnapshotCall>>>,
+        recoverable: bool,
+        recoveries: Arc<AtomicUsize>,
     }
 
     impl TestSnapshot {
@@ -1669,6 +1671,8 @@ mod tests {
             Self {
                 values: BTreeMap::new(),
                 calls: Arc::new(Mutex::new(Vec::new())),
+                recoverable: false,
+                recoveries: Arc::new(AtomicUsize::new(0)),
             }
         }
 
@@ -1685,6 +1689,11 @@ mod tests {
 
         fn calls(&self) -> Vec<SnapshotCall> {
             self.calls.lock().expect("锁可用").clone()
+        }
+
+        fn with_capture_recovery(mut self) -> Self {
+            self.recoverable = true;
+            self
         }
     }
 
@@ -1712,6 +1721,14 @@ mod tests {
                 let _ = history.resolve(*item, Some(result.clone()), Default::default());
             }
             snapshot
+        }
+
+        fn recover_capture(&self, _window_handle: &str) -> bool {
+            if !self.recoverable {
+                return false;
+            }
+            self.recoveries.fetch_add(1, Ordering::SeqCst);
+            true
         }
     }
 
@@ -2468,6 +2485,48 @@ mod tests {
         assert!(input.calls().is_empty());
     }
 
+    #[test]
+    fn recognition_timeout_restarts_capture_and_discards_old_ack() {
+        let input = RecordingInput::new();
+        let snapshot = TestSnapshot::with_player(100, 100).with_capture_recovery();
+        let dispatcher = ManualDispatcher::new();
+        let services = manual_services(&input, &snapshot, &dispatcher);
+        let plan = plan_with(vec![route(
+            "r1",
+            vec![stage("s1", vec![coordinate_step("st1", 102, 101)])],
+        )]);
+        let mut executor = executor_with(plan, services);
+
+        assert_eq!(executor.tick(0, noon()), ExecutorTick::Running);
+        let first = dispatcher.jobs_for_lane(RecognitionLane::Decision)[0].clone();
+        assert_eq!(executor.tick(15_000, noon()), ExecutorTick::Running);
+        assert_eq!(snapshot.recoveries.load(Ordering::SeqCst), 1);
+        assert_eq!(executor.tick(15_001, noon()), ExecutorTick::Running);
+        let second = dispatcher.jobs_for_lane(RecognitionLane::Decision)[1].clone();
+        assert_ne!(first.epoch, second.epoch);
+
+        dispatcher.complete(
+            &first,
+            15_002,
+            &[(RecognitionItemId::CharacterPosition, player_value(100, 100))],
+        );
+        assert_eq!(executor.tick(15_002, noon()), ExecutorTick::Running);
+        assert!(input.calls().is_empty());
+        dispatcher.complete(
+            &second,
+            15_003,
+            &[(RecognitionItemId::CharacterPosition, player_value(100, 100))],
+        );
+        assert_eq!(
+            executor.tick(15_003, noon()),
+            ExecutorTick::RoundCompleted {
+                route_id: RouteId::from("r1"),
+                round: 1,
+            }
+        );
+        assert_eq!(snapshot.recoveries.load(Ordering::SeqCst), 1);
+    }
+
     struct RejectingDispatcher {
         blocked: AtomicBool,
         inner: Arc<ManualDispatcher>,
@@ -2633,13 +2692,26 @@ mod tests {
     #[derive(Clone)]
     struct PopupSnapshot {
         signatures: Arc<Mutex<VecDeque<Option<FrameSignature>>>>,
+        recoveries: Arc<AtomicUsize>,
+        visible_after_recovery: Option<usize>,
     }
 
     impl PopupSnapshot {
         fn new(signatures: Vec<Option<FrameSignature>>) -> Self {
             Self {
                 signatures: Arc::new(Mutex::new(signatures.into())),
+                recoveries: Arc::new(AtomicUsize::new(0)),
+                visible_after_recovery: None,
             }
+        }
+
+        fn visible_after_recovery(mut self, count: usize) -> Self {
+            self.visible_after_recovery = Some(count);
+            self
+        }
+
+        fn recovery_count(&self) -> usize {
+            self.recoveries.load(Ordering::SeqCst)
         }
     }
 
@@ -2666,11 +2738,22 @@ mod tests {
         }
 
         fn frame_signature(&self, _window_handle: &str) -> Option<FrameSignature> {
+            if self.visible_after_recovery.is_some_and(|count| self.recovery_count() >= count) {
+                return Some(popup_frame());
+            }
             self.signatures
                 .lock()
                 .expect("锁可用")
                 .pop_front()
                 .flatten()
+        }
+
+        fn recover_capture(&self, _window_handle: &str) -> bool {
+            if self.visible_after_recovery.is_none() {
+                return false;
+            }
+            self.recoveries.fetch_add(1, Ordering::SeqCst);
+            true
         }
     }
 
@@ -2994,6 +3077,67 @@ mod tests {
             )),
             "超时原因应写入步骤失败事件: {events:?}"
         );
+    }
+
+    #[test]
+    fn popup_capture_restarts_at_ten_second_intervals_then_clicks_when_visible() {
+        let input = RecordingInput::new();
+        let snapshot = PopupSnapshot::new(vec![Some(flat_frame()); 8])
+            .visible_after_recovery(3);
+        let services = Arc::new(ExecutionServices::new(
+            input.clone(),
+            snapshot.clone(),
+            super::super::driver::DEFAULT_LEASE_DURATION_MS,
+        ));
+        let mut executor = executor_with(popup_plan(), services);
+
+        assert_eq!(executor.tick(0, noon()), ExecutorTick::Running);
+        assert_eq!(input.calls().len(), 1);
+        assert_eq!(executor.tick(5_000, noon()), ExecutorTick::Running);
+        assert_eq!(snapshot.recovery_count(), 1);
+        assert_eq!(executor.tick(14_999, noon()), ExecutorTick::Running);
+        assert_eq!(snapshot.recovery_count(), 1);
+        assert_eq!(executor.tick(15_000, noon()), ExecutorTick::Running);
+        assert_eq!(snapshot.recovery_count(), 2);
+        assert_eq!(executor.tick(24_999, noon()), ExecutorTick::Running);
+        assert_eq!(snapshot.recovery_count(), 2);
+        assert_eq!(executor.tick(25_000, noon()), ExecutorTick::Running);
+        assert_eq!(snapshot.recovery_count(), 3);
+        assert_eq!(input.calls().len(), 1, "恢复期间不得盲点 UI");
+        assert_eq!(
+            executor.tick(25_150, noon()),
+            ExecutorTick::RoundCompleted {
+                route_id: RouteId::from("r1"),
+                round: 1,
+            }
+        );
+        assert_eq!(input.calls().len(), 2);
+    }
+
+    #[test]
+    fn popup_capture_recovery_stops_after_three_attempts_without_clicking() {
+        let input = RecordingInput::new();
+        let snapshot = PopupSnapshot::new(vec![Some(flat_frame()); 8])
+            .visible_after_recovery(usize::MAX);
+        let services = Arc::new(ExecutionServices::new(
+            input.clone(),
+            snapshot.clone(),
+            super::super::driver::DEFAULT_LEASE_DURATION_MS,
+        ));
+        let mut plan = popup_plan();
+        plan.route_plan.rotation.retries = 0;
+        let mut executor = executor_with(plan, services);
+
+        assert_eq!(executor.tick(0, noon()), ExecutorTick::Running);
+        for now_ms in [5_000, 15_000, 25_000] {
+            assert_eq!(executor.tick(now_ms, noon()), ExecutorTick::Running);
+        }
+        assert_eq!(snapshot.recovery_count(), 3);
+        assert!(matches!(
+            executor.tick(35_000, noon()),
+            ExecutorTick::RoundFailed { .. }
+        ));
+        assert_eq!(input.calls().len(), 1);
     }
 
     #[test]

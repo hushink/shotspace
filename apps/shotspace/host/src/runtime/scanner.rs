@@ -22,6 +22,11 @@ pub struct RuntimeWindow {
 pub trait WindowSource: Send + Sync {
     /// 枚举当前桌面窗口并附带客户区视图。
     fn scan_windows(&self) -> Vec<RuntimeWindow>;
+
+    /// 新实例执行前确认窗口能提供截图；测试来源默认无需预热。
+    fn prewarm_window(&self, _handle: &str) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// 一条窗口 → 方案分配。

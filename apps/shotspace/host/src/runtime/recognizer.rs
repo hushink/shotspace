@@ -25,6 +25,11 @@ use super::recognition::{BooleanOutcome, RecognitionHistory, RecognitionResult, 
 pub trait FrameSource: Send + Sync {
     /// 截取指定窗口句柄的一帧原始彩色图像。
     fn capture_frame(&self, handle: &str) -> Result<RgbaImage, String>;
+
+    /// 识别超时后重建窗口采集状态；默认测试来源无需恢复。
+    fn recover_capture(&self, _handle: &str) -> bool {
+        false
+    }
 }
 
 /// 模板图来源：按配置中的模板图文件名读取模板匹配所需图片。
@@ -52,6 +57,11 @@ pub trait SnapshotRecognizer: Send + Sync {
     fn frame_signature(&self, _window_handle: &str) -> Option<FrameSignature> {
         None
     }
+
+    /// 识别超时后清理该窗口的捕获会话；不支持时返回 false。
+    fn recover_capture(&self, _window_handle: &str) -> bool {
+        false
+    }
 }
 
 /// 画面签名网格宽度（低分辨率采样列数）。
@@ -63,9 +73,9 @@ pub const POPUP_LUMA_DELTA: u8 = 24;
 /// 判定弹窗等大范围界面出现所需的变化采样格比例阈值。
 pub const POPUP_CHANGE_RATIO: f32 = 0.015;
 /// 弹窗目标点击点附近采样窗口的半宽（采样格）。
-pub const POPUP_FOCUS_HALF_WIDTH: u32 = 20;
+pub const POPUP_FOCUS_HALF_WIDTH: u32 = 10;
 /// 弹窗目标点击点附近采样窗口的半高（采样格）。
-pub const POPUP_FOCUS_HALF_HEIGHT: u32 = 18;
+pub const POPUP_FOCUS_HALF_HEIGHT: u32 = 8;
 /// 弹窗目标点击点附近区域所需的明显变化比例阈值，用于过滤整屏镜头/动画变化。
 pub const POPUP_FOCUS_CHANGE_RATIO: f32 = 0.15;
 
@@ -267,6 +277,7 @@ where
     ) -> Snapshot {
         let mut snapshot = Snapshot::new(window_fingerprint, now_ms);
         let mut pending = Vec::new();
+        let mut capture_recovered = false;
         let mut seen = BTreeSet::new();
         for item in items {
             if !seen.insert(*item) {
@@ -347,6 +358,14 @@ where
                             "窗口截图失败：handle={window_handle} 指纹={window_fingerprint} error={error} now={now_ms}"
                         ),
                     );
+                    if !capture_recovered && self.frames.recover_capture(window_handle) {
+                        capture_recovered = true;
+                        logging::warn(
+                            None,
+                            format!("窗口截图失败后重建采集会话并重试一次：handle={window_handle}"),
+                        );
+                        continue;
+                    }
                 }
             }
 
@@ -526,6 +545,10 @@ where
     fn frame_signature(&self, window_handle: &str) -> Option<FrameSignature> {
         let frame = self.frames.capture_frame(window_handle).ok()?;
         Some(FrameSignature::from_image(&frame))
+    }
+
+    fn recover_capture(&self, window_handle: &str) -> bool {
+        self.frames.recover_capture(window_handle)
     }
 }
 
@@ -733,6 +756,23 @@ mod tests {
                     .cloned()
                     .unwrap_or_else(|| Err("无帧".into()))
             }
+        }
+    }
+
+    #[derive(Clone)]
+    struct RecoveringFrames {
+        inner: TestFrames,
+        recoveries: Arc<AtomicUsize>,
+    }
+
+    impl FrameSource for RecoveringFrames {
+        fn capture_frame(&self, handle: &str) -> Result<RgbaImage, String> {
+            self.inner.capture_frame(handle)
+        }
+
+        fn recover_capture(&self, _handle: &str) -> bool {
+            self.recoveries.fetch_add(1, Ordering::SeqCst);
+            true
         }
     }
 
@@ -1255,6 +1295,39 @@ mod tests {
     }
 
     #[test]
+    fn recognizer_rebuilds_capture_once_before_falling_back() {
+        let plan = plan_with(vec![text_config(RecognitionItemId::CurrentMap, rect(0, 0, 100, 50))]);
+        let frames = TestFrames::sequence(vec![Err("旧捕获会话失效".into()), Ok(base_image())]);
+        let recovering = RecoveringFrames {
+            inner: frames.clone(),
+            recoveries: Arc::new(AtomicUsize::new(0)),
+        };
+        let recognizer = RuntimeRecognizer::new(
+            recovering.clone(),
+            GrayOcr::default(),
+            TestTemplates::new(loot_template()),
+            RecognitionCache::default(),
+        );
+        let mut history = RecognitionHistory::default();
+        let snapshot = recognizer.recognize_snapshot(
+            &plan,
+            &TemplateId::from("default"),
+            &[RecognitionItemId::CurrentMap],
+            "0x1",
+            "fp",
+            &mut history,
+            100,
+        );
+
+        assert_eq!(recovering.recoveries.load(Ordering::SeqCst), 1);
+        assert_eq!(frames.capture_count(), 2);
+        assert_eq!(
+            snapshot.get(RecognitionItemId::CurrentMap),
+            Some(&RecognitionResult::Text { value: "盟重省".into() })
+        );
+    }
+
+    #[test]
     fn recognizer_retries_template_load_failures() {
         let plan = plan_with(vec![template_match_config(
             RecognitionItemId::AutoLoot,
@@ -1746,6 +1819,22 @@ mod frame_signature_tests {
         assert!(
             popup.is_popup_visible_from(&baseline, Some((0.6016, 0.3021))),
             "点击点位于大范围弹出区域内应判定弹窗出现"
+        );
+    }
+
+    #[test]
+    fn frame_signature_detects_small_popup_at_recorded_click_point() {
+        let baseline = FrameSignature::from_image(&solid_frame(1024, 768));
+        let popup = FrameSignature::from_image(&with_white_rect(
+            solid_frame(1024, 768),
+            150,
+            120,
+            200,
+            100,
+        ));
+        assert!(
+            popup.is_popup_visible_from(&baseline, Some((228.0 / 1024.0, 182.0 / 768.0))),
+            "录制点击点附近的小弹窗应允许后续 UI 点击"
         );
     }
 

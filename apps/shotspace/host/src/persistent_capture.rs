@@ -310,6 +310,24 @@ pub fn prewarm_window(handle: usize) -> Result<(), String> {
     latest_frame(handle).map(|_| ())
 }
 
+/// 丢弃该窗口的捕获会话和失败冷却；下一次采集会重新建立会话。
+pub fn reset_window(handle: usize) -> Result<(), String> {
+    if handle == 0 || !unsafe { IsWindow(Some(HWND(handle as *mut c_void))) }.as_bool() {
+        return Err("窗口句柄无效或已关闭".to_string());
+    }
+    if let Ok(mut sessions) = sessions().lock()
+        && let Some(session) = sessions.remove(&handle)
+    {
+        stop_session(session);
+    }
+    if let Some(failed) = FAILED_UNTIL.get()
+        && let Ok(mut failed) = failed.lock()
+    {
+        failed.remove(&handle);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -76,6 +76,10 @@ pub const STAGE_MAP_WAIT_POLL_MS: i64 = 250;
 pub const POPUP_WAIT_TIMEOUT_MS: i64 = 5_000;
 /// 等待弹窗期间画面签名探测的轮询间隔（毫秒）。
 pub const POPUP_WAIT_POLL_MS: i64 = 150;
+/// 截图会话自动恢复后的再次探测间隔（毫秒）。
+pub const CAPTURE_RECOVERY_INTERVAL_MS: i64 = 10_000;
+/// 同一次识别/弹窗等待最多重建截图会话的次数。
+pub const MAX_CAPTURE_RECOVERIES: u8 = 3;
 
 /// 输入注入抽象：坐标点击与键鼠事件。
 ///
@@ -327,6 +331,7 @@ struct InFlightRecognition {
     items: Vec<RecognitionItemId>,
     history: RecognitionHistory,
     requested_at_ms: i64,
+    recovery_attempts: u8,
 }
 
 /// 尚未开始执行的识别命令（前一个识别作业未结束时暂存）。
@@ -365,6 +370,7 @@ struct PopupWait {
     started_at_ms: i64,
     next_poll_ms: Option<i64>,
     job: Option<(u64, u64)>,
+    recovery_attempts: u8,
 }
 
 /// 弹窗画面等待轮询结果。
@@ -639,6 +645,7 @@ impl ExecutionDriver {
             items,
             history,
             requested_at_ms,
+            recovery_attempts: 0,
         });
         let _ = self.dispatch_recognition(world);
     }
@@ -712,6 +719,7 @@ impl ExecutionDriver {
                 items: queued.items,
                 history: world.recognition.clone(),
                 requested_at_ms: queued.requested_at_ms,
+                recovery_attempts: 0,
             });
         }
         if self
@@ -788,23 +796,53 @@ impl ExecutionDriver {
             return true;
         }
         let timed_out = self.recognition.as_ref().is_some_and(|rec| {
-            now_ms.saturating_sub(rec.requested_at_ms) >= self.services.recognition_timeout_ms
+            let timeout_ms = if rec.recovery_attempts == 0 {
+                self.services.recognition_timeout_ms
+            } else {
+                CAPTURE_RECOVERY_INTERVAL_MS
+            };
+            now_ms.saturating_sub(rec.requested_at_ms) >= timeout_ms
         });
         if timed_out {
-            let rec = self.recognition.take().expect("已检查在途识别");
+            let mut rec = self.recognition.take().expect("已检查在途识别");
             let waited_ms = now_ms.saturating_sub(rec.requested_at_ms);
+            let timeout_ms = if rec.recovery_attempts == 0 {
+                self.services.recognition_timeout_ms
+            } else {
+                CAPTURE_RECOVERY_INTERVAL_MS
+            };
             logging::warn(
                 Some(&world.instance_id),
                 format!(
                     "识别超时：job={:?} kind={:?} 已等待={}ms 阈值={}ms",
-                    rec.job_id, rec.kind, waited_ms, self.services.recognition_timeout_ms
+                    rec.job_id, rec.kind, waited_ms, timeout_ms
                 ),
             );
+            if rec.job_id.is_some()
+                && rec.recovery_attempts < MAX_CAPTURE_RECOVERIES
+                && self.services.recognizer.recover_capture(&world.window_handle)
+            {
+                logging::warn(
+                    Some(&world.instance_id),
+                    format!(
+                        "识别超时后重建窗口截图会话：第 {} 次 kind={:?} handle={}",
+                        rec.recovery_attempts + 1,
+                        rec.kind,
+                        world.window_handle
+                    ),
+                );
+                self.recognition_epoch = self.recognition_epoch.wrapping_add(1);
+                rec.job_id = None;
+                rec.requested_at_ms = now_ms;
+                rec.recovery_attempts += 1;
+                self.recognition = Some(rec);
+                return true;
+            }
             match rec.kind {
                 RecognitionKind::Command => {
                     world.set_feedback(ExecutionFeedback::RecognizeFailed(format!(
                         "识别超时（{}ms）",
-                        self.services.recognition_timeout_ms
+                        timeout_ms
                     )));
                 }
                 RecognitionKind::Refresh(purpose) => {
@@ -1070,7 +1108,11 @@ impl ExecutionDriver {
             return Ok(PopupWaitPoll::Ready);
         };
         let waited_ms = now_ms.saturating_sub(wait.started_at_ms);
-        if waited_ms >= POPUP_WAIT_TIMEOUT_MS {
+        if waited_ms >= Self::popup_wait_timeout_ms(&wait) {
+            if self.recover_popup_wait(world, &mut wait, now_ms) {
+                self.popup_wait = Some(wait);
+                return Ok(PopupWaitPoll::Pending);
+            }
             logging::warn(
                 Some(&world.instance_id),
                 format!(
@@ -1178,7 +1220,11 @@ impl ExecutionDriver {
             }
         }
         let waited_ms = now_ms.saturating_sub(wait.started_at_ms);
-        if waited_ms >= POPUP_WAIT_TIMEOUT_MS {
+        if waited_ms >= Self::popup_wait_timeout_ms(&wait) {
+            if self.recover_popup_wait(world, &mut wait, now_ms) {
+                self.popup_wait = Some(wait);
+                return Ok(PopupWaitPoll::Pending);
+            }
             logging::warn(
                 Some(&world.instance_id),
                 format!(
@@ -1190,6 +1236,41 @@ impl ExecutionDriver {
         wait.next_poll_ms = Some(now_ms.saturating_add(POPUP_WAIT_POLL_MS));
         self.popup_wait = Some(wait);
         Ok(PopupWaitPoll::Pending)
+    }
+
+    /// 弹窗等待只恢复一次采集会话；重试期间仍须确认画面变化才允许点击。
+    fn recover_popup_wait(
+        &self,
+        world: &ExecutionWorld,
+        wait: &mut PopupWait,
+        now_ms: i64,
+    ) -> bool {
+        if wait.recovery_attempts >= MAX_CAPTURE_RECOVERIES
+            || !self.services.recognizer.recover_capture(&world.window_handle)
+        {
+            return false;
+        }
+        logging::warn(
+            Some(&world.instance_id),
+            format!(
+                "弹窗等待超时，重建窗口截图会话并再次确认：第 {} 次 handle={}",
+                wait.recovery_attempts + 1,
+                world.window_handle
+            ),
+        );
+        wait.recovery_attempts += 1;
+        wait.started_at_ms = now_ms;
+        wait.next_poll_ms = None;
+        wait.job = None;
+        true
+    }
+
+    fn popup_wait_timeout_ms(wait: &PopupWait) -> i64 {
+        if wait.recovery_attempts == 0 {
+            POPUP_WAIT_TIMEOUT_MS
+        } else {
+            CAPTURE_RECOVERY_INTERVAL_MS
+        }
     }
 
     /// 尝试执行挂起的输入批次：先解析坐标，再申请租约并注入。
@@ -1475,6 +1556,7 @@ impl ExecutionDriver {
                             started_at_ms: now_ms,
                             next_poll_ms: None,
                             job: None,
+                            recovery_attempts: 0,
                         });
                     }
                     // 步骤点击可能触发传送/切换地图，允许随后确认到的大坐标跳变。

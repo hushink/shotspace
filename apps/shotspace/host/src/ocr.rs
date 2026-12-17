@@ -3,9 +3,11 @@
 //! 不包含窗口截图、ROI 裁剪或识别项解析；这些由 `recognition` 模块的处理器完成。
 
 use std::collections::VecDeque;
+use std::io::Cursor;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, Once};
 
+use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 use rusto::{
     DetectTextResult, ImageSource, InitializeConfig, OcrRunOptions, RustO, ensure_rten_registered,
 };
@@ -77,6 +79,28 @@ impl OcrPool {
     /// 池容量。
     pub fn capacity(&self) -> usize {
         self.inner.capacity
+    }
+
+    /// 在服务开始识别前，初始化并实际运行指定数量的 OCR 引擎。
+    /// 同时持有租约，避免重复预热同一个引擎。
+    pub fn warm_up(&self, count: usize) -> Result<(), String> {
+        let count = count.min(self.inner.capacity);
+        if count == 0 {
+            return Ok(());
+        }
+        let image = RgbaImage::from_pixel(120, 48, Rgba([255, 255, 255, 255]));
+        let mut encoded = Cursor::new(Vec::new());
+        DynamicImage::ImageRgba8(image)
+            .write_to(&mut encoded, ImageFormat::Png)
+            .map_err(|error| format!("生成 OCR 预热画面失败：{error}"))?;
+        let png = encoded.into_inner();
+        let mut leases = Vec::with_capacity(count);
+        for _ in 0..count {
+            let mut lease = self.acquire()?;
+            lease.recognize(png.clone())?;
+            leases.push(lease);
+        }
+        Ok(())
     }
 
     /// 从池中取一个引擎完成一次 OCR；结束后自动归还。
@@ -275,6 +299,19 @@ mod tests {
         let second = pool.recognize_png(blank_png());
         assert!(first.is_ok());
         assert!(second.is_ok());
+    }
+
+    #[test]
+    fn warm_up_initializes_each_requested_engine_once() {
+        let (det, rec, dict) = models();
+        let pool = OcrPool::new(det, rec, dict, 2);
+        pool.warm_up(2).expect("两个 OCR 引擎应完成预热");
+        let state = pool.inner.state.lock().unwrap();
+        assert_eq!(state.created, 2);
+        assert_eq!(state.engines.len(), 2);
+        drop(state);
+        pool.warm_up(2).expect("再次预热应复用已有引擎");
+        assert_eq!(pool.inner.state.lock().unwrap().created, 2);
     }
 
     #[test]
