@@ -60,6 +60,8 @@ pub const MAX_TRANSFER_MOVE_CLICKS: usize = 512;
 pub const MAX_TRANSFER_STUCK_MOVES: u32 = 10;
 /// 绕过大型障碍时允许暂时远离目标；超过此次数仍未刷新最近距离才判定异常。
 pub const MAX_TRANSFER_NO_PROGRESS_MOVES: u32 = 64;
+/// 连续向远离目标方向移动的上限；绕障可以短暂后退，但不能一直走反方向。
+pub const MAX_TRANSFER_AWAY_MOVES: u32 = 20;
 /// 传送寻路进度日志的输出间隔（按移动次数）。
 pub const TRANSFER_PROGRESS_LOG_EVERY: usize = 10;
 /// 传送寻路期间单次观测允许的最大坐标跳变（地图格）。
@@ -238,6 +240,9 @@ struct PendingInput {
     stuck_moves: u32,
     best_target_distance: Option<f64>,
     moves_without_progress: u32,
+    moves_away_from_target: u32,
+    rejected_away_position: Option<MapPoint>,
+    rejected_away_moves: u32,
 }
 
 /// 人物坐标识别失败时的随机移动恢复状态。
@@ -518,6 +523,9 @@ impl ExecutionDriver {
                         stuck_moves: 0,
                         best_target_distance: None,
                         moves_without_progress: 0,
+                        moves_away_from_target: 0,
+                        rejected_away_position: None,
+                        rejected_away_moves: 0,
                     });
                     progressed |= self.run_pending_input(world, now_ms);
                 }
@@ -1673,6 +1681,28 @@ impl ExecutionDriver {
                     self.mark_transfer_target(world, target);
                 }
                 if observed.is_none() {
+                    if let Some(candidate) = self.position_jump_candidate {
+                        if let Some(previous) = pending.rejected_away_position
+                            && candidate != previous
+                        {
+                            let steadily_away = map_distance(previous, candidate)
+                                <= TRANSFER_MAX_OBSERVATION_JUMP_TILES
+                                && map_distance(candidate, target)
+                                    > map_distance(previous, target) + 0.5;
+                            pending.rejected_away_moves = if steadily_away {
+                                pending.rejected_away_moves.saturating_add(1)
+                            } else {
+                                0
+                            };
+                        }
+                        pending.rejected_away_position = Some(candidate);
+                        if pending.rejected_away_moves >= 8 {
+                            return Err(format!(
+                                "传送寻路未接近目标：连续识别到远离目标的位置 ({}, {})，目标 ({}, {})",
+                                candidate.x, candidate.y, target.x, target.y
+                            ));
+                        }
+                    }
                     if elapsed >= TRANSFER_SETTLE_TIMEOUT_MS {
                         logging::debug(
                             Some(&world.instance_id),
@@ -1698,6 +1728,8 @@ impl ExecutionDriver {
                         return Ok(ActionPlan::Wait);
                     }
                 } else {
+                    pending.rejected_away_position = None;
+                    pending.rejected_away_moves = 0;
                     let origin = pending.last_click_from;
                     let stable = match observed {
                         Some(actual) => {
@@ -1747,6 +1779,7 @@ impl ExecutionDriver {
                                 pending.detour_forward_moves = 0;
                                 pending.stuck_moves = 0;
                                 pending.moves_without_progress = 0;
+                                pending.moves_away_from_target = 0;
                                 pending.best_target_distance = None;
                                 pending.last_click_from = None;
                                 pending.last_click_kind = None;
@@ -2575,6 +2608,18 @@ fn resolve_obstacle(
     let predicted_landing = pending.last_click_predicted.take();
     let moved = map_distance(from, actual) > 0.5;
     if moved {
+        let before = map_distance(from, target);
+        if after > before + 0.5 {
+            pending.moves_away_from_target = pending.moves_away_from_target.saturating_add(1);
+        } else {
+            pending.moves_away_from_target = 0;
+        }
+        if pending.moves_away_from_target >= MAX_TRANSFER_AWAY_MOVES {
+            return Err(format!(
+                "传送寻路未接近目标：连续远离目标，当前位置 ({}, {})，目标 ({}, {})",
+                actual.x, actual.y, target.x, target.y
+            ));
+        }
         pending.stuck_moves = 0;
         if improved_best {
             pending.tried_waypoints.clear();
@@ -2609,15 +2654,13 @@ fn resolve_obstacle(
                 // 保持侧移方向，下一步从新的位置再次探测能否越过障碍。
                 pending.detour_side = 1;
                 pending.detour_forward_moves = 0;
+                let dx = i64::from(actual.x) - i64::from(from.x);
+                let dy = i64::from(actual.y) - i64::from(from.y);
+                pending.detour_heading = Some((dx.signum(), dy.signum()));
             }
             MoveKind::DetourForward => {
                 pending.detour_forward_moves = pending.detour_forward_moves.saturating_add(1);
-                if pending.detour_forward_moves >= 3 {
-                    pending.detour_side = 0;
-                    pending.detour_heading = None;
-                    pending.detour_forward = None;
-                    pending.detour_forward_moves = 0;
-                }
+                pending.detour_forward_moves = pending.detour_forward_moves.min(3);
             }
         }
         return Ok(());
@@ -2715,10 +2758,24 @@ fn next_move_waypoint(
     anchor: MapPoint,
     target: MapPoint,
 ) -> Result<(MapPoint, MoveKind), String> {
+    if pending.detour_side != 0
+        && pending.moves_without_progress >= 8
+        && pending.detour_forward_moves < 3
+        && let Some(heading) = pending.detour_heading
+    {
+        let waypoint = directional_waypoint(anchor, heading);
+        let landing = predicted_after_move(anchor, waypoint);
+        if waypoint != anchor
+            && !pending.tried_waypoints.contains(&(waypoint.x, waypoint.y))
+            && !is_blocked_landing(pending, landing, target, anchor)
+            && !pending.visited_positions.contains(&(landing.x, landing.y))
+        {
+            return Ok((waypoint, MoveKind::DetourForward));
+        }
+    }
     let direct = click_waypoint(anchor, target, TRANSFER_MOVE_CLICK_DISTANCE);
     let direct_landing = predicted_after_move(anchor, direct);
-    let direct_blocked = pending.detour_side != 0
-        || direct == anchor
+    let direct_blocked = direct == anchor
         || pending.tried_waypoints.contains(&(direct.x, direct.y))
         || is_blocked_landing(pending, direct_landing, target, anchor)
         || (pending.moves_without_progress > 0
@@ -2752,6 +2809,21 @@ fn next_move_waypoint(
                 .visited_positions
                 .contains(&(landing.x, landing.y))
     };
+    let candidates = detour_candidates(anchor, target);
+    if pending.moves_without_progress >= 8
+        && pending.detour_forward_moves >= 3
+        && let Some(heading) = pending.detour_heading
+    {
+        let waypoint = directional_waypoint(anchor, heading);
+        if available(waypoint) {
+            return Ok((waypoint, MoveKind::DetourForward));
+        }
+    }
+    for candidate in &candidates {
+        if available(*candidate) {
+            return Ok((*candidate, MoveKind::Detour));
+        }
+    }
     if let Some(forward) = pending.detour_forward {
         let waypoint = directional_waypoint(anchor, forward);
         if available(waypoint) {
@@ -2770,17 +2842,6 @@ fn next_move_waypoint(
             return Ok((waypoint, MoveKind::Detour));
         }
     }
-    let mut candidates = detour_candidates(anchor, target);
-    candidates.sort_by(|left, right| {
-        let score = |waypoint: MapPoint| {
-            let landing = predicted_after_move(anchor, waypoint);
-            let revisited = pending
-                .visited_positions
-                .contains(&(landing.x, landing.y));
-            map_distance(landing, target) + if revisited { 12.0 } else { 0.0 }
-        };
-        score(*left).total_cmp(&score(*right))
-    });
     for candidate in candidates {
         if pending.tried_waypoints.contains(&(candidate.x, candidate.y)) {
             continue;
@@ -2870,6 +2931,9 @@ mod navigation_tests {
             stuck_moves: 0,
             best_target_distance: None,
             moves_without_progress: 0,
+            moves_away_from_target: 0,
+            rejected_away_position: None,
+            rejected_away_moves: 0,
         }
     }
 
