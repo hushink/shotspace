@@ -54,8 +54,10 @@ pub fn run() {
             std::fs::create_dir_all(&resources_dir)?;
             let template_dir = storage::template_images_dir(&install_dir);
             std::fs::create_dir_all(&template_dir)?;
+            let live_database = storage::prepare_live_database(&install_dir)
+                .map_err(std::io::Error::other)?;
             let database = tauri::async_runtime::block_on(db::Database::open(
-                &storage::database_path(&install_dir),
+                &live_database,
             ))
             .map_err(std::io::Error::other)?;
             app.manage(database.clone());
@@ -120,6 +122,10 @@ pub fn run() {
             commands::plan::meta::save_rotation,
             commands::plan::template::save_template,
             commands::plan::template::delete_template,
+            commands::plan::template::load_global_templates,
+            commands::plan::template::save_global_template,
+            commands::plan::template::delete_global_template,
+            commands::plan::template::set_plan_templates,
             commands::plan::template::ocr_region,
             commands::plan::template::recognize_template_rois,
             commands::plan::template::choose_template_image,

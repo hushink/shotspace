@@ -11,7 +11,8 @@ use sea_orm::{
 use thiserror::Error;
 
 use crate::entity::{
-    map_template, plan as plan_entity, plan_settings, route, runtime_checkpoint, stage, step,
+    global_map_template, map_template, plan as plan_entity, plan_settings, route,
+    runtime_checkpoint, stage, step,
 };
 use crate::plan::{
     InputEvent, MAX_PLANS, MapTemplate, Plan, PlanError, PlanId, PlanLibrary, Point,
@@ -78,6 +79,9 @@ pub struct Database {
 }
 
 async fn ensure_schema(db: &DatabaseConnection) -> Result<(), DbErr> {
+    let _ = db
+        .execute_unprepared("ALTER TABLE routes ADD COLUMN template_id text")
+        .await;
     // 旧库升级：普通 ALTER 不会给既有行补充非空列，需要先以默认值建列。
     let _ = db
         .execute_unprepared(
@@ -93,6 +97,7 @@ async fn ensure_schema(db: &DatabaseConnection) -> Result<(), DbErr> {
     db.get_schema_builder()
         .register(plan_entity::Entity)
         .register(plan_settings::Entity)
+        .register(global_map_template::Entity)
         .register(map_template::Entity)
         .register(route::Entity)
         .register(stage::Entity)
@@ -101,6 +106,76 @@ async fn ensure_schema(db: &DatabaseConnection) -> Result<(), DbErr> {
         .sync(db)
         .await?;
     remove_retired_schema(db).await?;
+    migrate_legacy_templates(db).await?;
+    if global_map_template::Entity::find().one(db).await?.is_none() {
+        global_map_template::ActiveModel {
+            template_id: Set("default".to_owned()),
+            name: Set("默认模板".to_owned()),
+            is_default: Set(true),
+            position: Set(0),
+            recognition_items_json: Set("[]".to_owned()),
+            disabled_items_json: Set("[]".to_owned()),
+            ..Default::default()
+        }
+        .insert(db)
+        .await?;
+    }
+    Ok(())
+}
+
+/// 旧库中的方案私有模板各自生成公共 ID，并同步环节引用。
+async fn migrate_legacy_templates(db: &DatabaseConnection) -> Result<(), DbErr> {
+    if global_map_template::Entity::find().one(db).await?.is_some() {
+        return Ok(());
+    }
+    let transaction = db.begin().await?;
+    let rows = map_template::Entity::find().all(&transaction).await?;
+    for row in rows {
+        let new_id = format!("legacy-template-{}", row.id);
+        let plan_name = plan_entity::Entity::find_by_id(row.plan_id.clone())
+            .one(&transaction)
+            .await?
+            .map(|plan| plan.name)
+            .unwrap_or(row.plan_id.clone());
+        let display_name = format!("{} · {}", plan_name, row.name);
+        let first_default = global_map_template::Entity::find()
+            .filter(global_map_template::COLUMN.is_default.eq(true))
+            .one(&transaction)
+            .await?
+            .is_none();
+        global_map_template::ActiveModel {
+            template_id: Set(new_id.clone()),
+            name: Set(display_name.clone()),
+            is_default: Set(row.is_default && first_default),
+            position: Set(row.id),
+            recognition_items_json: Set(row.recognition_items_json.clone()),
+            disabled_items_json: Set(row.disabled_items_json.clone()),
+            ..Default::default()
+        }
+        .insert(&transaction)
+        .await?;
+        let routes = route::Entity::find()
+            .filter(route::COLUMN.plan_id.eq(&row.plan_id))
+            .all(&transaction)
+            .await?;
+        for route_row in routes {
+            let stages = stage::Entity::find()
+                .filter(stage::COLUMN.route_ref.eq(route_row.id))
+                .filter(stage::COLUMN.template_id.eq(row.template_id.clone()))
+                .all(&transaction)
+                .await?;
+            for stage_row in stages {
+                let mut active: stage::ActiveModel = stage_row.into();
+                active.template_id = Set(Some(new_id.clone()));
+                active.update(&transaction).await?;
+            }
+        }
+        let mut active: map_template::ActiveModel = row.into();
+        active.template_id = Set(new_id);
+        active.name = Set(display_name);
+        active.update(&transaction).await?;
+    }
+    transaction.commit().await?;
     Ok(())
 }
 
@@ -344,6 +419,40 @@ async fn template_ids<C: ConnectionTrait>(
         .collect())
 }
 
+/// 路线环节选择公共模板时，自动把引用加入当前方案。
+async fn ensure_template_selected<C: ConnectionTrait>(
+    db: &C,
+    plan_id: &str,
+    template_id: &TemplateId,
+) -> Result<(), StoreError> {
+    let selected = map_template::Entity::find()
+        .filter(map_template::COLUMN.plan_id.eq(plan_id))
+        .filter(map_template::COLUMN.template_id.eq(&template_id.0))
+        .one(db).await?;
+    if selected.is_some() {
+        return Ok(());
+    }
+    let global = global_map_template::Entity::find_by_id(template_id.0.clone())
+        .one(db).await?
+        .ok_or_else(|| PlanError::TemplateNotFound(template_id.0.clone()))?;
+    let last = map_template::Entity::find()
+        .filter(map_template::COLUMN.plan_id.eq(plan_id))
+        .order_by_desc(map_template::COLUMN.position)
+        .one(db).await?;
+    let position = last.as_ref().map_or(0, |row| row.position + 1);
+    map_template::ActiveModel {
+        plan_id: Set(plan_id.to_owned()),
+        template_id: Set(global.template_id),
+        name: Set(global.name),
+        is_default: Set(last.is_none()),
+        position: Set(position),
+        recognition_items_json: Set(global.recognition_items_json),
+        disabled_items_json: Set(global.disabled_items_json),
+        ..Default::default()
+    }.insert(db).await?;
+    Ok(())
+}
+
 fn settings_active_model(plan: &Plan) -> Result<plan_settings::ActiveModel, StoreError> {
     Ok(plan_settings::ActiveModel {
         plan_id: Set(plan.id.0.clone()),
@@ -522,6 +631,142 @@ impl Database {
         Ok(Self { db })
     }
 
+    /// 返回所有方案可复用的公共地图模板。
+    pub async fn load_global_templates(&self) -> Result<Vec<MapTemplate>, StoreError> {
+        let rows = global_map_template::Entity::find()
+            .order_by_asc(global_map_template::COLUMN.position)
+            .all(&self.db)
+            .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(MapTemplate {
+                    id: TemplateId::from(row.template_id),
+                    name: row.name,
+                    is_default: row.is_default,
+                    recognition_items: from_json(&row.recognition_items_json)?,
+                    disabled_items: from_json(&row.disabled_items_json)?,
+                })
+            })
+            .collect()
+    }
+
+    /// 修改公共模板后，所有引用它的方案读取同一份配置。
+    pub async fn save_global_template(&self, template: &MapTemplate) -> Result<(), StoreError> {
+        template.validate()?;
+        let transaction = self.db.begin().await?;
+        let existing = global_map_template::Entity::find_by_id(template.id.0.clone())
+            .one(&transaction)
+            .await?;
+        let position = if let Some(row) = &existing {
+            row.position
+        } else {
+            global_map_template::Entity::find()
+                .order_by_desc(global_map_template::COLUMN.position)
+                .one(&transaction)
+                .await?
+                .map_or(0, |row| row.position + 1)
+        };
+        if template.is_default {
+            let defaults = global_map_template::Entity::find()
+                .filter(global_map_template::COLUMN.is_default.eq(true))
+                .all(&transaction)
+                .await?;
+            for row in defaults {
+                if row.template_id != template.id.0 {
+                    let mut active: global_map_template::ActiveModel = row.into();
+                    active.is_default = Set(false);
+                    active.update(&transaction).await?;
+                }
+            }
+        }
+        let active = global_map_template::ActiveModel {
+            template_id: Set(template.id.0.clone()),
+            name: Set(template.name.clone()),
+            is_default: Set(template.is_default),
+            position: Set(position),
+            recognition_items_json: Set(to_json(&template.recognition_items)?),
+            disabled_items_json: Set(to_json(&template.disabled_items)?),
+            ..Default::default()
+        };
+        if existing.is_some() {
+            active.update(&transaction).await?;
+        } else {
+            active.insert(&transaction).await?;
+        }
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    pub async fn delete_global_template(&self, template_id: &str) -> Result<(), StoreError> {
+        let transaction = self.db.begin().await?;
+        let row = global_map_template::Entity::find_by_id(template_id.to_owned())
+            .one(&transaction)
+            .await?
+            .ok_or_else(|| PlanError::TemplateNotFound(template_id.to_owned()))?;
+        if row.is_default {
+            return Err(StoreError::Plan(PlanError::CannotDeleteDefaultTemplate));
+        }
+        if map_template::Entity::find()
+            .filter(map_template::COLUMN.template_id.eq(template_id))
+            .one(&transaction)
+            .await?
+            .is_some()
+            || route::Entity::find()
+                .filter(route::COLUMN.template_id.eq(template_id))
+                .one(&transaction)
+                .await?
+                .is_some()
+        {
+            return Err(StoreError::TemplateInUse(template_id.to_owned()));
+        }
+        global_map_template::Entity::delete_by_id(template_id.to_owned())
+            .exec(&transaction)
+            .await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
+    /// 更新方案使用的公共模板；首项作为本方案默认模板。
+    pub async fn set_plan_templates(&self, plan_id: &str, template_ids: &[String]) -> Result<(), StoreError> {
+        let mut seen = HashSet::new();
+        for id in template_ids {
+            if !seen.insert(id) {
+                return Err(StoreError::InvalidData(format!("重复的地图模板：{id}")));
+            }
+        }
+        let plan = self.load_plan(plan_id).await?
+            .ok_or_else(|| StoreError::MissingPlan(plan_id.to_owned()))?;
+        let catalog = self.load_global_templates().await?;
+        let selected = template_ids.iter().enumerate().map(|(index, id)| {
+            let mut template = catalog.iter().find(|item| item.id.0 == *id)
+                .cloned().ok_or_else(|| PlanError::TemplateNotFound(id.clone()))?;
+            template.is_default = index == 0;
+            Ok(template)
+        }).collect::<Result<Vec<_>, PlanError>>()?;
+        let mut next = plan;
+        next.map_templates = selected;
+        next.validate()?;
+        let transaction = self.db.begin().await?;
+        map_template::Entity::delete_many()
+            .filter(map_template::COLUMN.plan_id.eq(plan_id))
+            .exec(&transaction).await?;
+        for (index, template) in next.map_templates.iter().enumerate() {
+            map_template::ActiveModel {
+                plan_id: Set(plan_id.to_owned()),
+                template_id: Set(template.id.0.clone()),
+                name: Set(template.name.clone()),
+                is_default: Set(template.is_default),
+                position: Set(index as i64),
+                recognition_items_json: Set(to_json(&template.recognition_items)?),
+                disabled_items_json: Set(to_json(&template.disabled_items)?),
+                ..Default::default()
+            }.insert(&transaction).await?;
+        }
+        touch_plan(&transaction, plan_id).await?;
+        transaction.commit().await?;
+        Ok(())
+    }
+
     /// 按方案库顺序读取全部方案。
     pub async fn load_library(&self) -> Result<PlanLibrary, StoreError> {
         let rows = plan_entity::Entity::find()
@@ -561,14 +806,23 @@ impl Database {
 
         let mut map_templates = Vec::with_capacity(templates.len());
         for template in templates {
+            let global = global_map_template::Entity::find_by_id(template.template_id.clone())
+                .one(&self.db)
+                .await?;
+            let (name, recognition_items_json, disabled_items_json) = match global {
+                Some(row) => (row.name, row.recognition_items_json, row.disabled_items_json),
+                None => (
+                    template.name,
+                    template.recognition_items_json,
+                    template.disabled_items_json,
+                ),
+            };
             map_templates.push(MapTemplate {
                 id: TemplateId::from(template.template_id),
-                name: template.name,
+                name,
                 is_default: template.is_default,
-                recognition_items: from_json::<Vec<RecognitionItemConfig>>(
-                    &template.recognition_items_json,
-                )?,
-                disabled_items: from_json::<Vec<RecognitionItemId>>(&template.disabled_items_json)?,
+                recognition_items: from_json::<Vec<RecognitionItemConfig>>(&recognition_items_json)?,
+                disabled_items: from_json::<Vec<RecognitionItemId>>(&disabled_items_json)?,
             });
         }
 
@@ -592,6 +846,10 @@ impl Database {
                 id: RouteId::from(route_row.route_id),
                 name: route_row.name,
                 enabled: route_row.enabled,
+                template_id: route_row
+                    .template_id
+                    .map(TemplateId::from)
+                    .or_else(|| plan_stages.iter().find_map(|stage| stage.template_id.clone())),
                 time_window: time_window_from_row(
                     route_row.time_start_minute,
                     route_row.time_end_minute,
@@ -625,8 +883,12 @@ impl Database {
         })
     }
 
-    /// 创建方案壳：元信息、默认设置与默认模板；路线保持空状态，后续增量补充。
+    /// 创建方案壳并选择已有公共模板；路线保持空状态。
     pub async fn create_plan(&self, id: &str, name: &str) -> Result<Plan, StoreError> {
+        self.create_plan_with_templates(id, name, &[]).await
+    }
+
+    pub async fn create_plan_with_templates(&self, id: &str, name: &str, template_ids: &[String]) -> Result<Plan, StoreError> {
         if plan_entity::Entity::find_by_id(id.to_owned())
             .one(&self.db)
             .await?
@@ -637,6 +899,20 @@ impl Database {
 
         let mut plan = Plan::new(id, name);
         plan.route_plan.routes.clear();
+        let catalog = self.load_global_templates().await?;
+        let selected = if template_ids.is_empty() {
+            catalog.iter().find(|item| item.is_default).into_iter().collect::<Vec<_>>()
+        } else {
+            template_ids.iter().map(|id| {
+                catalog.iter().find(|item| item.id.0 == *id)
+                    .ok_or_else(|| PlanError::TemplateNotFound(id.clone()))
+            }).collect::<Result<Vec<_>, _>>()?
+        };
+        plan.map_templates = selected.into_iter().enumerate().map(|(index, item)| {
+            let mut template = (*item).clone();
+            template.is_default = index == 0;
+            template
+        }).collect();
         let now = now_ms();
         plan.created_at = now;
         plan.updated_at = now;
@@ -660,6 +936,16 @@ impl Database {
                 ))
             })
             .collect::<Result<Vec<_>, StoreError>>()?;
+
+        for template in &plan.map_templates {
+            if global_map_template::Entity::find_by_id(template.id.0.clone())
+                .one(&self.db)
+                .await?
+                .is_none()
+            {
+                self.save_global_template(template).await?;
+            }
+        }
 
         let transaction = self
             .db
@@ -736,6 +1022,7 @@ impl Database {
                 route_id: Set(route_domain.id.0.clone()),
                 name: Set(route_domain.name.clone()),
                 enabled: Set(route_domain.enabled),
+                template_id: Set(route_domain.template_id.as_ref().map(|id| id.0.clone())),
                 position: Set(position as i64),
                 time_start_minute: Set(time_start_minute),
                 time_end_minute: Set(time_end_minute),
@@ -743,7 +1030,14 @@ impl Database {
             }
             .insert(&transaction)
             .await?;
-            insert_stages(&transaction, route_row.id, &route_domain.stages).await?;
+            let stages = route_domain.stages.iter().map(|stage| {
+                let mut stage = stage.clone();
+                if let Some(template_id) = &route_domain.template_id {
+                    stage.template_id = Some(template_id.clone());
+                }
+                stage
+            }).collect::<Vec<_>>();
+            insert_stages(&transaction, route_row.id, &stages).await?;
         }
 
         transaction.commit().await?;
@@ -830,6 +1124,7 @@ impl Database {
         template: &MapTemplate,
     ) -> Result<(), StoreError> {
         template.validate()?;
+        self.save_global_template(template).await?;
         let transaction = self
             .db
             .begin()
@@ -951,6 +1246,14 @@ impl Database {
             .await
             .map_err(|error| StoreError::Database(error.to_string()))?;
         ensure_plan(&transaction, plan_id).await?;
+        if let Some(template_id) = &route.template_id {
+            ensure_template_selected(&transaction, plan_id, template_id).await?;
+        }
+        for stage in &route.stages {
+            if let Some(template_id) = &stage.template_id {
+                ensure_template_selected(&transaction, plan_id, template_id).await?;
+            }
+        }
         let known_templates = template_ids(&transaction, plan_id).await?;
         route.validate_draft(&known_templates)?;
 
@@ -964,6 +1267,7 @@ impl Database {
             let mut active: route::ActiveModel = row.clone().into();
             active.name = Set(route.name.clone());
             active.enabled = Set(route.enabled);
+            active.template_id = Set(route.template_id.as_ref().map(|id| id.0.clone()));
             active.time_start_minute = Set(time_start_minute);
             active.time_end_minute = Set(time_end_minute);
             active.update(&transaction).await?;
@@ -979,6 +1283,7 @@ impl Database {
                 route_id: Set(route.id.0.clone()),
                 name: Set(route.name.clone()),
                 enabled: Set(route.enabled),
+                template_id: Set(route.template_id.as_ref().map(|id| id.0.clone())),
                 position: Set(position),
                 time_start_minute: Set(time_start_minute),
                 time_end_minute: Set(time_end_minute),
@@ -1003,7 +1308,18 @@ impl Database {
             .filter(stage::COLUMN.route_ref.eq(route_ref))
             .exec(&transaction)
             .await?;
-        insert_stages(&transaction, route_ref, &route.stages).await?;
+        let stages = route
+            .stages
+            .iter()
+            .map(|stage| {
+                let mut stage = stage.clone();
+                if let Some(template_id) = &route.template_id {
+                    stage.template_id = Some(template_id.clone());
+                }
+                stage
+            })
+            .collect::<Vec<_>>();
+        insert_stages(&transaction, route_ref, &stages).await?;
 
         touch_plan(&transaction, plan_id).await?;
         transaction.commit().await?;
@@ -1061,6 +1377,9 @@ impl Database {
             .await
             .map_err(|error| StoreError::Database(error.to_string()))?;
         ensure_plan(&transaction, plan_id).await?;
+        if let Some(template_id) = &stage.template_id {
+            ensure_template_selected(&transaction, plan_id, template_id).await?;
+        }
         let known_templates = template_ids(&transaction, plan_id).await?;
         stage.validate_draft(&known_templates)?;
         let route_row = route::Entity::find()
@@ -1080,7 +1399,7 @@ impl Database {
             active.name = Set(stage.name.clone());
             active.kind = Set(stage_kind_to_str(stage.kind).into());
             active.map_name = Set(stage.map_name.clone());
-            active.template_id = Set(stage.template_id.as_ref().map(|id| id.0.clone()));
+            active.template_id = Set(route_row.template_id.clone().or_else(|| stage.template_id.as_ref().map(|id| id.0.clone())));
             active.update(&transaction).await?;
             row.id
         } else {
@@ -1095,7 +1414,7 @@ impl Database {
                 name: Set(stage.name.clone()),
                 kind: Set(stage_kind_to_str(stage.kind).into()),
                 map_name: Set(stage.map_name.clone()),
-                template_id: Set(stage.template_id.as_ref().map(|id| id.0.clone())),
+                template_id: Set(route_row.template_id.clone().or_else(|| stage.template_id.as_ref().map(|id| id.0.clone()))),
                 position: Set(position),
                 ..Default::default()
             }
@@ -1406,6 +1725,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn public_template_edits_are_visible_to_every_selected_plan() {
+        let db = open().await;
+        let template = MapTemplate {
+            id: TemplateId::from("shared-map"),
+            name: "公共大陆".into(),
+            is_default: false,
+            recognition_items: Vec::new(),
+            disabled_items: Vec::new(),
+        };
+        db.save_global_template(&template).await.unwrap();
+        let selected = vec![template.id.0.clone()];
+        db.create_plan_with_templates("one", "方案一", &selected).await.unwrap();
+        db.create_plan_with_templates("two", "方案二", &selected).await.unwrap();
+
+        let mut renamed = template.clone();
+        renamed.name = "公共大陆新名称".into();
+        db.save_global_template(&renamed).await.unwrap();
+        for id in ["one", "two"] {
+            let plan = db.load_plan(id).await.unwrap().unwrap();
+            assert_eq!(plan.map_templates[0].name, "公共大陆新名称");
+            assert!(plan.map_templates[0].is_default);
+        }
+        assert!(matches!(
+            db.delete_global_template("shared-map").await,
+            Err(StoreError::TemplateInUse(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn changing_plan_template_selection_keeps_other_plans_unchanged() {
+        let db = open().await;
+        db.save_global_template(&MapTemplate {
+            id: TemplateId::from("extra"),
+            name: "额外模板".into(),
+            is_default: false,
+            recognition_items: Vec::new(),
+            disabled_items: Vec::new(),
+        }).await.unwrap();
+        db.create_plan("one", "方案一").await.unwrap();
+        db.create_plan("two", "方案二").await.unwrap();
+        db.set_plan_templates("one", &["extra".into()]).await.unwrap();
+        assert_eq!(db.load_plan("one").await.unwrap().unwrap().map_templates[0].id.0, "extra");
+        assert_eq!(db.load_plan("two").await.unwrap().unwrap().map_templates[0].id.0, "default");
+    }
+
+    #[tokio::test]
     async fn upgrades_a_legacy_database_without_purchase_and_settings_columns() {
         let legacy = SeaDatabase::connect(connect_options("sqlite::memory:"))
             .await
@@ -1581,6 +1946,7 @@ mod tests {
         let db = open().await;
         db.create_plan("plan-1", "方案一").await.unwrap();
         let route = Route {
+            template_id: None,
             id: RouteId::from("route-1"),
             name: "路线一".into(),
             enabled: true,
@@ -1609,6 +1975,7 @@ mod tests {
         let db = open().await;
         db.create_plan("plan-1", "方案一").await.unwrap();
         let route = Route {
+            template_id: None,
             id: RouteId::from("route-1"),
             name: "路线一".into(),
             enabled: true,
@@ -1660,6 +2027,7 @@ mod tests {
         let db = open().await;
         db.create_plan("plan-1", "方案一").await.unwrap();
         let route = Route {
+            template_id: None,
             id: RouteId::from("route-1"),
             name: "路线一".into(),
             enabled: true,
@@ -1764,6 +2132,7 @@ mod tests {
         let db = open().await;
         db.create_plan("plan-1", "方案一").await.unwrap();
         let route = Route {
+            template_id: None,
             id: RouteId::from("route-1"),
             name: "路线一".into(),
             enabled: true,
@@ -1815,6 +2184,7 @@ mod tests {
         let db = open().await;
         db.create_plan("plan-1", "方案一").await.unwrap();
         let route = Route {
+            template_id: None,
             id: RouteId::from("route-1"),
             name: "路线一".into(),
             enabled: true,
@@ -1856,6 +2226,7 @@ mod tests {
         let db = open().await;
         db.create_plan("plan-1", "方案一").await.unwrap();
         let route = Route {
+            template_id: None,
             id: RouteId::from("route-1"),
             name: "路线一".into(),
             enabled: true,

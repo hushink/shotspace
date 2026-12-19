@@ -18,6 +18,7 @@ import { BrandPage } from '../features/brand/BrandPage';
 import { FeedbackPage } from '../features/feedback/FeedbackPage';
 import { LicensePage } from '../features/license/LicensePage';
 import { PlanPage } from '../features/plans/PlanPage';
+import { GlobalTemplatesPage } from '../features/templates/TemplatesPage';
 import {
   DownloadNotification,
   UpdateDialog,
@@ -28,7 +29,7 @@ import { scenarioPath } from './scenarios';
 import { TrayBridge } from './TrayBridge';
 import type { PlanSection, Scenario, WorkbenchMode } from './types';
 
-const planSections: PlanSection[] = ['binding', 'templates', 'routes', 'rules'];
+const planSections: PlanSection[] = ['binding', 'routes', 'rules'];
 
 function RootLayout() {
   const { activated, serviceRunning, toggleService, scenario, setScenario } =
@@ -43,6 +44,8 @@ function RootLayout() {
     pathname === '/feedback' || pathname === '/tray' || pathname === '/brand';
   const activeView = pathname.startsWith('/plans')
     ? 'plans'
+    : pathname.startsWith('/templates')
+      ? 'templates'
     : pathname.startsWith('/authorization')
       ? 'authorization'
       : 'workbench';
@@ -73,13 +76,21 @@ function RootLayout() {
               to:
                 view === 'plans'
                   ? '/plans/01/binding'
+                  : view === 'templates'
+                    ? '/templates'
                   : view === 'authorization'
                     ? '/authorization'
                     : '/workbench',
             });
           }}
           serviceRunning={serviceRunning}
-          onToggleService={toggleService}
+          onToggleService={() => {
+            toggleService();
+            if (!serviceRunning) {
+              setScenario('app');
+              navigate({ to: '/workbench' });
+            }
+          }}
           onScenarioChange={openScenario}
         />
       ) : null}
@@ -92,7 +103,7 @@ function RootLayout() {
         overflow="auto"
         tabIndex={0}
       >
-        <Flex minW="0" minH="100%" width="100%" flex="1">
+        <Flex minW="0" minH="100%" height="100%" width="100%" flex="1">
           <Outlet />
         </Flex>
       </Flex>
@@ -238,6 +249,12 @@ const planRoute = createRoute({
   component: PlanRoute,
 });
 
+const templatesRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/templates',
+  component: GlobalTemplatesPage,
+});
+
 const authorizationRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/authorization',
@@ -273,6 +290,7 @@ const routeTree = rootRoute.addChildren([
   workbenchRandomRoute,
   workbenchAiRoute,
   planRoute,
+  templatesRoute,
   authorizationRoute,
   feedbackRoute,
   brandRoute,

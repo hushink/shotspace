@@ -6,6 +6,7 @@ import {
   KeyRound,
   LoaderCircle,
   Lock,
+  Maximize2,
   MessageCircle,
   Minus,
   ShieldCheck,
@@ -25,6 +26,7 @@ const redBorder = '#5A2A22';
 function LicenseTitleBar({ caption }: { caption: string }) {
   const controls = [
     ['最小化', 'minimize', <Minus key="minus" size={12} />],
+    ['最大化或还原', 'toggle-maximize', <Maximize2 key="maximize" size={11} />],
     ['关闭窗口', 'close', <X key="x" size={12} />],
   ] as const;
   return (
@@ -133,7 +135,8 @@ function LicenseFrame({
 
   return (
     <Flex
-      width={{ base: '100%', lg: '1440px' }}
+      width="100%"
+      maxW="1440px"
       minH={{ base: '100%', lg: '960px' }}
       height={{ base: 'auto', lg: '960px' }}
       bg="ink"
@@ -143,7 +146,7 @@ function LicenseFrame({
       <LicenseTitleBar caption={caption} />
       <Box
         position="relative"
-        width={{ base: 'calc(100% - 32px)', lg: '1344px' }}
+        width={{ base: 'calc(100% - 32px)', lg: 'calc(100% - 96px)' }}
         minH={{ base: 'calc(100vh - 64px)', lg: undefined }}
         height={{ base: 'auto', lg: '864px' }}
         mx={{ base: '16px', lg: '48px' }}

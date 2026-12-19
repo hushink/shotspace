@@ -23,7 +23,9 @@ fn project_install_dir(executable: Option<&Path>) -> Option<PathBuf> {
     let host_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let project_root = host_dir.ancestors().nth(3)?;
     let executable = executable?;
-    if executable.starts_with(project_root) && database_path(host_dir).is_file() {
+    let development_binary = executable.starts_with(project_root.join("target"))
+        || executable.starts_with(project_root.join(".cache").join("tauri-target"));
+    if development_binary && database_path(host_dir).is_file() {
         Some(host_dir.to_path_buf())
     } else {
         None
@@ -43,6 +45,44 @@ pub fn template_images_dir(install_dir: &Path) -> PathBuf {
 /// 方案库文件：`resources/shotspace.sqlite3`。
 pub fn database_path(install_dir: &Path) -> PathBuf {
     resources_dir(install_dir).join(DATABASE_FILE)
+}
+
+/// 实际读写的方案库与打包资源分开，避免构建工具复制资源时覆盖用户数据。
+pub fn live_database_path(install_dir: &Path) -> PathBuf {
+    resources_dir(install_dir).join("data").join(DATABASE_FILE)
+}
+
+/// 首次启动新版时将旧位置的方案库复制到独立的数据目录。
+pub fn prepare_live_database(install_dir: &Path) -> Result<PathBuf, String> {
+    let live = live_database_path(install_dir);
+    let source = database_path(install_dir);
+    let parent = live.parent().ok_or("方案库目录无效")?;
+    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    if !live.exists() && source.is_file() {
+        std::fs::copy(&source, &live).map_err(|error| error.to_string())?;
+        for suffix in ["-wal", "-shm"] {
+            let source_sidecar = source.with_file_name(format!("{DATABASE_FILE}{suffix}"));
+            let live_sidecar = live.with_file_name(format!("{DATABASE_FILE}{suffix}"));
+            copy_if_missing(&source_sidecar, &live_sidecar)?;
+        }
+    }
+    if live.is_file() {
+        let backup_dir = parent.join("backups");
+        std::fs::create_dir_all(&backup_dir).map_err(|error| error.to_string())?;
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos();
+        let backup_name = format!("shotspace-{timestamp}.sqlite3");
+        let backup = backup_dir.join(&backup_name);
+        std::fs::copy(&live, &backup).map_err(|error| error.to_string())?;
+        for suffix in ["-wal", "-shm"] {
+            let live_sidecar = live.with_file_name(format!("{DATABASE_FILE}{suffix}"));
+            let backup_sidecar = backup_dir.join(format!("{backup_name}{suffix}"));
+            copy_if_missing(&live_sidecar, &backup_sidecar)?;
+        }
+    }
+    Ok(live)
 }
 
 /// 首次切换到安装目录存储时，把旧版 AppData 中的方案库、模板图和许可证复制过来。
@@ -126,9 +166,43 @@ mod tests {
             install.join("resources").join("shotspace.sqlite3")
         );
         assert_eq!(
+            live_database_path(install),
+            install.join("resources").join("data").join("shotspace.sqlite3")
+        );
+        assert_eq!(
             template_images_dir(install),
             install.join("resources").join("template-images")
         );
+    }
+
+    #[test]
+    fn portable_binary_inside_workspace_uses_its_own_resources() {
+        let host_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let project_root = host_dir.ancestors().nth(3).unwrap();
+        let portable = project_root.join("dist").join("shotspace-portable").join("shotspace.exe");
+        assert_eq!(project_install_dir(Some(&portable)), None);
+    }
+
+    #[test]
+    fn live_database_is_copied_once_and_never_hardlinked_to_bundle_resource() {
+        let root = temp_dir("live-database");
+        let install = root.join("install");
+        fs::create_dir_all(resources_dir(&install)).unwrap();
+        fs::write(database_path(&install), "original-user-data").unwrap();
+
+        let live = prepare_live_database(&install).unwrap();
+        assert_eq!(fs::read_to_string(&live).unwrap(), "original-user-data");
+        let backups = fs::read_dir(live.parent().unwrap().join("backups"))
+            .unwrap()
+            .collect::<Vec<_>>();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(fs::read_to_string(backups[0].as_ref().unwrap().path()).unwrap(), "original-user-data");
+        fs::write(database_path(&install), "new-build-resource").unwrap();
+        assert_eq!(fs::read_to_string(&live).unwrap(), "original-user-data");
+        prepare_live_database(&install).unwrap();
+        assert_eq!(fs::read_to_string(&live).unwrap(), "original-user-data");
+
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

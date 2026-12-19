@@ -315,6 +315,12 @@ export function createMockInvoke(initialPlans: Plan[] = defaultPlans()) {
   const plans = new Map<string, Plan>(
     initialPlans.map((plan) => [plan.id, clone(plan)]),
   );
+  const globalTemplates = new Map<string, MapTemplate>(
+    initialPlans.flatMap((plan) => plan.mapTemplates).map((template) => [
+      template.id,
+      clone(template),
+    ]),
+  );
 
   return async (command: string, args: Record<string, unknown> = {}) => {
     const planId = String(args.id ?? '');
@@ -324,8 +330,31 @@ export function createMockInvoke(initialPlans: Plan[] = defaultPlans()) {
         return { plans: clone([...plans.values()]) };
       case 'load_plan':
         return clone(plan ?? null);
+      case 'load_global_templates':
+        return clone([...globalTemplates.values()]);
+      case 'save_global_template': {
+        const template = clone(args.template as MapTemplate);
+        globalTemplates.set(template.id, template);
+        for (const item of plans.values()) {
+          item.mapTemplates = item.mapTemplates.map((selected) =>
+            selected.id === template.id ? { ...template, isDefault: selected.isDefault } : selected,
+          );
+        }
+        return null;
+      }
+      case 'delete_global_template':
+        return globalTemplates.delete(String(args.templateId));
       case 'create_plan': {
         const created = blankPlan(String(args.id), String(args.name));
+        const selected = (args.templateIds as string[] | undefined) ?? [];
+        if (selected.length > 0) {
+          created.mapTemplates = selected
+            .map((id, index) => {
+              const template = globalTemplates.get(id);
+              return template ? { ...clone(template), isDefault: index === 0 } : null;
+            })
+            .filter((template): template is MapTemplate => template !== null);
+        }
         plans.set(created.id, created);
         return clone(created);
       }

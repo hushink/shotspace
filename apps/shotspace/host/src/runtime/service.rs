@@ -285,7 +285,7 @@ fn runtime_loop(
                     None,
                     format!("周期重载方案库：方案数={}", library.plans.len()),
                 );
-                manager.update_plans(library.plans);
+                manager.update_plans(library.plans, now_ms);
             }
             last_plan_reload = Instant::now();
         }

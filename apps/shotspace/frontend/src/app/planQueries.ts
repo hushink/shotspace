@@ -6,6 +6,11 @@ export const planLibraryQuery = queryOptions({
   queryFn: planApi.loadLibrary,
 });
 
+export const globalTemplatesQuery = queryOptions({
+  queryKey: ['globalTemplates'],
+  queryFn: planApi.loadGlobalTemplates,
+});
+
 export function planQuery(planId: string | undefined) {
   return queryOptions({
     queryKey: ['plans', planId],

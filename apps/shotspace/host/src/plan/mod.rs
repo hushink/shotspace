@@ -82,6 +82,7 @@ impl Plan {
             route_plan: RoutePlan {
                 rotation: RotationStrategy::default(),
                 routes: vec![Route {
+                    template_id: None,
                     id: RouteId::from("route-1"),
                     name: "路线 01".into(),
                     enabled: true,
@@ -552,6 +553,7 @@ mod tests {
             route_plan: RoutePlan {
                 rotation: RotationStrategy::default(),
                 routes: vec![Route {
+                    template_id: None,
                     id: RouteId::from("route-1"),
                     name: "白天刷图".into(),
                     enabled: true,

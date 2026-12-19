@@ -58,8 +58,8 @@ pub const ACTION_STOP_TIMEOUT_MS: i64 = 5_000;
 pub const MAX_TRANSFER_MOVE_CLICKS: usize = 512;
 /// 人物连续多次未移动（原地不动）后判定寻路被卡住。
 pub const MAX_TRANSFER_STUCK_MOVES: u32 = 10;
-/// 人物连续多次移动却始终未更接近目标后判定寻路异常。
-pub const MAX_TRANSFER_NO_PROGRESS_MOVES: u32 = 12;
+/// 绕过大型障碍时允许暂时远离目标；超过此次数仍未刷新最近距离才判定异常。
+pub const MAX_TRANSFER_NO_PROGRESS_MOVES: u32 = 64;
 /// 传送寻路进度日志的输出间隔（按移动次数）。
 pub const TRANSFER_PROGRESS_LOG_EVERY: usize = 10;
 /// 传送寻路期间单次观测允许的最大坐标跳变（地图格）。
@@ -226,9 +226,14 @@ struct PendingInput {
     last_click_kind: Option<MoveKind>,
     last_click_predicted: Option<MapPoint>,
     detour_side: i8,
+    detour_heading: Option<(i64, i64)>,
+    detour_forward: Option<(i64, i64)>,
+    detour_forward_moves: u8,
     tried_waypoints: Vec<(u32, u32)>,
     blocked_landings: Vec<(u32, u32)>,
     stuck_anchors: Vec<(u32, u32)>,
+    visited_positions: Vec<(u32, u32)>,
+    loop_moves: u32,
     move_clicks: usize,
     stuck_moves: u32,
     best_target_distance: Option<f64>,
@@ -253,6 +258,8 @@ enum MoveKind {
     Direct,
     /// 遇到障碍时垂直于目标方向的侧移绕行。
     Detour,
+    /// 已绕到障碍边缘，沿原目标方向越过障碍。
+    DetourForward,
 }
 
 enum ActionPlan {
@@ -499,9 +506,14 @@ impl ExecutionDriver {
                         last_click_kind: None,
                         last_click_predicted: None,
                         detour_side: 0,
+                        detour_heading: None,
+                        detour_forward: None,
+                        detour_forward_moves: 0,
                         tried_waypoints: Vec::new(),
                         blocked_landings: Vec::new(),
                         stuck_anchors: Vec::new(),
+                        visited_positions: Vec::new(),
+                        loop_moves: 0,
                         move_clicks: 0,
                         stuck_moves: 0,
                         best_target_distance: None,
@@ -1727,7 +1739,12 @@ impl ExecutionDriver {
                                 pending.tried_waypoints.clear();
                                 pending.blocked_landings.clear();
                                 pending.stuck_anchors.clear();
+                                pending.visited_positions.clear();
+                                pending.loop_moves = 0;
                                 pending.detour_side = 0;
+                                pending.detour_heading = None;
+                                pending.detour_forward = None;
+                                pending.detour_forward_moves = 0;
                                 pending.stuck_moves = 0;
                                 pending.moves_without_progress = 0;
                                 pending.best_target_distance = None;
@@ -1883,7 +1900,11 @@ impl ExecutionDriver {
             return Ok(None);
         }
         let waiting = pending.map_wait_started_at.is_some();
-        if !awaited_stop && !waiting && !self.map_transition_pending {
+        let enforce_ui_map = pending.is_ui_operation
+            && world.plan.map_templates.iter().any(|template| {
+                world.plan.effective_config(&template.id, RecognitionItemId::CurrentMap).is_some()
+            });
+        if !awaited_stop && !waiting && !self.map_transition_pending && !enforce_ui_map {
             return Ok(None);
         }
         if let Some(next_poll) = pending.map_wait_next_poll_ms
@@ -1950,7 +1971,12 @@ impl ExecutionDriver {
                 pending.map_wait_next_poll_ms = Some(now_ms.saturating_add(STAGE_MAP_WAIT_POLL_MS));
                 return Ok(Some(ActionPlan::Wait));
             }
-            return Ok(None);
+            if !enforce_ui_map {
+                return Ok(None);
+            }
+            pending.map_wait_started_at = Some(now_ms);
+            pending.map_wait_next_poll_ms = Some(now_ms.saturating_add(STAGE_MAP_WAIT_POLL_MS));
+            return Ok(Some(ActionPlan::Wait));
         };
         let normalize = |value: &str| {
             value
@@ -1970,13 +1996,13 @@ impl ExecutionDriver {
             return Ok(None);
         }
         if pending.map_wait_started_at.is_none() {
-            if !awaited_stop && !self.map_transition_pending {
+            if !awaited_stop && !self.map_transition_pending && !enforce_ui_map {
                 return Ok(None);
             }
             logging::debug(
                 Some(&world.instance_id),
                 format!(
-                    "点击后等待地图切换：当前=「{current}」 要求=「{required}」 超时={}ms now={now_ms}",
+                    "环节地图校验：当前=「{current}」 要求=「{required}」 超时={}ms now={now_ms}",
                     STAGE_MAP_WAIT_TIMEOUT_MS
                 ),
             );
@@ -2518,6 +2544,9 @@ fn resolve_obstacle(
     target: MapPoint,
 ) -> Result<(), String> {
     let after = map_distance(actual, target);
+    let improved_best = pending
+        .best_target_distance
+        .is_none_or(|best| after < best - 0.5);
     match pending.best_target_distance {
         Some(best) if after >= best - 0.5 => {
             pending.moves_without_progress = pending.moves_without_progress.saturating_add(1);
@@ -2537,25 +2566,58 @@ fn resolve_obstacle(
     let Some(from) = pending.last_click_from.take() else {
         return Ok(());
     };
+    let revisited = pending
+        .visited_positions
+        .contains(&(actual.x, actual.y));
+    push_unique_point(&mut pending.visited_positions, from);
+    push_unique_point(&mut pending.visited_positions, actual);
     let kind = pending.last_click_kind.take().unwrap_or(MoveKind::Direct);
     let predicted_landing = pending.last_click_predicted.take();
     let moved = map_distance(from, actual) > 0.5;
     if moved {
         pending.stuck_moves = 0;
-        pending.tried_waypoints.clear();
+        if improved_best {
+            pending.tried_waypoints.clear();
+            pending.loop_moves = 0;
+        } else if revisited {
+            pending.loop_moves = pending.loop_moves.saturating_add(1);
+            pending.detour_side = 1;
+            if pending.loop_moves >= 3 {
+                if let Some((x, y)) = pending.detour_heading {
+                    pending.detour_heading = Some((-x, -y));
+                }
+                pending.loop_moves = 0;
+            }
+            // 实际落点再次回到原区域时，不能把这一小步视为绕障成功。
+            // 保留已试点击点，下一步改试别的方向。
+            return Ok(());
+        }
         match kind {
             MoveKind::Direct => {
                 let before = map_distance(from, target);
                 if after <= before - 0.5 {
                     // 直行成功接近目标，说明已绕过当前障碍，清除绕障状态。
                     pending.detour_side = 0;
+                    pending.detour_heading = None;
+                    pending.detour_forward = None;
+                    pending.detour_forward_moves = 0;
                 } else {
                     pending.detour_side = 1;
                 }
             }
             MoveKind::Detour => {
-                // 侧移成功说明该方向可走；先尝试直行，再次受阻会从新锚点重新选择绕行方向。
-                pending.detour_side = 0;
+                // 保持侧移方向，下一步从新的位置再次探测能否越过障碍。
+                pending.detour_side = 1;
+                pending.detour_forward_moves = 0;
+            }
+            MoveKind::DetourForward => {
+                pending.detour_forward_moves = pending.detour_forward_moves.saturating_add(1);
+                if pending.detour_forward_moves >= 3 {
+                    pending.detour_side = 0;
+                    pending.detour_heading = None;
+                    pending.detour_forward = None;
+                    pending.detour_forward_moves = 0;
+                }
             }
         }
         return Ok(());
@@ -2567,6 +2629,9 @@ fn resolve_obstacle(
     }
     push_unique_point(&mut pending.stuck_anchors, actual);
     pending.detour_side = 1;
+    if kind == MoveKind::DetourForward {
+        pending.detour_forward_moves = 0;
+    }
     if pending.stuck_moves >= MAX_TRANSFER_STUCK_MOVES {
         return Err(format!(
             "传送寻路无进展，人物停在 ({}, {})，目标 ({}, {})",
@@ -2635,6 +2700,14 @@ fn is_blocked_landing(
     landing != target && landing != anchor && pending.stuck_anchors.contains(&key)
 }
 
+fn directional_waypoint(anchor: MapPoint, direction: (i64, i64)) -> MapPoint {
+    let distance = TRANSFER_MOVE_CLICK_DISTANCE.round() as i64;
+    MapPoint::new(
+        (i64::from(anchor.x) + direction.0 * distance).max(0) as u32,
+        (i64::from(anchor.y) + direction.1 * distance).max(0) as u32,
+    )
+}
+
 /// 计算下一步移动点：正常沿人物与目标连线前进到约 6 格处；受阻时从未尝试且未落入受阻区域的
 /// 方向候选中选择距离目标最近的一个，避免重复点击同一无效方向。
 fn next_move_waypoint(
@@ -2647,14 +2720,68 @@ fn next_move_waypoint(
     let direct_blocked = pending.detour_side != 0
         || direct == anchor
         || pending.tried_waypoints.contains(&(direct.x, direct.y))
-        || is_blocked_landing(pending, direct_landing, target, anchor);
+        || is_blocked_landing(pending, direct_landing, target, anchor)
+        || (pending.moves_without_progress > 0
+            && pending
+                .visited_positions
+                .contains(&(direct_landing.x, direct_landing.y)));
     if !direct_blocked {
         pending.detour_side = 0;
         return Ok((direct, MoveKind::Direct));
     }
 
     pending.detour_side = 1;
-    for candidate in detour_candidates(anchor, target) {
+    if pending.detour_heading.is_none() {
+        let dx = i64::from(target.x) - i64::from(anchor.x);
+        let dy = i64::from(target.y) - i64::from(anchor.y);
+        let forward = if dx.abs() >= dy.abs() {
+            (dx.signum(), 0)
+        } else {
+            (0, dy.signum())
+        };
+        pending.detour_forward = Some(forward);
+        pending.detour_heading = Some(if forward.0 != 0 { (0, 1) } else { (1, 0) });
+        pending.detour_forward_moves = 0;
+    }
+    let available = |waypoint: MapPoint| {
+        let landing = predicted_after_move(anchor, waypoint);
+        waypoint != anchor
+            && !pending.tried_waypoints.contains(&(waypoint.x, waypoint.y))
+            && !is_blocked_landing(pending, landing, target, anchor)
+            && !pending
+                .visited_positions
+                .contains(&(landing.x, landing.y))
+    };
+    if let Some(forward) = pending.detour_forward {
+        let waypoint = directional_waypoint(anchor, forward);
+        if available(waypoint) {
+            return Ok((waypoint, MoveKind::DetourForward));
+        }
+    }
+    if let Some(heading) = pending.detour_heading {
+        let waypoint = directional_waypoint(anchor, heading);
+        if available(waypoint) {
+            return Ok((waypoint, MoveKind::Detour));
+        }
+        let opposite = (-heading.0, -heading.1);
+        let waypoint = directional_waypoint(anchor, opposite);
+        if available(waypoint) {
+            pending.detour_heading = Some(opposite);
+            return Ok((waypoint, MoveKind::Detour));
+        }
+    }
+    let mut candidates = detour_candidates(anchor, target);
+    candidates.sort_by(|left, right| {
+        let score = |waypoint: MapPoint| {
+            let landing = predicted_after_move(anchor, waypoint);
+            let revisited = pending
+                .visited_positions
+                .contains(&(landing.x, landing.y));
+            map_distance(landing, target) + if revisited { 12.0 } else { 0.0 }
+        };
+        score(*left).total_cmp(&score(*right))
+    });
+    for candidate in candidates {
         if pending.tried_waypoints.contains(&(candidate.x, candidate.y)) {
             continue;
         }
@@ -2704,6 +2831,107 @@ fn map_distance(from: MapPoint, to: MapPoint) -> f64 {
     let dx = to.x as f64 - from.x as f64;
     let dy = to.y as f64 - from.y as f64;
     (dx * dx + dy * dy).sqrt()
+}
+
+#[cfg(test)]
+mod navigation_tests {
+    use super::*;
+
+    fn pending_navigation() -> PendingInput {
+        PendingInput {
+            click: None,
+            events: Vec::new(),
+            is_ui_operation: false,
+            screen_point: None,
+            stage_map_name: String::new(),
+            approach_interaction: false,
+            map_check_after_stop: false,
+            interaction_action_ready_at_ms: None,
+            map_wait_started_at: None,
+            map_wait_next_poll_ms: None,
+            last_move_at_ms: None,
+            settle_last_position: None,
+            settle_next_poll_ms: None,
+            settle_origin_polls: 0,
+            position_recovery: None,
+            last_click_from: None,
+            last_click_kind: None,
+            last_click_predicted: None,
+            detour_side: 0,
+            detour_heading: None,
+            detour_forward: None,
+            detour_forward_moves: 0,
+            tried_waypoints: Vec::new(),
+            blocked_landings: Vec::new(),
+            stuck_anchors: Vec::new(),
+            visited_positions: Vec::new(),
+            loop_moves: 0,
+            move_clicks: 0,
+            stuck_moves: 0,
+            best_target_distance: None,
+            moves_without_progress: 0,
+        }
+    }
+
+    #[test]
+    fn breaks_out_of_revisited_obstacle_loop() {
+        let mut pending = pending_navigation();
+        let target = MapPoint::new(126, 168);
+        let mut position = MapPoint::new(157, 158);
+        for _ in 0..40 {
+            let (waypoint, kind) = next_move_waypoint(&mut pending, position, target).unwrap();
+            let predicted = predicted_after_move(position, waypoint);
+            let old = position;
+            // 现场日志中的三点往返：向目标点击会被障碍挤到相邻格，
+            // 必须改向北侧绕开，不能每次小幅移动后重试原方向。
+            position = if position.y <= 154 {
+                predicted
+            } else if waypoint.y + 1 < position.y {
+                MapPoint::new(position.x, position.y - 2)
+            } else if waypoint.y > position.y + 2 {
+                MapPoint::new(158, 159)
+            } else if position == MapPoint::new(157, 157) {
+                MapPoint::new(157, 158)
+            } else if position == MapPoint::new(158, 159) {
+                MapPoint::new(157, 158)
+            } else {
+                MapPoint::new(157, 157)
+            };
+            pending.last_click_from = Some(old);
+            pending.last_click_kind = Some(kind);
+            pending.last_click_predicted = Some(predicted);
+            push_unique_point(&mut pending.tried_waypoints, waypoint);
+            resolve_obstacle(&mut pending, position, target).unwrap();
+            if position.y <= 154 {
+                return;
+            }
+        }
+        panic!("did not leave observed loop: ({}, {})", position.x, position.y);
+    }
+
+    #[test]
+    fn navigates_around_a_long_wall_without_repeating_positions() {
+        let mut pending = pending_navigation();
+        let target = MapPoint::new(2, 10);
+        let mut position = MapPoint::new(16, 10);
+        for _ in 0..160 {
+            if map_distance(position, target) <= TRANSFER_APPROACH_DISTANCE {
+                return;
+            }
+            let (waypoint, kind) = next_move_waypoint(&mut pending, position, target).unwrap();
+            let predicted = predicted_after_move(position, waypoint);
+            let blocked = (8..=10).contains(&predicted.x) && predicted.y <= 24;
+            pending.last_click_from = Some(position);
+            pending.last_click_kind = Some(kind);
+            pending.last_click_predicted = Some(predicted);
+            pending.move_clicks += 1;
+            if !blocked {
+                position = predicted;
+            }
+            resolve_obstacle(&mut pending, position, target).unwrap();
+        }
+        panic!("did not reach target: ({}, {})", position.x, position.y);
+    }
 }
 
 /// 沿人物 → 目标方向前进指定格数的中间点；目标更近时停在目标处。

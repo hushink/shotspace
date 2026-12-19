@@ -1,8 +1,8 @@
 import type { RecognitionConfig } from './planTypes';
 
-export type View = 'workbench' | 'plans' | 'authorization';
+export type View = 'workbench' | 'plans' | 'templates' | 'authorization';
 
-export type PlanSection = 'binding' | 'rules' | 'routes' | 'templates';
+export type PlanSection = 'binding' | 'rules' | 'routes';
 
 export type WorkbenchMode = 'live' | 'unbound' | 'settled' | 'random' | 'ai';
 
@@ -58,6 +58,7 @@ export interface StagePanelSummary {
 export interface InstanceSummary {
   id: string;
   name: string;
+  mapName?: string;
   account: string;
   status: InstanceStatus;
   server: string;

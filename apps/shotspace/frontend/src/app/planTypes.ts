@@ -305,6 +305,7 @@ export interface Route {
   id: RouteId;
   name: string;
   enabled: boolean;
+  templateId?: TemplateId | null;
   timeWindow?: TimeWindow | null;
   stages: Stage[];
 }

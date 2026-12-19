@@ -18,6 +18,8 @@ pub struct Model {
     pub name: String,
     /// 是否启用。
     pub enabled: bool,
+    /// 路线共用地图模板。
+    pub template_id: Option<String>,
     /// 路线顺序。
     pub position: i64,
     /// 生效时段开始（当天分钟数）。

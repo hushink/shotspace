@@ -213,6 +213,7 @@ fn stage_on_map_with_steps(id: &str, name: &str, map_name: &str, steps: Vec<Step
 
 fn route(id: &str, stages: Vec<Stage>) -> Route {
     Route {
+        template_id: None,
         id: id.into(),
         name: id.into(),
         enabled: true,

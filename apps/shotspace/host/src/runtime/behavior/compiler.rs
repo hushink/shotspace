@@ -174,6 +174,7 @@ mod tests {
 
     fn route(id: &str, stages: Vec<Stage>) -> Route {
         Route {
+            template_id: None,
             id: id.into(),
             name: id.into(),
             enabled: true,

@@ -21,6 +21,36 @@ use crate::template_store::{self, TemplateImageInfo};
 use crate::window_scan;
 
 #[tauri::command]
+pub async fn load_global_templates(db: State<'_, Database>) -> Result<Vec<MapTemplate>, String> {
+    db.load_global_templates().await.map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn save_global_template(
+    db: State<'_, Database>,
+    template: MapTemplate,
+) -> Result<(), String> {
+    db.save_global_template(&template).await.map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn delete_global_template(
+    db: State<'_, Database>,
+    template_id: String,
+) -> Result<(), String> {
+    db.delete_global_template(&template_id).await.map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub async fn set_plan_templates(
+    db: State<'_, Database>,
+    id: String,
+    template_ids: Vec<String>,
+) -> Result<(), String> {
+    db.set_plan_templates(&id, &template_ids).await.map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 pub async fn save_template(
     db: State<'_, Database>,
     id: String,
@@ -297,11 +327,12 @@ pub async fn recognize_template_rois(
     items: Vec<RecognitionItemId>,
     rois: Option<Vec<RecognitionRoiOverride>>,
 ) -> Result<Recognitions, String> {
-    let plan = db
+    let mut plan = db
         .load_plan(&id)
         .await
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "方案不存在".to_string())?;
+    plan.map_templates = db.load_global_templates().await.map_err(|error| error.to_string())?;
     let match_items = items_without_overrides(&items, rois.as_deref().unwrap_or(&[]));
     let ocr_rois = match rois {
         Some(overrides) => override_roi_specs(overrides)?,

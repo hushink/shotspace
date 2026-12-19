@@ -44,6 +44,13 @@ const config = defineConfig({
     },
   },
   theme: {
+    breakpoints: {
+      sm: '480px',
+      md: '900px',
+      lg: '1440px',
+      xl: '1600px',
+      '2xl': '1920px',
+    },
     tokens: {
       colors: {
         ink: { value: '#0C0F0E' },

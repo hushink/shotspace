@@ -89,6 +89,7 @@ impl ExecutionWorld {
             view,
             plan,
             route: Arc::new(Route {
+                template_id: None,
                 id: RouteId::from(""),
                 name: String::new(),
                 enabled: false,

@@ -668,9 +668,7 @@ describe('stage recording', () => {
       borderStyle: 'dashed',
     });
     expect(screen.getByText('自动生成 · 可改')).toBeInTheDocument();
-    expect(
-      screen.getByRole('button', { name: '选择地图模板' }),
-    ).toHaveTextContent('模板 · 默认模板');
+    expect(screen.getByText('地图模板 · 默认模板')).toBeInTheDocument();
     expect(
       screen.getByText('每条至少含坐标 / 键鼠 / 延迟之一 · 已满足（2）'),
     ).toBeInTheDocument();
@@ -851,13 +849,14 @@ describe('stage recording', () => {
     expect(confirmed?.steps[0].isUiOperation).toBe(false);
   });
 
-  test('opens a styled template menu and applies the selection', async () => {
+  test('shows the route template in the stage dialog', async () => {
     render(
       <ChakraProvider value={system}>
         <ToastProvider>
           <StageDialog
             mode="new"
             templates={makePlanFixture().mapTemplates}
+            routeTemplateId="tpl-fugu"
             onClose={() => undefined}
             onConfirm={() => undefined}
           />
@@ -865,23 +864,8 @@ describe('stage recording', () => {
       </ChakraProvider>,
     );
 
-    fireEvent.click(screen.getByRole('button', { name: '选择地图模板' }));
-    await settle();
-    const menu = screen.getByRole('listbox', { name: '地图模板' });
-    expect(
-      within(menu).getByRole('option', { name: /默认模板/ }),
-    ).toHaveAttribute('aria-selected', 'true');
-
-    fireEvent.click(within(menu).getByRole('option', { name: /复古通用/ }));
-    await settle();
-
-    expect(screen.queryByRole('listbox', { name: '地图模板' })).toBeNull();
-    expect(
-      screen.getByRole('button', { name: '选择地图模板' }),
-    ).toHaveTextContent('模板 · 复古通用');
-    expect(
-      screen.getByText('使用模板「复古通用」· 可改绑'),
-    ).toBeInTheDocument();
+    expect(screen.getByText('地图模板 · 复古通用')).toBeInTheDocument();
+    expect(screen.getByText('路线统一使用「复古通用」')).toBeInTheDocument();
   });
 
   test('converts a clicked ratio into a map coordinate step', async () => {
@@ -972,7 +956,7 @@ describe('stage recording', () => {
     }
   });
 
-  test('reads the current map through the selected template', async () => {
+  test('automatically reads the current map and names a new stage', async () => {
     Object.defineProperty(window, '__TAURI_INTERNALS__', {
       value: {},
       configurable: true,
@@ -993,12 +977,20 @@ describe('stage recording', () => {
         </ChakraProvider>,
       );
 
-      fireEvent.click(screen.getByRole('button', { name: '读取当前' }));
-
       await waitFor(() =>
         expect(screen.getByLabelText('当前地图')).toHaveValue(
           '21139406/21139406',
         ),
+      );
+      expect(screen.getByLabelText('环节名称')).toHaveValue(
+        '21139406/21139406',
+      );
+      fireEvent.change(screen.getByLabelText('环节名称'), {
+        target: { value: '自定义环节' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: '读取当前' }));
+      await waitFor(() =>
+        expect(screen.getByLabelText('环节名称')).toHaveValue('自定义环节'),
       );
     } finally {
       restore();

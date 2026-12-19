@@ -6,13 +6,11 @@ import {
   Check,
   Copy as CopyIcon,
   Eye,
-  Lock,
   Pause,
   Play,
-  RotateCw,
   Square,
 } from 'lucide-react';
-import { Fragment, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { useAppState } from '../../app/appState';
 import {
   settledStageSummaries,
@@ -24,7 +22,6 @@ import {
   eventsQuery,
   hudQuery,
   instancesQuery,
-  routesQuery,
   settledStepsQuery,
   stepsQuery,
 } from '../../app/queries';
@@ -96,7 +93,7 @@ function demoStepPanel(mode: WorkbenchMode): RuntimeStepPanel {
       countLabel: '03 / 03 步',
       modeLabel: '路线 01 白天刷图 · 环节 04/04 · 顺序',
       footnote:
-        '步骤属于环节 04「收尾结算」，由 方案 › 进图路线 定义；实例只读本轮结果',
+        '步骤属于环节 04「收尾结算」，由 方案 › 进图方案 定义；实例只读本轮结果',
       selectedStageId: 'stage-4',
       stages: settledStages,
     };
@@ -107,7 +104,7 @@ function demoStepPanel(mode: WorkbenchMode): RuntimeStepPanel {
     countLabel: '06 / 12 步',
     modeLabel: `路线 01 白天刷图 · 环节 02/04 · ${modeLabel}`,
     footnote:
-      '步骤属于环节 02「地图循环打怪」，由 方案 › 进图路线 定义；实例只读',
+      '步骤属于环节 02「地图循环打怪」，由 方案 › 进图方案 定义；实例只读',
     selectedStageId: 'stage-2',
     stages: stepStages,
   };
@@ -270,11 +267,8 @@ function InstanceSidebar({
                   minW="0"
                 >
                   <Flex align="center" gap="8px" height="20px">
-                    <MonoText fontSize="9.5px" color="gold" flexShrink={0}>
-                      {instance.id}
-                    </MonoText>
                     <Text fontSize="13.5px" color="textMain" truncate>
-                      {instance.name}
+                      {instance.mapName ?? instance.name}
                     </Text>
                     <Box flex="1" />
                     <Text
@@ -286,12 +280,14 @@ function InstanceSidebar({
                     </Text>
                   </Flex>
                   <Text
-                    fontSize="10.5px"
-                    color="textFaint"
+                    fontSize="11px"
+                    fontWeight="600"
+                    color="textSub"
                     truncate
                     lineHeight="15px"
+                    title={instance.name}
                   >
-                    {instance.server} · {instance.route}
+                    {instance.name}
                   </Text>
                   <Flex
                     align="center"
@@ -299,16 +295,9 @@ function InstanceSidebar({
                     height="16px"
                     display={{ base: 'none', lg: 'flex' }}
                   >
-                    <Text fontSize="9px" color="textFaint" whiteSpace="nowrap">
-                      {instance.stage}
+                    <Text fontSize="9px" color="textFaint" truncate>
+                      {instance.route} · {instance.stage}
                     </Text>
-                    <Box width="70px" height="2px" bg="line" flexShrink={0}>
-                      <Box
-                        height="2px"
-                        width={instance.status === 'abnormal' ? '8px' : '28px'}
-                        bg={instance.status === 'abnormal' ? 'red' : 'jade'}
-                      />
-                    </Box>
                     <Box flex="1" />
                     <Flex
                       align="center"
@@ -445,47 +434,29 @@ function InstanceSidebar({
   );
 }
 
-function StatusPanel({
-  mode,
-  view,
-}: {
-  mode: WorkbenchMode;
-  view?: RuntimeWorkbenchView;
-}) {
-  const { data: queriedRoutes = [] } = useQuery({
-    ...routesQuery,
-    enabled: !view,
-  });
-  const routeRows = view ? view.routes : queriedRoutes;
+function StatusPanel({ view }: { view?: RuntimeWorkbenchView }) {
   const runtime = view?.status;
   const metrics = runtime
     ? ([
         ['当前环节', runtime.stage, 'gold'],
-        ['当前路线', runtime.route, 'jade'],
         ['步骤', runtime.steps, 'main'],
         ['线内进度', runtime.stageProgress, 'main'],
         ['已用', runtime.elapsed, 'main'],
         ['预计剩余', runtime.eta, 'main'],
-        ['心跳', runtime.heartbeat, 'jade'],
       ] as const)
     : ([
         ['当前环节', 'F2 · 地图循环打怪', 'gold'],
-        ['当前路线', '01 · 白天刷图', 'jade'],
         ['步骤', '06 / 12', 'main'],
         ['线内进度', '02 / 04 · 50%', 'main'],
         ['已用', '41:12', 'main'],
         ['预计剩余', '6 分', 'main'],
-        ['心跳', '1.2 s', 'jade'],
       ] as const);
-  const liveTone = view ? view.status.liveTone : 'jade';
-  const liveLabel = view ? view.status.liveLabel : 'LIVE';
-  const activeRouteId = view ? view.status.route.split(' · ')[0] : null;
   return (
     <Panel
-      height={{ base: 'auto', lg: '119px' }}
+      height={{ base: 'auto', lg: '68px' }}
       flexShrink={0}
       px="20px"
-      py="16px"
+      py="12px"
       position="relative"
     >
       <Text
@@ -510,10 +481,46 @@ function StatusPanel({
       )}
       <Flex
         align="center"
-        height={{ base: 'auto', lg: '35px' }}
-        gap={{ base: '10px 18px', lg: '22px' }}
+        height={{ base: 'auto', lg: '44px' }}
+        gap={{ base: '10px', lg: '12px' }}
         flexWrap={{ base: 'wrap', lg: 'nowrap' }}
       >
+        <Flex
+          align="center"
+          gap="8px"
+          minW={{ base: '100%', lg: '176px' }}
+          maxW={{ base: '100%', lg: '230px' }}
+          height="44px"
+          px="10px"
+          bg="goldWash"
+          borderWidth="1px"
+          borderColor="goldDim"
+          borderRadius="3px"
+          flexShrink={0}
+          aria-label={`当前路线：${view ? view.status.routeName : '白天刷图'}`}
+        >
+          <Box width="3px" height="26px" bg="gold" flexShrink={0} />
+          <Box minW="0" flex="1">
+            <Text fontSize="9px" color="goldDim" lineHeight="13px">
+              当前路线
+            </Text>
+            <Text
+              fontSize="14px"
+              fontWeight="600"
+              color="gold"
+              lineHeight="19px"
+              whiteSpace="nowrap"
+              overflow="hidden"
+              textOverflow="ellipsis"
+              title={view ? view.status.routeName : '白天刷图'}
+            >
+              {view ? view.status.routeName : '白天刷图'}
+            </Text>
+          </Box>
+          <MonoText fontSize="10px" color="goldDim" flexShrink={0}>
+            {view ? (view.status.routeId ?? '—') : '01'}
+          </MonoText>
+        </Flex>
         {metrics.map(([label, value, tone]) => (
           <Box
             key={label}
@@ -532,95 +539,23 @@ function StatusPanel({
               fontSize="11.5px"
               lineHeight="17px"
               color={
-                tone === 'gold' ? 'gold' : tone === 'jade' ? 'jade' : 'textMain'
+                tone === 'gold' ? 'gold' : 'textMain'
               }
               fontFamily={
                 label === '步骤' ||
                 label === '线内进度' ||
-                label === '已用' ||
-                label === '心跳'
+                label === '已用'
                   ? 'mono'
                   : 'body'
               }
               whiteSpace="nowrap"
+              overflow="hidden"
+              textOverflow="ellipsis"
             >
               {value}
             </Text>
           </Box>
         ))}
-        <Box flex="1" />
-        <Flex align="center" gap="6px">
-          <Dot tone={liveTone} />
-          <MonoText fontSize="9px" color={liveTone}>
-            {liveLabel}
-          </MonoText>
-        </Flex>
-      </Flex>
-      <Box mt="12px">
-        <ProgressBar value={view ? view.status.progress : 46} height="4px" />
-      </Box>
-      <Flex
-        align="center"
-        gap="8px"
-        mt="12px"
-        height="24px"
-        minW="0"
-        overflowX="auto"
-      >
-        <Text fontSize="9px" color="goldDim" whiteSpace="nowrap">
-          轮转概览
-        </Text>
-        {routeRows.length === 0 ? (
-          <Text fontSize="9px" color="textFaint" whiteSpace="nowrap">
-            暂无路线
-          </Text>
-        ) : null}
-        {routeRows.map((route, index) => {
-          const active = view ? route.id === activeRouteId : index === 0;
-          return (
-            <Fragment key={route.id}>
-              <Flex
-                align="center"
-                gap="7px"
-                height="24px"
-                px="10px"
-                bg={active ? 'goldWash' : 'transparent'}
-                borderWidth="1px"
-                borderColor={active ? 'goldDim' : 'lineSoft'}
-                borderRadius="2px"
-                flexShrink={0}
-                opacity={route.disabled ? 0.55 : 1}
-              >
-                <MonoText fontSize="9px" color={active ? 'gold' : 'textFaint'}>
-                  {route.id}
-                </MonoText>
-                <Text
-                  fontSize="11px"
-                  color={active ? 'textMain' : 'textSub'}
-                  whiteSpace="nowrap"
-                >
-                  {route.name}
-                </Text>
-                <MonoText fontSize="9px" color={active ? 'gold' : 'textFaint'}>
-                  {route.progress}
-                </MonoText>
-              </Flex>
-              {index < routeRows.length - 1 ? (
-                <Text fontSize="10px" color="line" fontFamily="mono">
-                  →
-                </Text>
-              ) : null}
-            </Fragment>
-          );
-        })}
-        <RotateCw size={11} color="var(--chakra-colors-line)" />
-        <Box flex="1" />
-        <Text fontSize="9px" color="amber" whiteSpace="nowrap">
-          急停 {EMERGENCY_HOTKEY_LABEL}
-        </Text>
-        <Text fontSize="9px" color="textFaint" whiteSpace="nowrap">
-          {view ? view.status.rotationLabel : modeHint[mode].label}
-        </Text>
       </Flex>
     </Panel>
   );
@@ -630,12 +565,10 @@ function StepTable({
   settled = false,
   mode = 'live',
   view,
-  onOpenPlan,
 }: {
   settled?: boolean;
   mode?: WorkbenchMode;
   view?: RuntimeWorkbenchView;
-  onOpenPlan?: () => void;
 }) {
   const { data: queriedSteps = [] } = useQuery({
     ...(settled ? settledStepsQuery : stepsQuery),
@@ -739,12 +672,12 @@ function StepTable({
   return (
     <Panel
       width={{ base: '100%', lg: '696px' }}
-      height="510px"
+      height={{ base: 'auto', lg: '510px' }}
       flexShrink={0}
       overflow="hidden"
       minW="0"
     >
-      <Flex direction="column" height="full">
+      <Flex direction="column" height={{ base: 'auto', lg: 'full' }}>
         <Flex
           align="center"
           gap="10px"
@@ -999,7 +932,11 @@ function StepTable({
             <Box flex="1" />
           </>
         ) : (
-          <Box flex="1" minH="0" overflowY="auto">
+          <Box
+            flex={{ base: 'none', lg: '1' }}
+            minH="0"
+            overflowY={{ base: 'visible', lg: 'auto' }}
+          >
             {displaySteps.length === 0 ? (
               <Flex align="center" justify="center" height="100%" px="18px">
                 <Text fontSize="11px" color="textFaint">
@@ -1010,31 +947,6 @@ function StepTable({
             {rows}
           </Box>
         )}
-        <Flex
-          align="center"
-          height="34px"
-          px="18px"
-          borderTopWidth="1px"
-          borderColor="lineSoft"
-          gap="8px"
-          flexShrink={0}
-        >
-          <Lock size={10} color="var(--chakra-colors-text-faint)" />
-          <Text fontSize="9.5px" color="textFaint" lineHeight="14px" truncate>
-            {panel.footnote}
-          </Text>
-          <Box flex="1" />
-          <Text
-            fontSize="9.5px"
-            color="gold"
-            lineHeight="14px"
-            whiteSpace="nowrap"
-            cursor="pointer"
-            onClick={onOpenPlan}
-          >
-            前往方案设置 →
-          </Text>
-        </Flex>
       </Flex>
     </Panel>
   );
@@ -1059,7 +971,13 @@ function HudPanel({
   const revive = rows.find((row) => row.label === '复活状态');
   const reviveColor = revive?.value === '可用' ? 'jade' : 'textMain';
   return (
-    <Panel height="180px" flexShrink={0} overflow="hidden">
+    <Panel
+      width={{ base: '100%', md: '40%', lg: '100%' }}
+      height="180px"
+      flexShrink={0}
+      overflow="hidden"
+      minW="0"
+    >
       <Flex direction="column" height="full">
         <Flex
           align="center"
@@ -1183,7 +1101,17 @@ function EventPanel({
     enabled: !view,
   });
   const eventRows = view ? view.events : queriedEvents;
-  const metaLabel = `${eventRows.length} 条 · ${settled ? '已结束' : '自动滚动'}`;
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [followLatest, setFollowLatest] = useState(true);
+  const lastEvent = eventRows[eventRows.length - 1];
+  const lastEventKey = lastEvent
+    ? `${eventRows.length}:${lastEvent.time}:${lastEvent.text}`
+    : 'empty';
+  useLayoutEffect(() => {
+    if (!followLatest || !scrollRef.current) return;
+    scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+  }, [followLatest, lastEventKey]);
+  const metaLabel = `${eventRows.length} 条 · ${settled ? '已结束' : followLatest ? '自动滚动' : '查看旧记录'}`;
   const recentFrom = Math.max(0, eventRows.length - 6);
   const copyAll = () => {
     const text = eventRows
@@ -1207,9 +1135,12 @@ function EventPanel({
   return (
     <Panel
       id="runtime-event-panel"
-      height="314px"
-      flexShrink={0}
+      width={{ base: '100%', md: 'auto', lg: '100%' }}
+      height={{ base: 'auto', md: '180px', lg: '314px' }}
+      maxH={{ base: '240px', md: 'none' }}
+      flex={{ base: 'none', md: '1', lg: 'none' }}
       overflow="hidden"
+      minW="0"
       display="flex"
       flexDirection="column"
     >
@@ -1268,6 +1199,8 @@ function EventPanel({
         </chakra.button>
       </Flex>
       <Flex
+        ref={scrollRef}
+        aria-label="事件记录"
         direction="column"
         flex="1"
         minH="0"
@@ -1276,13 +1209,24 @@ function EventPanel({
         pt="10px"
         pb="14px"
         overflowY="auto"
+        onScroll={(event) => {
+          const element = event.currentTarget;
+          const distanceToBottom =
+            element.scrollHeight - element.scrollTop - element.clientHeight;
+          setFollowLatest(distanceToBottom <= 24);
+        }}
       >
         {eventRows.length === 0 ? (
           <Text fontSize="9.5px" color="textFaint">
             暂无运行时事件
           </Text>
         ) : (
-          <Flex direction="column" gap="6px" mt="auto" flexShrink={0}>
+          <Flex
+            direction="column"
+            gap="6px"
+            mt={{ base: '0', lg: 'auto' }}
+            flexShrink={0}
+          >
             {eventRows.map((event, index) => (
               <Flex
                 key={`${event.time}-${index}-${event.text}`}
@@ -1448,7 +1392,7 @@ function LiveWorkbench({
         selectedId={selectedId}
         onSelect={setSelectedId}
         items={instanceRows}
-        footer="INSTANCES RUNNING · 21:04:33 心跳 1.2s"
+        footer="INSTANCES RUNNING"
       />
       <Flex
         direction="column"
@@ -1463,7 +1407,7 @@ function LiveWorkbench({
           path={`工作台 · 实例 ${selected.id} / RUNTIME LIVE`}
           title={`${selected.name} · ${selected.account}`}
           note="第 01 号窗口"
-          subtitle="5 个实例 · 方案 01 · 3 条路线 · 3 运行中 · 1 待运行 · 1 异常 · 心跳 1.2 s"
+          subtitle="5 个实例 · 方案 01 · 3 条路线 · 3 运行中 · 1 待运行 · 1 异常"
           actions={
             <>
               <KButton size="lg">编辑绑定</KButton>
@@ -1485,19 +1429,24 @@ function LiveWorkbench({
             </>
           }
         />
-        <Flex direction="column" gap="16px" flex="1" minH="0">
-          <StatusPanel mode={mode} />
+        <Flex
+          direction="column"
+          gap={{ base: '10px', lg: '16px' }}
+          flex="1"
+          minH="0"
+        >
+          <StatusPanel />
           <Flex
             direction={{ base: 'column', lg: 'row' }}
-            gap="16px"
+            gap={{ base: '8px', lg: '16px' }}
             height={{ base: 'auto', lg: '510px' }}
             flexShrink={0}
             minW="0"
           >
             <StepTable mode={mode} />
             <Flex
-              direction="column"
-              gap="16px"
+              direction={{ base: 'column', md: 'row', lg: 'column' }}
+              gap={{ base: '8px', lg: '16px' }}
               width={{ base: '100%', lg: '344px' }}
               flexShrink={0}
               minW="0"
@@ -1718,7 +1667,6 @@ function UnboundWorkbench() {
 
 function SettledWorkbench() {
   const { data: instanceRows = [] } = useQuery(instancesQuery);
-  const { data: routeRows = [] } = useQuery(routesQuery);
   const [selectedId, setSelectedId] = useState(instanceRows[0]?.id ?? '01');
   const settledInstances = instanceRows.map((instance, index) => ({
     ...instance,
@@ -1743,7 +1691,7 @@ function SettledWorkbench() {
         selectedId={selectedId}
         onSelect={setSelectedId}
         items={settledInstances}
-        footer="INSTANCES RUNNING · 21:04:33 心跳 1.2s"
+        footer="INSTANCES RUNNING"
       />
       <Flex
         direction="column"
@@ -1783,7 +1731,6 @@ function SettledWorkbench() {
                 ['线内进度', '04 / 04 · 100%', 'main'],
                 ['已用', '12:06', 'main'],
                 ['预计剩余', '—', 'main'],
-                ['心跳', '已结束', 'faint'],
                 ['轮转', '03 / 03', 'main'],
               ].map(([label, value, tone]) => (
                 <Box key={label}>
@@ -1794,7 +1741,7 @@ function SettledWorkbench() {
                     fontSize="11.5px"
                     lineHeight="17px"
                     fontFamily={
-                      ['步骤', '线内进度', '已用', '心跳', '轮转'].includes(
+                      ['步骤', '线内进度', '已用', '轮转'].includes(
                         label,
                       )
                         ? 'mono'
@@ -1817,68 +1764,18 @@ function SettledWorkbench() {
               <Box flex="1" />
               <Tag tone="jade">SETTLED</Tag>
             </Flex>
-            <Box mt="12px">
-              <ProgressBar value={100} height="4px" tone="jade" />
-            </Box>
-            <Flex align="center" gap="8px" mt="12px" height="24px">
-              <Text fontSize="9px" color="goldDim">
-                轮转概览
-              </Text>
-              {routeRows.map((route, index) => (
-                <Fragment key={route.id}>
-                  <Flex
-                    align="center"
-                    gap="7px"
-                    height="24px"
-                    px="10px"
-                    bg={index === 0 ? 'goldWash' : 'transparent'}
-                    borderWidth="1px"
-                    borderColor={index === 0 ? 'goldDim' : 'lineSoft'}
-                    borderRadius="2px"
-                  >
-                    <MonoText
-                      fontSize="9px"
-                      color={index === 0 ? 'gold' : 'textFaint'}
-                    >
-                      {route.id}
-                    </MonoText>
-                    <Text
-                      fontSize="11px"
-                      color={index === 0 ? 'textMain' : 'textSub'}
-                    >
-                      {route.name}
-                    </Text>
-                    <MonoText
-                      fontSize="9px"
-                      color={index === 0 ? 'gold' : 'textFaint'}
-                    >
-                      {index === 0 ? '4 / 4' : route.progress}
-                    </MonoText>
-                  </Flex>
-                  {index < routeRows.length - 1 ? (
-                    <Text fontSize="10px" color="line" fontFamily="mono">
-                      →
-                    </Text>
-                  ) : null}
-                </Fragment>
-              ))}
-              <Box flex="1" />
-              <Text fontSize="9px" color="textFaint">
-                路线间 顺序 · 无限循环 · 线内固定顺序
-              </Text>
-            </Flex>
           </Panel>
           <Flex
             direction={{ base: 'column', lg: 'row' }}
-            gap="16px"
+            gap={{ base: '8px', lg: '16px' }}
             height={{ base: 'auto', lg: '510px' }}
             flexShrink={0}
             minW="0"
           >
             <StepTable settled mode="settled" />
             <Flex
-              direction="column"
-              gap="16px"
+              direction={{ base: 'column', md: 'row', lg: 'column' }}
+              gap={{ base: '8px', lg: '16px' }}
               width={{ base: '100%', lg: '344px' }}
               flexShrink={0}
               minW="0"
@@ -2081,7 +1978,7 @@ function RuntimeLiveWorkbench({ data }: { data: RuntimeWorkbenchData }) {
         gap={{ base: '10px', lg: '20px' }}
       >
         <PageHeader
-          path={`工作台 · 实例 ${selected.id} / RUNTIME ${view.status.liveLabel}`}
+          path={`工作台 · 实例 ${selected.id} / RUNTIME`}
           title={`${selected.name} · ${selected.account}`}
           note={`窗口 ${selected.server}`}
           subtitle={`${view.status.subtitle} · 急停 ${EMERGENCY_HOTKEY_LABEL}`}
@@ -2108,25 +2005,30 @@ function RuntimeLiveWorkbench({ data }: { data: RuntimeWorkbenchData }) {
             </>
           }
         />
-        <Flex direction="column" gap="16px" flex="1" minH="0">
-          <StatusPanel mode="live" view={view} />
+        <Flex
+          direction="column"
+          gap={{ base: '10px', lg: '16px' }}
+          flex="1"
+          minH="0"
+        >
+          <StatusPanel view={view} />
           <Flex
             direction={{ base: 'column', lg: 'row' }}
-            gap="16px"
+            gap={{ base: '8px', lg: '16px' }}
             height={{ base: 'auto', lg: '510px' }}
             flexShrink={0}
             minW="0"
           >
-            <StepTable view={view} onOpenPlan={openPlan} />
+            <StepTable view={view} />
             <Flex
-              direction="column"
-              gap="16px"
+              direction={{ base: 'column', md: 'row', lg: 'column' }}
+              gap={{ base: '8px', lg: '16px' }}
               width={{ base: '100%', lg: '344px' }}
               flexShrink={0}
               minW="0"
             >
               <HudPanel view={view} />
-              <EventPanel view={view} />
+              <EventPanel key={selected.id} view={view} />
             </Flex>
           </Flex>
           <RoundBanner

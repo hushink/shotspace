@@ -1,6 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
+import './theme/fonts.css';
 
 const appParams = new URLSearchParams(window.location.search);
 const trayWindow =

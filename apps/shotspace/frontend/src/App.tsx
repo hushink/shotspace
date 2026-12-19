@@ -45,11 +45,11 @@ function MainApp() {
       );
       const current = getCurrentWindow();
       const width = Math.min(
-        900,
+        1000,
         Math.max(320, Math.floor(window.screen.availWidth) - 24),
       );
       const height = Math.min(
-        620,
+        720,
         Math.max(320, Math.floor(window.screen.availHeight) - 24),
       );
       await current.setSize(new LogicalSize(width, height));

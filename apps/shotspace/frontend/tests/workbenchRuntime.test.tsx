@@ -182,7 +182,7 @@ describe('runtime workbench integration', () => {
           screen.getByText('地狱杀神 · 0729-0730区 · 主号日常'),
         ).toBeInTheDocument(),
       );
-      expect(screen.getByText('LIVE')).toBeInTheDocument();
+      expect(screen.getByLabelText('当前路线：白天刷图')).toBeInTheDocument();
       expect(screen.getAllByText(/Ctrl\+Alt\+F12/).length).toBeGreaterThan(0);
       expect(screen.getByText('500 / 1000')).toBeInTheDocument();
       expect(screen.getByText('元素王座 · 136:166')).toBeInTheDocument();
@@ -221,9 +221,7 @@ describe('runtime workbench integration', () => {
             call.args?.on === false,
         ),
       ).toBe(true);
-      await waitFor(() =>
-        expect(screen.getByText('PAUSED')).toBeInTheDocument(),
-      );
+      expect(screen.getByLabelText('当前路线：白天刷图')).toBeInTheDocument();
       expect(
         screen.getByRole('button', { name: '继续全部' }),
       ).toBeInTheDocument();
@@ -270,7 +268,9 @@ describe('runtime workbench integration', () => {
     const mock = setupRuntimeMock();
     try {
       await renderWorkbench();
-      await waitFor(() => expect(screen.getByText('LIVE')).toBeInTheDocument());
+      await waitFor(() =>
+        expect(screen.getByLabelText('当前路线：白天刷图')).toBeInTheDocument(),
+      );
 
       const paused = {
         ...initialStatus(),
@@ -289,7 +289,7 @@ describe('runtime workbench integration', () => {
       expect(
         screen.getByText(/按下 Ctrl\+Alt\+F12 或检测到真实键鼠操作时自动暂停/),
       ).toBeInTheDocument();
-      expect(screen.getByText('PAUSED')).toBeInTheDocument();
+      expect(screen.getByLabelText('当前路线：白天刷图')).toBeInTheDocument();
     } finally {
       mock.uninstall();
     }

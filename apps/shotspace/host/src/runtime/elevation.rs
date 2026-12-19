@@ -10,7 +10,7 @@ pub fn integrity_requires_elevation(self_rid: u32, target_rid: u32) -> bool {
     target_rid > self_rid
 }
 
-/// 是否通过环境变量显式跳过自动提权重启。
+/// 是否在本地调试时通过环境变量显式跳过自动提权重启。
 pub fn is_elevation_suppressed(flag: Option<&str>) -> bool {
     matches!(
         flag.map(str::trim),
@@ -140,17 +140,24 @@ unsafe fn process_integrity_level_handle(
     }
 }
 
-/// 非管理员启动时通过 UAC 重新以管理员身份启动应用；返回 `true` 表示已拉起新进程，当前进程应退出。
+/// 非管理员启动时通过 UAC 重新以管理员身份启动应用。
+/// 返回 `true` 表示当前进程应退出：新进程已启动，或用户未授予权限。
 #[cfg(target_os = "windows")]
 pub fn relaunch_elevated_if_needed() -> bool {
-    if is_elevation_suppressed(std::env::var("SHOTSPACE_NO_ELEVATE").ok().as_deref()) {
+    if cfg!(debug_assertions)
+        && is_elevation_suppressed(std::env::var("SHOTSPACE_NO_ELEVATE").ok().as_deref())
+    {
         return false;
     }
     if is_process_elevated() {
         return false;
     }
+    if !confirm_elevation_request() {
+        return true;
+    }
     let Ok(exe) = std::env::current_exe() else {
-        return false;
+        show_elevation_required_message();
+        return true;
     };
     let params = join_windows_args(std::env::args_os().skip(1));
     let exe_wide = wide_null(exe.as_os_str());
@@ -170,7 +177,42 @@ pub fn relaunch_elevated_if_needed() -> bool {
             SW_SHOWNORMAL,
         )
     };
-    (result.0 as isize) > 32
+    if (result.0 as isize) <= 32 {
+        show_elevation_required_message();
+    }
+    true
+}
+
+#[cfg(target_os = "windows")]
+fn confirm_elevation_request() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, IDOK, MB_ICONWARNING, MB_OKCANCEL, MB_SETFOREGROUND, MB_TOPMOST,
+    };
+
+    unsafe {
+        MessageBoxW(
+            None,
+            windows::core::w!("传奇助手必须以管理员身份启动。\n\n点击“确定”后将弹出 Windows 授权窗口；请使用管理员账号授权。"),
+            windows::core::w!("传奇助手 · 需要以管理员身份启动"),
+            MB_OKCANCEL | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST,
+        ) == IDOK
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn show_elevation_required_message() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        MessageBoxW, MB_ICONWARNING, MB_OK, MB_SETFOREGROUND, MB_TOPMOST,
+    };
+
+    let _ = unsafe {
+        MessageBoxW(
+            None,
+            windows::core::w!("未获得管理员权限，传奇助手无法启动。请重新运行，并在系统授权提示中使用管理员账号允许。"),
+            windows::core::w!("传奇助手 · 需要管理员权限"),
+            MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST,
+        )
+    };
 }
 
 #[cfg(target_os = "windows")]

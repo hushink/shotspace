@@ -129,14 +129,16 @@ export function PlanDialog({
   mode,
   planName = '主号日常',
   sourcePlan,
+  templates = [],
   onClose,
   onConfirm,
 }: {
   mode: PlanDialogMode;
   planName?: string;
   sourcePlan?: Plan;
+  templates?: MapTemplate[];
   onClose: () => void;
-  onConfirm: (name: string, copyOptions?: PlanCopyOptions) => void;
+  onConfirm: (name: string, copyOptions?: PlanCopyOptions, templateIds?: string[]) => void;
 }) {
   const [name, setName] = useState(() => {
     if (mode === 'new') return '';
@@ -148,6 +150,16 @@ export function PlanDialog({
     routes: true,
     matchRules: true,
   });
+  const [selectedTemplateIds, setSelectedTemplateIds] = useState<string[]>(() => {
+    const defaultTemplate = templates.find((item) => item.isDefault) ?? templates[0];
+    return defaultTemplate ? [defaultTemplate.id] : [];
+  });
+  useEffect(() => {
+    if (mode !== 'new' || templates.length === 0) return;
+    setSelectedTemplateIds((current) => current.length > 0
+      ? current
+      : [(templates.find((item) => item.isDefault) ?? templates[0]).id]);
+  }, [mode, templates]);
   const title =
     mode === 'new'
       ? '新建方案'
@@ -181,7 +193,7 @@ export function PlanDialog({
       setError('方案名称需为 2–12 个字符');
       return;
     }
-    onConfirm(name.trim(), mode === 'copy' ? copyOptions : undefined);
+    onConfirm(name.trim(), mode === 'copy' ? copyOptions : undefined, mode === 'new' ? selectedTemplateIds : undefined);
     onClose();
   };
 
@@ -216,7 +228,7 @@ export function PlanDialog({
           <KButton
             variant={mode === 'delete' ? 'danger' : 'primary'}
             size="md"
-            disabled={mode !== 'delete' && !validName}
+            disabled={mode !== 'delete' && (!validName || (mode === 'new' && selectedTemplateIds.length === 0))}
             onClick={submit}
           >
             {mode === 'new'
@@ -294,7 +306,7 @@ export function PlanDialog({
                 </Text>
                 <Flex direction="column" gap="8px">
                   <CopyContentRow
-                    name="进图路线"
+                    name="进图方案"
                     meta={
                       sourcePlan
                         ? `${routeCount} 条 · ${stageCount} 个环节`
@@ -331,10 +343,27 @@ export function PlanDialog({
             </>
           ) : null}
           {mode === 'new' ? (
-            <Text fontSize="10px" color="textFaint" lineHeight="1.7">
-              新建只填名称：窗口在「窗口绑定」里指定，路线与匹配规则在各自页签配置。最多
-              20 个方案。
-            </Text>
+            <Box>
+              <Text fontSize="11px" color="textMain" mb="7px">选择地图模板</Text>
+              <Text fontSize="9.5px" color="textFaint" mb="8px">首个选中的模板作为本方案默认模板；以后可调整。</Text>
+              <Flex direction="column" gap="5px" maxH="155px" overflowY="auto">
+                {templates.map((template) => {
+                  const selected = selectedTemplateIds.includes(template.id);
+                  return <chakra.button key={template.id} type="button" role="checkbox" aria-checked={selected}
+                    onClick={() => setSelectedTemplateIds((current) => selected
+                      ? current.filter((id) => id !== template.id)
+                      : [...current, template.id])}
+                    display="flex" alignItems="center" gap="8px" px="9px" py="7px"
+                    bg={selected ? 'goldWash' : 'ink'} borderWidth="1px" borderColor={selected ? 'goldDim' : 'line'}
+                    textAlign="left" color="textMain" fontSize="10.5px">
+                    {selected ? <SquareCheckBig size={12} /> : <Square size={12} />}{template.name}
+                  </chakra.button>;
+                })}
+              </Flex>
+              <Text mt="10px" fontSize="10px" color="textFaint" lineHeight="1.7">
+                创建后配置窗口绑定与进图方案；每个路线环节可改选其他地图模板。
+              </Text>
+            </Box>
           ) : null}
         </Flex>
       )}
@@ -345,21 +374,27 @@ export function PlanDialog({
 export function RouteDialog({
   mode,
   route,
+  templates = [],
+  templateId,
   onClose,
   onConfirm,
 }: {
   mode: 'new' | 'edit';
   route?: RouteRow;
+  templates?: MapTemplate[];
+  templateId?: string | null;
   onClose: () => void;
   onConfirm: (value: {
     name: string;
     enabled: boolean;
+    templateId: string;
     start: string;
     end: string;
   }) => void;
 }) {
   const [name, setName] = useState(route?.name ?? '');
   const [enabled, setEnabled] = useState(route?.enabled ?? true);
+  const [selectedTemplateId, setSelectedTemplateId] = useState(templateId ?? '');
   const [start, setStart] = useState(
     route && !route.time.startsWith('不限')
       ? (route.time.split(' – ')[0] ?? '')
@@ -377,8 +412,11 @@ export function RouteDialog({
       setError('路线名称需为 1–16 个字符');
       return;
     }
-    onConfirm({ name: name.trim(), enabled, start, end });
-    onClose();
+    if (!selectedTemplateId) {
+      setError('请先选择地图模板');
+      return;
+    }
+    onConfirm({ name: name.trim(), enabled, templateId: selectedTemplateId, start, end });
   };
 
   return (
@@ -412,6 +450,34 @@ export function RouteDialog({
             setError(null);
           }}
         />
+        <Box>
+          <Text fontSize="12px" fontWeight="600" color="gold" mb="7px">
+            地图模板 · 路线内所有环节统一使用
+          </Text>
+          <chakra.select
+            aria-label="路线地图模板"
+            value={selectedTemplateId}
+            onChange={(event) => {
+              setSelectedTemplateId(event.currentTarget.value);
+              setError(null);
+            }}
+            width="full"
+            height="38px"
+            px="10px"
+            bg="goldWash"
+            borderWidth="1px"
+            borderColor="goldDim"
+            color="gold"
+            fontSize="12px"
+          >
+            <option value="" disabled>请选择地图模板</option>
+            {templates.map((template) => (
+              <option key={template.id} value={template.id}>
+                地图模板 · {template.name}
+              </option>
+            ))}
+          </chakra.select>
+        </Box>
         {error ? (
           <Text fontSize="9.5px" color="red">
             {error}
@@ -481,7 +547,7 @@ export function RouteDialog({
             !
           </Text>
           <Text fontSize="10.5px" color="gold" lineHeight="1.5">
-            路线只定义「是否启用」与「何时轮转」；线内环节在「进图路线」页按路线添加与排序。
+            新建路线时选择地图模板，路线内环节统一使用；线内环节在「进图方案」页添加。
           </Text>
         </Flex>
       </Flex>
@@ -611,7 +677,7 @@ function isAutoDelayName(name: string) {
   return /^等待 \d+ ms 后继续$/.test(name);
 }
 
-function TemplateMenu({
+export function TemplateMenu({
   templates,
   value,
   onChange,
@@ -659,7 +725,7 @@ function TemplateMenu({
             overflow="hidden"
             textOverflow="ellipsis"
           >
-            {selected ? `模板 · ${selected.name}` : '选择地图模板'}
+            {selected ? `地图模板 · ${selected.name}` : '选择地图模板'}
           </Text>
           <ChevronDown size={9} color="var(--chakra-colors-gold)" />
         </chakra.button>
@@ -715,7 +781,7 @@ function TemplateMenu({
                         overflow="hidden"
                         textOverflow="ellipsis"
                       >
-                        {template.name}
+                        地图模板 · {template.name}
                       </Text>
                       {template.isDefault ? (
                         <Text fontSize="8px" color="textFaint" flexShrink={0}>
@@ -847,6 +913,7 @@ export function StageDialog({
   stage,
   planId = '',
   templates,
+  routeTemplateId,
   onClose,
   onConfirm,
 }: {
@@ -854,6 +921,7 @@ export function StageDialog({
   stage?: Stage;
   planId?: string;
   templates?: MapTemplate[];
+  routeTemplateId?: string | null;
   onClose: () => void;
   onConfirm: (value: {
     name: string;
@@ -874,15 +942,19 @@ export function StageDialog({
   const previousHeldRef = useRef<string[]>([]);
   const recordedMouseButtonsRef = useRef<Set<number>>(new Set());
   const defaultTemplate = templates?.find((template) => template.isDefault);
-  const initialTemplate = stage?.templateId
+  const initialTemplate = routeTemplateId || (stage?.templateId
     ? templates?.some((template) => template.id === stage.templateId)
       ? stage.templateId
       : (defaultTemplate?.id ?? '')
-    : (defaultTemplate?.id ?? '');
+    : (defaultTemplate?.id ?? ''));
   const [name, setName] = useState(stage?.name ?? '新环节');
+  const nameEditedRef = useRef(false);
   const [kind, setKind] = useState<StageKind>(stage?.kind ?? 'transfer');
   const [map, setMap] = useState(stage?.mapName ?? '');
-  const [templateId, setTemplateId] = useState(initialTemplate);
+  const mapEditedRef = useRef(false);
+  const [templateId] = useState(initialTemplate);
+  const templateIdRef = useRef(initialTemplate);
+  const autoReadStartedRef = useRef(false);
   const [steps, setSteps] = useState<Step[]>(stage?.steps ?? []);
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
   const [delayEditor, setDelayEditor] = useState<{
@@ -1311,12 +1383,10 @@ export function StageDialog({
     (template) => template.id === templateId,
   );
   const templateHint = selectedTemplate
-    ? selectedTemplate.isDefault
-      ? `默认用本方案默认模板「${selectedTemplate.name}」· 可改绑`
-      : `使用模板「${selectedTemplate.name}」· 可改绑`
+    ? `路线统一使用「${selectedTemplate.name}」`
     : '请先选择地图模板';
 
-  const readCurrentMap = async () => {
+  const readCurrentMap = async (automatic = false) => {
     if (!templateId) {
       pushToast('请先选择地图模板', { tone: 'red' });
       return;
@@ -1342,7 +1412,13 @@ export function StageDialog({
       if (!result.value.trim()) {
         throw new Error(`未解析出当前地图（原始文本：${result.rawText}）`);
       }
-      setMap(result.value);
+      if (
+        templateIdRef.current === templateId &&
+        (!automatic || !mapEditedRef.current)
+      ) {
+        setMap(result.value);
+        if (mode === 'new' && !nameEditedRef.current) setName(result.value);
+      }
       pushToast(`已读取当前地图：${result.value}`);
     } catch (cause) {
       pushToast(cause instanceof Error ? cause.message : String(cause), {
@@ -1363,6 +1439,13 @@ export function StageDialog({
       }
     }
   };
+
+  useEffect(() => {
+    if (mode !== 'new' || !planId || !templateId || autoReadStartedRef.current)
+      return;
+    autoReadStartedRef.current = true;
+    void readCurrentMap(true);
+  }, [mode, planId, templateId, readCurrentMap]);
 
   const requestCoordinate = async (stepId?: string) => {
     if (inputRecordingRef.current) {
@@ -1510,7 +1593,10 @@ export function StageDialog({
                 aria-label="环节名称"
                 value={name}
                 placeholder="环节 02 · 传送 · 2 个坐标"
-                onChange={(event) => setName(event.currentTarget.value)}
+                onChange={(event) => {
+                  nameEditedRef.current = true;
+                  setName(event.currentTarget.value);
+                }}
                 flex="1"
                 minW="0"
                 bg="transparent"
@@ -1560,7 +1646,7 @@ export function StageDialog({
                 当前地图
               </Text>
               <Box flex="1" />
-              <Text fontSize="8.5px" color="textFaint" whiteSpace="nowrap">
+              <Text fontSize="11px" fontWeight="600" color="gold" whiteSpace="nowrap">
                 {templateHint}
               </Text>
               <chakra.button
@@ -1592,7 +1678,10 @@ export function StageDialog({
                 aria-label="当前地图"
                 value={map}
                 placeholder="★元素王座★"
-                onChange={(event) => setMap(event.currentTarget.value)}
+                onChange={(event) => {
+                  mapEditedRef.current = true;
+                  setMap(event.currentTarget.value);
+                }}
                 flex="1"
                 minW="0"
                 bg="transparent"
@@ -1602,11 +1691,18 @@ export function StageDialog({
                 color="textMain"
                 _focusVisible={{ outline: 'none' }}
               />
-              <TemplateMenu
-                templates={templates ?? []}
-                value={templateId}
-                onChange={setTemplateId}
-              />
+              <Text
+                fontSize="11px"
+                color="gold"
+                bg="goldWash"
+                borderWidth="1px"
+                borderColor="goldDim"
+                px="8px"
+                py="4px"
+                whiteSpace="nowrap"
+              >
+                地图模板 · {selectedTemplate?.name ?? '未选择'}
+              </Text>
             </Flex>
           </Box>
           <Flex direction="column" gap="6px">

@@ -59,10 +59,8 @@ describe('workbench redesigned cards', () => {
     expect(screen.getByText('5 步 · 待执行')).toBeInTheDocument();
     expect(screen.getByText('参数')).toBeInTheDocument();
     expect(
-      screen.getByText(
-        '步骤属于环节 02「地图循环打怪」，由 方案 › 进图路线 定义；实例只读',
-      ),
-    ).toBeInTheDocument();
+      screen.queryByText(/步骤属于环节 02「地图循环打怪」/),
+    ).toBeNull();
   });
 
   test('renders redesigned role status and event stream cards', async () => {
@@ -101,11 +99,7 @@ describe('workbench redesigned cards', () => {
 
     expect(screen.getByText('本轮环节执行')).toBeInTheDocument();
     expect(screen.getByText('4 / 4 完成 · 用时 12:06')).toBeInTheDocument();
-    expect(
-      screen.getByText(
-        '步骤属于环节 04「收尾结算」，由 方案 › 进图路线 定义；实例只读本轮结果',
-      ),
-    ).toBeInTheDocument();
+    expect(screen.queryByText(/步骤属于环节 04「收尾结算」/)).toBeNull();
     expect(screen.getByText('HUD · SETTLED')).toBeInTheDocument();
   });
 });
@@ -150,7 +144,7 @@ describe('runtime step panel mapping', () => {
       countLabel: '02 / 02 步',
       modeLabel: '路线 route-1 白天刷图 · 环节 02/02 · 顺序',
       footnote:
-        '步骤属于环节 02「地图循环打怪」，由 方案 › 进图路线 定义；实例只读',
+        '步骤属于环节 02「地图循环打怪」，由 方案 › 进图方案 定义；实例只读',
       selectedStageId: 'stage-2',
       stages: [
         {

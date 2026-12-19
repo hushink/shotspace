@@ -14,7 +14,8 @@ const NavButton = chakra('button');
 
 const navItems: { label: string; view: View }[] = [
   { label: '工作台', view: 'workbench' },
-  { label: '方案库', view: 'plans' },
+  { label: '进图方案', view: 'plans' },
+  { label: '地图模板', view: 'templates' },
   { label: '授权', view: 'authorization' },
 ];
 
@@ -70,6 +71,8 @@ export function TopBar({
       gap={{ base: '8px', lg: '34px' }}
       align="center"
       bg="ink"
+      borderBottomWidth="1px"
+      borderColor="lineSoft"
       flexShrink={0}
       userSelect="none"
       position="relative"
@@ -103,7 +106,7 @@ export function TopBar({
               onClick={() => onNavigate(item.view)}
             >
               <Text
-                fontSize={{ base: '12px', lg: '13.5px' }}
+                fontSize={{ base: '14px', lg: '15.5px' }}
                 lineHeight="20px"
                 color={active ? 'gold' : 'textSub'}
                 _hover={{ color: active ? 'gold' : 'textMain' }}
@@ -127,8 +130,8 @@ export function TopBar({
         align="center"
         gap={{ base: '0', lg: '12px' }}
         flexShrink={0}
-        width={{ base: '56px', lg: '181px' }}
-        height="16px"
+        width={{ base: '122px', lg: '247px' }}
+        height="32px"
       >
         <Flex
           align="center"
@@ -155,42 +158,53 @@ export function TopBar({
             {serviceRunning ? '运行中' : '待启用'}
           </Text>
         </Flex>
-        <Flex
-          align="center"
-          gap="7px"
-          width="56px"
-          justify="space-between"
+        <chakra.button
+          type="button"
+          role="switch"
+          aria-label="自动接管服务"
+          aria-checked={serviceRunning}
+          title="自动接管服务（急停热键 Ctrl+Alt+F12）"
+          onClick={onToggleService}
+          display="flex"
+          alignItems="center"
+          justifyContent="space-between"
+          width="122px"
+          height="32px"
+          px="9px"
+          bg={serviceRunning ? 'jadeWash' : 'goldWash'}
+          borderWidth="1px"
+          borderColor={serviceRunning ? 'jade' : 'goldDim'}
+          borderRadius="3px"
+          cursor="pointer"
           flexShrink={0}
+          _hover={{ borderColor: serviceRunning ? 'jade' : 'gold' }}
         >
-          <Text fontSize="9px" color="textFaint" whiteSpace="nowrap">
-            服务
+          <Text
+            fontSize="13px"
+            fontWeight="600"
+            color={serviceRunning ? 'jade' : 'gold'}
+            whiteSpace="nowrap"
+          >
+            {serviceRunning ? '停止服务' : '启动服务'}
           </Text>
-          <chakra.button
-            type="button"
-            role="switch"
-            aria-label="自动接管服务"
-            aria-checked={serviceRunning}
-            title="自动接管服务（急停热键 Ctrl+Alt+F12）"
-            onClick={onToggleService}
-            display="flex"
-            alignItems="center"
-            justifyContent={serviceRunning ? 'flex-end' : 'flex-start'}
-            width="30px"
-            height="16px"
+          <Flex
+            align="center"
+            justify={serviceRunning ? 'flex-end' : 'flex-start'}
+            width="32px"
+            height="18px"
             p="2px"
-            bg={serviceRunning ? 'goldDim' : 'line'}
-            borderRadius="8px"
-            cursor="pointer"
+            bg={serviceRunning ? 'jade' : 'line'}
+            borderRadius="full"
             flexShrink={0}
           >
             <Box
-              boxSize="12px"
+              boxSize="14px"
               borderRadius="full"
-              bg={serviceRunning ? 'gold' : 'textFaint'}
+              bg={serviceRunning ? 'jadeWash' : 'textFaint'}
               transition="background 120ms ease"
             />
-          </chakra.button>
-        </Flex>
+          </Flex>
+        </chakra.button>
       </Flex>
 
       <chakra.button

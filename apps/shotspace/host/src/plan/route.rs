@@ -53,6 +53,9 @@ pub struct Route {
     pub name: String,
     /// 是否启用；关闭后不参与轮转。
     pub enabled: bool,
+    /// 本路线所有环节共用的地图模板。
+    #[serde(default)]
+    pub template_id: Option<TemplateId>,
     /// 生效时段；留空表示不限时段。
     pub time_window: Option<TimeWindow>,
     /// 环节从属于路线，`Vec` 顺序即线内执行顺序。
@@ -83,6 +86,11 @@ impl Route {
                 field: "路线",
                 max: super::ROUTE_NAME_MAX_CHARS,
             });
+        }
+        if let Some(template_id) = &self.template_id
+            && !known_templates.contains(template_id)
+        {
+            return Err(PlanError::TemplateNotFound(template_id.0.clone()));
         }
 
         let mut stage_ids = HashSet::new();

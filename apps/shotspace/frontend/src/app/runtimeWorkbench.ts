@@ -56,6 +56,8 @@ export interface WorkbenchHud {
 export interface WorkbenchStatusMetrics {
   stage: string;
   route: string;
+  routeId: string | null;
+  routeName: string;
   steps: string;
   stageProgress: string;
   elapsed: string;
@@ -340,6 +342,7 @@ function toInstanceSummary(
   runtime: RuntimeInstanceStatus,
   plan: Plan | undefined,
   serviceRunning: boolean,
+  observedMapName?: string,
 ): InstanceSummary {
   const status: InstanceStatus =
     runtime.state === 'abnormal'
@@ -360,6 +363,7 @@ function toInstanceSummary(
   return {
     id: runtime.id,
     name,
+    mapName: observedMapName || stage?.mapName || '地图识别中',
     account,
     status,
     server: runtime.fingerprint.slice(0, 8),
@@ -382,7 +386,7 @@ function liveStatus(status: RuntimeStatus): {
       return { label: 'STARTING', tone: 'amber' };
     case 'pausing':
     case 'paused':
-      return { label: 'PAUSED', tone: 'amber' };
+      return { label: '已暂停', tone: 'amber' };
     case 'stopping':
     case 'stopped':
       return { label: 'STOPPED', tone: 'amber' };
@@ -402,8 +406,17 @@ export function buildRuntimeWorkbenchView(
     status.instances.find((instance) => instance.id === data.selectedId) ??
     status.instances[0];
   const planFor = (planId: string) => plans.find((plan) => plan.id === planId);
+  const observedMapName =
+    snapshot?.values.currentMap?.kind === 'text'
+      ? snapshot.values.currentMap.value
+      : undefined;
   const instances = status.instances.map((runtime) =>
-    toInstanceSummary(runtime, planFor(runtime.planId), serviceRunning),
+    toInstanceSummary(
+      runtime,
+      planFor(runtime.planId),
+      serviceRunning,
+      runtime.id === selectedRuntime?.id ? observedMapName : undefined,
+    ),
   );
   const plan = selectedRuntime ? planFor(selectedRuntime.planId) : undefined;
   const progress = selectedRuntime?.progress ?? null;
@@ -481,7 +494,7 @@ export function buildRuntimeWorkbenchView(
     plan?.routePlan.rotation.mode,
   )}`;
   const stepFootnote = panelStage
-    ? `步骤属于环节 ${pad2(panelStageOrdinal)}「${panelStage.name}」，由 方案 › 进图路线 定义；实例只读`
+    ? `步骤属于环节 ${pad2(panelStageOrdinal)}「${panelStage.name}」，由 方案 › 进图方案 定义；实例只读`
     : '尚未绑定环节，等待运行时扫描后展示步骤';
   const stepsBefore =
     route && stageIndex > 0
@@ -525,6 +538,8 @@ export function buildRuntimeWorkbenchView(
     status: {
       stage: stage?.name ?? '—',
       route: route ? `${route.id} · ${route.name}` : '—',
+      routeId: route?.id ?? null,
+      routeName: route?.name ?? '待选择路线',
       steps: `${pad2(routeCompletedSteps)} / ${pad2(routeTotalSteps)}`,
       stageProgress:
         stagesCount > 0 && stageOrdinal > 0
@@ -540,7 +555,7 @@ export function buildRuntimeWorkbenchView(
         : '路线 — · 环节 00/00',
       stepsLabel: `${pad2(routeCompletedSteps)} / ${pad2(routeTotalSteps)} 步`,
       subtitle: `${instances.length} 个实例 · ${plan ? `方案 ${plan.name}` : '无方案'} · ${routeRows.length} 条路线 · ${counts.running} 运行中 · ${counts.waiting} 待运行 · ${counts.abnormal} 异常`,
-      sidebarFooter: `INSTANCES ${status.state.toUpperCase()} · ${counts.running} 运行 · ${counts.waiting} 待运行 · ${counts.abnormal} 异常`,
+      sidebarFooter: `INSTANCES · ${counts.running} 运行 · ${counts.waiting} 待运行 · ${counts.abnormal} 异常`,
       roundText:
         progress && route
           ? `第 ${pad2(progress.round)} 轮 · 路线 ${route.id} ${route.name} · 环节 ${pad2(stageOrdinal)}/${pad2(stagesCount)} · 步骤 ${pad2(routeCompletedSteps)}/${pad2(routeTotalSteps)}`

@@ -27,8 +27,8 @@ export const planApi = {
   loadLibrary: () =>
     invoke<PlanLibrary>('load_plan_library').then((result) => result.plans),
   loadPlan: (id: string) => invoke<Plan | null>('load_plan', { id }),
-  createPlan: (id: string, name: string) =>
-    invoke<Plan>('create_plan', { id, name }),
+  createPlan: (id: string, name: string, templateIds: string[] = []) =>
+    invoke<Plan>('create_plan', { id, name, templateIds }),
   savePlan: (plan: Plan) => invoke<Plan>('save_plan', { plan }),
   deletePlan: (id: string) => invoke<boolean>('delete_plan', { id }),
   updatePlanMeta: (id: string, name: string, enabled: boolean) =>
@@ -75,6 +75,14 @@ export const planApi = {
     invoke<void>('save_template', { id, template }),
   deleteTemplate: (id: string, templateId: string) =>
     invoke<void>('delete_template', { id, templateId }),
+  loadGlobalTemplates: () =>
+    invoke<MapTemplate[]>('load_global_templates'),
+  saveGlobalTemplate: (template: MapTemplate) =>
+    invoke<void>('save_global_template', { template }),
+  deleteGlobalTemplate: (templateId: string) =>
+    invoke<void>('delete_global_template', { templateId }),
+  setPlanTemplates: (id: string, templateIds: string[]) =>
+    invoke<void>('set_plan_templates', { id, templateIds }),
   chooseTemplateImage: () =>
     invoke<TemplateImageInfo | null>('choose_template_image'),
   readTemplateImage: (name: string) =>

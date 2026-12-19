@@ -8,6 +8,7 @@ import {
   parseColor,
   Text,
 } from '@chakra-ui/react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Check,
   ChevronDown,
@@ -22,18 +23,20 @@ import {
 import { type ReactElement, useEffect, useRef, useState } from 'react';
 import { parseOptionsByType } from '../../app/parseOptions';
 import { planApi } from '../../app/planApi';
+import { globalTemplatesQuery, planLibraryQuery } from '../../app/planQueries';
 import type {
   BooleanParseRule,
   BooleanRecognitionMethod,
   MapTemplate,
   NumberParseRule,
+  Plan,
   RecognitionConfig,
   RecognitionItemId,
   RecognitionTestResult,
   Rect,
   TextParseRule,
 } from '../../app/planTypes';
-import { usePlanWorkspace } from '../../app/planWorkspace';
+import { PlanWorkspaceContext, usePlanWorkspace } from '../../app/planWorkspace';
 import {
   COLOR_PICK_RESULT_EVENT,
   type ColorPickResult,
@@ -668,7 +671,7 @@ function ParseTextField({
 }) {
   return (
     <Flex align="center" gap="10px" height="23px">
-      <Text width="64px" flexShrink={0} fontSize="9.5px" color="textFaint">
+      <Text width="64px" flexShrink={0} fontSize="11px" color="textFaint">
         {label}
       </Text>
       <chakra.input
@@ -685,7 +688,7 @@ function ParseTextField({
         borderRadius="0"
         px="9px"
         fontFamily="mono"
-        fontSize="10px"
+        fontSize="11px"
         color="textMain"
         _disabled={{ color: 'textFaint' }}
         _focusVisible={{ outline: '1px solid', outlineColor: 'goldDim' }}
@@ -709,7 +712,7 @@ function ParseNumberField({
   useEffect(() => setText(String(value)), [value]);
   return (
     <Flex align="center" gap="10px" height="23px">
-      <Text width="64px" flexShrink={0} fontSize="9.5px" color="textFaint">
+      <Text width="64px" flexShrink={0} fontSize="11px" color="textFaint">
         {label}
       </Text>
       <chakra.input
@@ -739,7 +742,7 @@ function ParseNumberField({
         borderRadius="0"
         px="9px"
         fontFamily="mono"
-        fontSize="10px"
+        fontSize="11px"
         color="textMain"
         _focusVisible={{ outline: '1px solid', outlineColor: 'goldDim' }}
       />
@@ -760,12 +763,12 @@ function ParseSwitchRow({
 }) {
   return (
     <Flex align="center" gap="10px" height="23px">
-      <Text width="64px" flexShrink={0} fontSize="9.5px" color="textFaint">
+      <Text width="64px" flexShrink={0} fontSize="11px" color="textFaint">
         {label}
       </Text>
       <Switch checked={checked} onChange={onChange} label={label} />
       {hint ? (
-        <Text fontSize="8.5px" color="textFaint">
+        <Text fontSize="10px" color="textFaint">
           {hint}
         </Text>
       ) : null}
@@ -788,7 +791,7 @@ function ParseTestRow({
 }) {
   return (
     <Flex align="center" gap="10px" height="23px">
-      <Text width="64px" flexShrink={0} fontSize="9.5px" color="textFaint">
+      <Text width="64px" flexShrink={0} fontSize="11px" color="textFaint">
         测试值
       </Text>
       <Flex
@@ -815,7 +818,7 @@ function ParseTestRow({
           border="none"
           p="0"
           fontFamily="mono"
-          fontSize="10px"
+          fontSize="11px"
           color="textMain"
           _disabled={{ color: 'textFaint' }}
           _focusVisible={{ outline: 'none' }}
@@ -828,7 +831,7 @@ function ParseTestRow({
           bg="transparent"
           border="none"
           p="0"
-          fontSize="8.5px"
+          fontSize="10px"
           color={disabled ? 'textFaint' : 'gold'}
           flexShrink={0}
           cursor={disabled ? 'default' : 'pointer'}
@@ -851,7 +854,7 @@ function ParseResultRow({ result }: { result: ParseSpec['result'] }) {
       borderColor="lineSoft"
       p="7px 10px"
     >
-      <Text fontSize="8.5px" lineHeight="12px" color="textFaint">
+      <Text fontSize="10px" lineHeight="13px" color="textFaint">
         得到
       </Text>
       <MonoText fontSize="11px" lineHeight="15px" color={result.tone}>
@@ -859,8 +862,8 @@ function ParseResultRow({ result }: { result: ParseSpec['result'] }) {
       </MonoText>
       <Box flex="1" />
       <Text
-        fontSize="8.5px"
-        lineHeight="12px"
+        fontSize="10px"
+        lineHeight="13px"
         color={result.tone}
         textAlign="right"
       >
@@ -1986,7 +1989,8 @@ function DetailPanel({
   return (
     <Flex
       direction="column"
-      width={{ base: '100%', lg: '724px' }}
+      width={{ base: '100%', md: 'auto', lg: '724px' }}
+      flex={{ base: 'none', md: '1', lg: 'none' }}
       minW="0"
       height={{ base: 'auto', lg: '503px' }}
       bg="panel"
@@ -2004,12 +2008,12 @@ function DetailPanel({
         borderColor="lineSoft"
         flexShrink={0}
       >
-        <Text as="h2" fontSize="13px" color="textMain">
+        <Text as="h2" fontSize="15px" fontWeight="600" color="textMain">
           {item.label}
         </Text>
         <Tag>{item.required ? '必录数据项' : '可选数据项'}</Tag>
         <Box flex="1" />
-        <Text fontSize="9px" color="textFaint">
+        <Text fontSize="10.5px" color="textFaint">
           来源 · {item.source}
         </Text>
       </Flex>
@@ -2029,7 +2033,7 @@ function DetailPanel({
         <Flex align="center" wrap="wrap" gap="8px" minH="24px" flexShrink={0}>
           <Text
             width="56px"
-            fontSize="8.5px"
+            fontSize="10.5px"
             color="textFaint"
             letterSpacing="0.8px"
           >
@@ -2044,7 +2048,7 @@ function DetailPanel({
         <Flex align="center" wrap="wrap" gap="8px" minH="24px" flexShrink={0}>
           <Text
             width="56px"
-            fontSize="8.5px"
+            fontSize="10.5px"
             color="textFaint"
             letterSpacing="0.8px"
           >
@@ -2107,7 +2111,7 @@ function DetailPanel({
           borderColor="line"
           px="10px"
         >
-          <Text width="56px" fontSize="8.5px" color="textFaint">
+          <Text width="56px" fontSize="10.5px" color="textFaint">
             区域 · ROI
           </Text>
           <Crosshair size={11} color="var(--chakra-colors-gold)" />
@@ -2115,11 +2119,11 @@ function DetailPanel({
             {draft.roi ? roiLabel(draft.roi) : item.roi}
           </MonoText>
           <Box flex="1" />
-          <Text fontSize="8.5px" color="textFaint">
+          <Text fontSize="10px" color="textFaint">
             仅可叠层圈选 · 存为左上基点
           </Text>
-          <KButton size="xs" onClick={onRequestRoi}>
-            <Scan size={9} />
+          <KButton size="sm" variant="primary" fontWeight="700" onClick={onRequestRoi}>
+            <Scan size={12} />
             在实例窗口圈选
           </KButton>
         </Flex>
@@ -2145,13 +2149,13 @@ function DetailPanel({
         borderTopWidth="1px"
         borderColor="lineSoft"
         flexShrink={0}
-        position={{ base: 'fixed', lg: 'static' }}
-        bottom={{ base: '0', lg: 'auto' }}
-        left={{ base: '0', lg: 'auto' }}
-        width={{ base: '100%', lg: 'auto' }}
+        position={{ base: 'fixed', md: 'static' }}
+        bottom={{ base: '0', md: 'auto' }}
+        left={{ base: '0', md: 'auto' }}
+        width={{ base: '100%', md: 'auto' }}
         bg="panel"
-        zIndex={{ base: '20', lg: 'auto' }}
-        boxShadow={{ base: '0 -8px 24px rgba(0, 0, 0, 0.35)', lg: 'none' }}
+        zIndex={{ base: '20', md: 'auto' }}
+        boxShadow={{ base: '0 -8px 24px rgba(0, 0, 0, 0.35)', md: 'none' }}
       >
         <KButton size="sm" disabled={testing} onClick={onTest}>
           {testing ? '识别中…' : '测试识别'}
@@ -2167,7 +2171,15 @@ function DetailPanel({
 
 export function TemplatesSection() {
   const { pushToast } = useToast();
-  const { plan, run } = usePlanWorkspace();
+  const { plan: boundPlan, run: workspaceRun } = usePlanWorkspace();
+  const queryClient = useQueryClient();
+  const { data: globalTemplates = [] } = useQuery(globalTemplatesQuery);
+  const plan = { ...boundPlan, mapTemplates: globalTemplates };
+  const run = async (action: () => Promise<unknown>, success: string) => {
+    const saved = await workspaceRun(action, success);
+    if (saved) await queryClient.invalidateQueries({ queryKey: ['globalTemplates'] });
+    return saved;
+  };
   const defaultTemplate = plan.mapTemplates.find(
     (template) => template.isDefault,
   );
@@ -2540,7 +2552,7 @@ export function TemplatesSection() {
       built.config,
     );
     void run(
-      () => planApi.saveTemplate(plan.id, nextTemplate),
+      () => planApi.saveGlobalTemplate(nextTemplate),
       '识别规则已保存',
     );
   };
@@ -2605,7 +2617,7 @@ export function TemplatesSection() {
       if (!model) return;
       void run(
         () =>
-          planApi.saveTemplate(plan.id, {
+          planApi.saveGlobalTemplate({
             ...model,
             isDefault: !model.isDefault,
           }),
@@ -2625,7 +2637,7 @@ export function TemplatesSection() {
       height={{ base: 'auto', lg: '646px' }}
       minW="0"
       flexShrink={0}
-      pb={{ base: '60px', lg: '0' }}
+      pb={{ base: '60px', md: '0' }}
     >
       <Flex
         align="center"
@@ -2702,15 +2714,25 @@ export function TemplatesSection() {
           display="flex"
           alignItems="center"
           justifyContent="center"
-          boxSize={{ base: '36px', lg: '46px' }}
+          gap="8px"
+          minW={{ base: '130px', lg: '154px' }}
+          height={{ base: '36px', lg: '46px' }}
+          px="14px"
           flexShrink={0}
-          aria-label="新建模板"
+          aria-label="新建地图模板"
+          bg="goldWash"
           borderWidth="1px"
-          borderColor="line"
+          borderColor="gold"
+          borderRadius="3px"
+          color="gold"
+          fontSize="13px"
+          fontWeight="700"
           cursor="pointer"
+          _hover={{ bg: 'panelHi', borderColor: 'gold' }}
           onClick={() => setDialog({ type: 'create' })}
         >
-          <Plus size={12} color="var(--chakra-colors-gold)" />
+          <Plus size={17} color="var(--chakra-colors-gold)" />
+          新建地图模板
         </chakra.button>
         <Flex
           align="center"
@@ -2754,19 +2776,22 @@ export function TemplatesSection() {
       <Flex
         gap={{ base: '8px', lg: '12px' }}
         height={{ base: 'auto', lg: '503px' }}
-        direction={{ base: 'column', lg: 'row' }}
+        direction={{ base: 'column', md: 'row' }}
         minW="0"
         flexShrink={0}
       >
         <Flex
-          width={{ base: '100%', lg: '320px' }}
-          height={{ base: '120px', lg: '503px' }}
+          width={{ base: '100%', md: '208px', lg: '320px' }}
+          height={{ base: 'auto', lg: '503px' }}
           direction="column"
           bg="panel"
           borderWidth="1px"
           borderColor="line"
           flexShrink={0}
-          overflow="hidden"
+          overflow="visible"
+          position={{ base: 'static', md: 'sticky', lg: 'static' }}
+          top={{ base: 'auto', md: '8px', lg: 'auto' }}
+          alignSelf={{ base: 'stretch', md: 'flex-start', lg: 'stretch' }}
         >
           <Flex
             align="center"
@@ -2776,17 +2801,17 @@ export function TemplatesSection() {
             borderBottomWidth="1px"
             borderColor="lineSoft"
           >
-            <Text fontSize="11.5px" color="textMain">
+            <Text fontSize="14px" fontWeight="600" color="textMain">
               识别项
             </Text>
             <Box flex="1" />
-            <MonoText fontSize="9px" color="textFaint">
+            <MonoText fontSize="10.5px" color="textFaint">
               {recognitionItemOrder.length} 项
             </MonoText>
           </Flex>
-          <Box flex="1" overflowY="auto">
+          <Box flex="1">
             <Flex align="center" height="22px" px="14px">
-              <Text fontSize="8.5px" color="textFaint">
+              <Text fontSize="10px" color="textFaint">
                 必录 · 4
               </Text>
             </Flex>
@@ -2808,7 +2833,7 @@ export function TemplatesSection() {
                 >
                   <MonoText
                     width="24px"
-                    fontSize="8.5px"
+                    fontSize="10px"
                     color={selectedItemId === item.id ? 'gold' : 'textFaint'}
                   >
                     {String(recognitionItems.indexOf(item) + 1).padStart(
@@ -2819,7 +2844,7 @@ export function TemplatesSection() {
                   <Text
                     flex="1"
                     textAlign="left"
-                    fontSize="11px"
+                    fontSize="12.5px"
                     color={selectedItemId === item.id ? 'textMain' : 'textSub'}
                     truncate
                   >
@@ -2828,7 +2853,7 @@ export function TemplatesSection() {
                   <Text
                     width="32px"
                     textAlign="right"
-                    fontSize="8.5px"
+                    fontSize="10px"
                     color="textFaint"
                   >
                     {typeLabel[item.type]}
@@ -2839,7 +2864,7 @@ export function TemplatesSection() {
                 </ItemButton>
               ))}
             <Flex align="center" height="22px" px="14px">
-              <Text fontSize="8.5px" color="textFaint">
+              <Text fontSize="10px" color="textFaint">
                 可选 · 12
               </Text>
             </Flex>
@@ -2861,7 +2886,7 @@ export function TemplatesSection() {
                 >
                   <MonoText
                     width="24px"
-                    fontSize="8.5px"
+                    fontSize="10px"
                     color={selectedItemId === item.id ? 'gold' : 'textFaint'}
                   >
                     {String(recognitionItems.indexOf(item) + 1).padStart(
@@ -2872,7 +2897,7 @@ export function TemplatesSection() {
                   <Text
                     flex="1"
                     textAlign="left"
-                    fontSize="11px"
+                    fontSize="12.5px"
                     color={selectedItemId === item.id ? 'textMain' : 'textSub'}
                     truncate
                   >
@@ -2881,7 +2906,7 @@ export function TemplatesSection() {
                   <Text
                     width="32px"
                     textAlign="right"
-                    fontSize="8.5px"
+                    fontSize="10px"
                     color="textFaint"
                   >
                     {typeLabel[item.type]}
@@ -2939,7 +2964,7 @@ export function TemplatesSection() {
               disabledItems: [],
             };
             void run(
-              () => planApi.saveTemplate(plan.id, template),
+              () => planApi.saveGlobalTemplate(template),
               '模板已创建',
             ).then((saved) => {
               if (saved) setSelectedTemplate(template.id);
@@ -2949,7 +2974,7 @@ export function TemplatesSection() {
           if (!model) return;
           if (type === 'rename') {
             void run(
-              () => planApi.saveTemplate(plan.id, { ...model, name }),
+              () => planApi.saveGlobalTemplate({ ...model, name }),
               `已重命名为「${name}」`,
             );
             return;
@@ -2965,7 +2990,7 @@ export function TemplatesSection() {
               })),
             };
             void run(
-              () => planApi.saveTemplate(plan.id, copy),
+              () => planApi.saveGlobalTemplate(copy),
               `已复制模板「${name}」`,
             ).then((saved) => {
               if (saved) setSelectedTemplate(copy.id);
@@ -2974,7 +2999,7 @@ export function TemplatesSection() {
           }
           if (type === 'delete') {
             void run(
-              () => planApi.deleteTemplate(plan.id, model.id),
+              () => planApi.deleteGlobalTemplate(model.id),
               `已删除模板「${name}」`,
             );
           }
@@ -3001,5 +3026,62 @@ export function TemplatesSection() {
         </Modal>
       ) : null}
     </Flex>
+  );
+}
+
+export function GlobalTemplatesPage() {
+  const { pushToast } = useToast();
+  const queryClient = useQueryClient();
+  const { data: plans = [] } = useQuery(planLibraryQuery);
+  const [selectedPlanId, setSelectedPlanId] = useState('');
+  const boundPlan = plans.find((item) => item.id === selectedPlanId) ?? plans[0];
+  const plan = boundPlan ?? ({ id: '', mapTemplates: [] } as unknown as Plan);
+  const refresh = async () => {
+    await queryClient.invalidateQueries({ queryKey: ['plans'] });
+  };
+  const run = async (action: () => Promise<unknown>, success: string) => {
+    try {
+      await action();
+      pushToast(success);
+      await refresh();
+      return true;
+    } catch (error) {
+      pushToast(error instanceof Error ? error.message : String(error), { tone: 'red' });
+      return false;
+    }
+  };
+  return (
+    <PlanWorkspaceContext.Provider value={{
+      plan,
+      planId: plan.id,
+      ordinal: 1,
+      refresh,
+      run,
+      toastError: (message) => pushToast(message, { tone: 'red' }),
+    }}>
+      <Flex direction="column" flex="1" minW="0" minH="0" p={{ base: '14px', lg: '26px 36px' }} gap="14px" overflowY="auto">
+        <Flex align="center" gap="12px" flexWrap="wrap">
+          <Box flex="1" minW="220px">
+            <Text fontSize="10px" color="gold" letterSpacing="1.5px">MAP TEMPLATES</Text>
+            <Text as="h1" fontFamily="heading" fontSize="25px" color="textMain">地图模板</Text>
+            <Text fontSize="11px" color="textSub">可配置多个模板，进图方案的每个环节可选择不同模板。</Text>
+          </Box>
+          <Flex align="center" gap="7px">
+            <Text fontSize="10px" color="textFaint">识别测试窗口</Text>
+            <chakra.select
+              aria-label="识别测试窗口所属方案"
+              value={boundPlan?.id ?? ''}
+              onChange={(event) => setSelectedPlanId(event.currentTarget.value)}
+              bg="inkRaise" borderWidth="1px" borderColor="line" color="textMain"
+              fontSize="11px" px="8px" height="30px" minW="125px"
+            >
+              {plans.length === 0 ? <option value="">暂无方案</option> : null}
+              {plans.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </chakra.select>
+          </Flex>
+        </Flex>
+        <TemplatesSection />
+      </Flex>
+    </PlanWorkspaceContext.Provider>
   );
 }

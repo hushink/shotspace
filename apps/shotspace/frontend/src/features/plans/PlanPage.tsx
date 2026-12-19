@@ -26,7 +26,7 @@ import {
 } from 'lucide-react';
 import { Fragment, useEffect, useState } from 'react';
 import { planApi } from '../../app/planApi';
-import { planLibraryQuery, planQuery } from '../../app/planQueries';
+import { globalTemplatesQuery, planLibraryQuery, planQuery } from '../../app/planQueries';
 import type {
   MatchCondition,
   MatchField,
@@ -59,7 +59,6 @@ import {
   TextField,
 } from '../../components/ui/Primitives';
 import { useToast } from '../../components/ui/Toast';
-import { TemplatesSection } from '../templates/TemplatesPage';
 import {
   type PlanCopyOptions,
   PlanDialog,
@@ -113,7 +112,7 @@ const libraryComposition = [
   },
   {
     icon: <RouteIcon size={12} color="var(--chakra-colors-gold-dim)" />,
-    name: '进图路线',
+    name: '进图方案',
     description: '路线按顺序轮转 · 线内固定',
   },
 ];
@@ -138,7 +137,7 @@ function PlanLibraryEmptyState({
         path="工作台 / 方案库 · PLAN LIBRARY"
         title="方案库"
         note={`${planCount} 个方案`}
-        subtitle="一个方案绑定 1 个游戏窗口，保存进图路线与匹配规则"
+        subtitle="一个方案绑定 1 个游戏窗口，保存进图方案与匹配规则"
         actions={
           <KButton size="lg" variant="primary" onClick={onNew}>
             <Plus size={12} />
@@ -190,7 +189,7 @@ function PlanLibraryEmptyState({
           textAlign="center"
         >
           方案是助手的基本单位：一个方案绑定 1
-          个游戏窗口，并保存它的进图路线与匹配规则。新建后第一步就是绑定窗口。
+          个游戏窗口，并保存它的进图方案与匹配规则。新建后第一步就是绑定窗口。
         </Text>
         <KButton size="xl" variant="primary" onClick={onNew}>
           <Plus size={13} />
@@ -273,17 +272,18 @@ function rotationModeFromLabel(label: string): RouteRotationMode {
 
 const tabs: { value: PlanSection; label: string }[] = [
   { value: 'binding', label: '窗口绑定' },
-  { value: 'templates', label: '地图模板' },
-  { value: 'routes', label: '进图路线' },
+  { value: 'routes', label: '进图方案' },
 ];
 
 function PlanSwitch({
   compact = false,
+  prominent = false,
   hint = '默认开启 · 关闭后不参与运行',
   checked = true,
   onChange,
 }: {
   compact?: boolean;
+  prominent?: boolean;
   hint?: string;
   checked?: boolean;
   onChange?: (checked: boolean) => void;
@@ -291,26 +291,48 @@ function PlanSwitch({
   const [internal, setInternal] = useState(checked);
   const value = checked ?? internal;
   return (
-    <Flex align="center" gap="9px">
-      <Dot tone="gold" />
+    <Flex
+      align="center"
+      gap={prominent ? '15px' : '9px'}
+      minH={prominent ? '52px' : undefined}
+      px={prominent ? '15px' : undefined}
+      py={prominent ? '7px' : undefined}
+      bg={prominent ? 'goldWash' : undefined}
+      borderWidth={prominent ? '1px' : undefined}
+      borderColor={prominent ? 'goldDim' : undefined}
+      borderRadius={prominent ? '4px' : undefined}
+      boxShadow={prominent ? '0 0 0 2px rgba(203, 161, 88, 0.12)' : undefined}
+    >
+      <Dot tone={value ? 'gold' : 'faint'} size={prominent ? '9px' : '5px'} />
       <Flex direction="column" gap="2px">
-        <Text fontSize="10.5px" color="textSub" whiteSpace="nowrap">
+        <Text
+          fontSize={prominent ? '14px' : '10.5px'}
+          fontWeight={prominent ? '700' : undefined}
+          color={prominent ? 'textMain' : 'textSub'}
+          whiteSpace="nowrap"
+        >
           方案启用
         </Text>
         {compact ? null : (
-          <Text fontSize="8.5px" color="textFaint" whiteSpace="nowrap">
-            {hint}
+          <Text
+            fontSize={prominent ? '10px' : '8.5px'}
+            color={prominent && value ? 'gold' : 'textFaint'}
+            whiteSpace="nowrap"
+          >
+            {prominent ? (value ? '已启用 · 参与运行' : '已关闭 · 不参与运行') : hint}
           </Text>
         )}
       </Flex>
-      <Switch
-        checked={value}
-        onChange={(next) => {
-          if (onChange) onChange(next);
-          else setInternal(next);
-        }}
-        label="方案启用"
-      />
+      <Box transform={prominent ? 'scale(1.3)' : undefined} transformOrigin="center">
+        <Switch
+          checked={value}
+          onChange={(next) => {
+            if (onChange) onChange(next);
+            else setInternal(next);
+          }}
+          label="方案启用"
+        />
+      </Box>
     </Flex>
   );
 }
@@ -357,7 +379,7 @@ function PlanSidebar({
         <Flex align="center" gap="8px">
           <GoldRule height="13px" />
           <Text fontSize="13.5px" color="textMain" lineHeight="20px">
-            方案库
+            方案
           </Text>
         </Flex>
         <Flex align="center" gap="12px">
@@ -608,13 +630,9 @@ const sectionMeta: Record<
     path: '方案 / {plan} / 窗口绑定 / 匹配规则',
     title: '匹配规则',
   },
-  templates: {
-    path: '方案 / {plan} / 地图模板 · MAP ROI',
-    title: '地图模板',
-  },
   routes: {
-    path: '方案 / {plan} / 进图路线 · ROUTES × STAGES',
-    title: '进图路线',
+    path: '方案 / {plan} / 进图方案 · ROUTES × STAGES',
+    title: '进图方案',
   },
 };
 
@@ -728,8 +746,8 @@ function BindingSection({
   return (
     <Flex
       direction="column"
-      gap={{ base: '10px', lg: '16px' }}
-      height={{ base: 'auto', lg: '646px' }}
+      gap={{ base: '10px', lg: '12px' }}
+      height="auto"
       flexShrink={0}
       minW="0"
     >
@@ -783,7 +801,7 @@ function BindingSection({
           匹配规则 →
         </KButton>
         <KButton size="lg" onClick={() => onNavigate('routes')}>
-          进图路线 →
+          进图方案 →
         </KButton>
       </Flex>
 
@@ -828,7 +846,7 @@ function BindingSection({
             </KButton>
           </Flex>
           <Flex align="center" gap="10px" mt="14px">
-            {['绑定窗口', '添加进图路线', '启动方案'].map((label, index) => (
+            {['绑定窗口', '添加进图方案', '启动方案'].map((label, index) => (
               <Fragment key={label}>
                 <Flex align="center" gap="7px">
                   <MonoText fontSize="9px" color="gold">
@@ -849,8 +867,7 @@ function BindingSection({
         </Panel>
       ) : (
         <Panel
-          flex="1"
-          minH={{ base: '180px', lg: '0' }}
+          flexShrink={0}
           display="flex"
           flexDirection="column"
           minW="0"
@@ -916,7 +933,7 @@ function BindingSection({
             ))}
           </Flex>
 
-          <Box flex="1" minH="0" overflowY="auto">
+          <Box maxH="260px" overflowY="auto">
             {scanLoading && !scanData ? (
               <Flex align="center" justify="center" height="140px">
                 <Text fontSize="10.5px" color="textSub">
@@ -1101,22 +1118,32 @@ function BindingSection({
 
       <Flex
         direction={{ base: 'column', lg: 'row' }}
-        gap="16px"
-        height={{ base: 'auto', lg: '79px' }}
+        gap="10px"
+        height="auto"
         flexShrink={0}
         minW="0"
       >
-        <Panel width={{ base: '100%', lg: '520px' }} px="16px" py="12px">
+        <Panel
+          width={{ base: '100%', lg: '520px' }}
+          px="16px"
+          py="12px"
+          bg="goldWash"
+          borderWidth="1px"
+          borderColor="goldDim"
+        >
           <Flex justify="space-between" align="center">
-            <Text fontSize="11.5px" color="textSub">
+            <Flex align="center" gap="8px">
+              <RouteIcon size={16} color="#C8A469" />
+              <Text fontSize="15px" fontWeight="700" color="gold">
               路线间轮转
-            </Text>
+              </Text>
+            </Flex>
             <Text fontSize="9px" color="textFaint">
               ROTATE · 一条路线完成后切换
             </Text>
           </Flex>
-          <Flex align="center" height="30px" mt="8px" bg="ink" px="12px">
-            <Text fontSize="11.5px" color="gold">
+          <Flex align="center" minH="32px" mt="8px" bg="ink" px="12px">
+            <Text fontSize="12.5px" fontWeight="700" color="textMain">
               {rotationLabel} · {rotation.loopForever ? '无限循环' : '单轮'}
             </Text>
             <Box flex="1" />
@@ -1126,7 +1153,7 @@ function BindingSection({
               cursor="pointer"
               onClick={() => onNavigate('routes')}
             >
-              在进图路线修改 →
+              在进图方案修改 →
             </Text>
           </Flex>
         </Panel>
@@ -1965,6 +1992,7 @@ function RoutesSection({
   onSectionChange: (section: PlanSection) => void;
 }) {
   const { plan, run, toastError } = usePlanWorkspace();
+  const { data: availableTemplates = [] } = useQuery(globalTemplatesQuery);
   const routes = plan.routePlan?.routes ?? [];
   const rotation = plan.routePlan?.rotation ?? {
     mode: 'sequential' as const,
@@ -2025,7 +2053,7 @@ function RoutesSection({
       >
         <Box>
           <Eyebrow display={{ base: 'none', lg: 'block' }}>
-            方案 / {plan.name} / 进图路线 · ROUTES × STAGES
+            方案 / {plan.name} / 进图方案 · ROUTES × STAGES
           </Eyebrow>
           <Flex align="flex-end" gap="12px" mt={{ base: '0', lg: '9px' }}>
             <Text
@@ -2036,7 +2064,7 @@ function RoutesSection({
               color="textMain"
               lineHeight={{ base: '28px', lg: '43px' }}
             >
-              进图路线
+              进图方案
             </Text>
             <Text fontSize="10px" color="textFaint" pb="6px">
               {routes.length} 条路线 · {stageCount} 个环节
@@ -2055,6 +2083,7 @@ function RoutesSection({
         </Box>
         <Flex gap="9px" align="center" pb="3px" flexWrap="wrap">
           <PlanSwitch
+            prominent
             checked={plan.enabled}
             onChange={(next) => {
               void run(
@@ -2076,10 +2105,16 @@ function RoutesSection({
             </Text>
           </Flex>
           <KButton
-            size="lg"
+            size="hero"
             variant="primary"
+            minW="154px"
+            fontSize="15px"
+            fontWeight="700"
+            borderRadius="4px"
+            boxShadow="0 0 0 2px rgba(203, 161, 88, 0.3), 0 8px 20px rgba(0, 0, 0, 0.24)"
             onClick={() => setRouteDialog({ mode: 'new' })}
           >
+            <Plus size={20} strokeWidth={3} />
             新建路线
           </KButton>
         </Flex>
@@ -2094,8 +2129,8 @@ function RoutesSection({
       <Flex
         direction="column"
         gap={{ base: '10px', lg: '20px' }}
-        height={{ base: 'auto', lg: '646px' }}
-        flexShrink={0}
+        flex="1"
+        minH="0"
         minW="0"
       >
         <Flex
@@ -2185,8 +2220,8 @@ function RoutesSection({
         </Flex>
 
         <Panel
-          height={{ base: 'min(360px, calc(100vh - 260px))', lg: '601px' }}
-          flexShrink={0}
+          flex="1"
+          minH={{ base: '360px', md: '0' }}
           display="flex"
           flexDirection="column"
           overflowX={{ base: 'hidden', lg: 'auto' }}
@@ -2206,7 +2241,7 @@ function RoutesSection({
               路线与环节
             </Text>
             <Text fontSize="10px" color="textFaint">
-              4 条 · 10 个环节
+              {routes.length} 条 · {stageCount} 个环节
             </Text>
             <Box flex="1" />
             <Text fontSize="9px" color="textFaint">
@@ -2230,6 +2265,7 @@ function RoutesSection({
               ['名称', '240px'],
               ['步骤', '64px'],
               ['目标地图', '200px'],
+              ['地图模板', '170px'],
             ].map(([label, width]) => (
               <Text
                 key={label}
@@ -2265,7 +2301,7 @@ function RoutesSection({
               >
                 <GoldRule height="18px" />
                 <Text fontSize="19px" fontFamily="heading" color="textMain">
-                  还没有创建进图路线
+                  还没有创建路线
                 </Text>
                 <Text
                   maxW="600px"
@@ -2278,10 +2314,15 @@ function RoutesSection({
                 </Text>
                 <Flex gap="10px" mt="4px">
                   <KButton
-                    size="lg"
+                    size="hero"
                     variant="primary"
+                    minW="154px"
+                    fontSize="15px"
+                    fontWeight="700"
+                    borderRadius="4px"
                     onClick={() => setRouteDialog({ mode: 'new' })}
                   >
+                    <Plus size={20} strokeWidth={3} />
                     新建路线
                   </KButton>
                   <KButton
@@ -2298,8 +2339,34 @@ function RoutesSection({
             ) : (
               routeRows.map((route, routeIndex) => {
                 const collapsed = collapsedRoutes.has(route.id);
+                const routeTemplateId = routes[routeIndex].templateId ?? routes[routeIndex].stages[0]?.templateId;
+                const routeTemplateName = availableTemplates.find((item) => item.id === routeTemplateId)?.name ?? '尚未选择';
                 return (
                   <Box key={route.id}>
+                    <Flex
+                      align="center"
+                      gap="10px"
+                      minH="42px"
+                      px={{ base: '12px', lg: '18px' }}
+                      bg="goldWash"
+                      borderBottomWidth="1px"
+                      borderColor="goldDim"
+                    >
+                      <LibraryBig size={16} color="#C8A469" />
+                      <Text fontSize="10px" color="goldDim" whiteSpace="nowrap">
+                        {route.name} · 当前路线使用的地图模板
+                      </Text>
+                      <Text fontSize="14px" fontWeight="700" color="gold" truncate>
+                        {routeTemplateName}
+                      </Text>
+                      <Box flex="1" />
+                      <KButton
+                        size="sm"
+                        onClick={() => setRouteDialog({ mode: 'edit', route, routeIndex })}
+                      >
+                        更换地图模板
+                      </KButton>
+                    </Flex>
                     <Flex
                       align="center"
                       gap={{ base: '7px', lg: '12px' }}
@@ -2356,6 +2423,23 @@ function RoutesSection({
                       >
                         {route.name}
                       </Text>
+                      <Text
+                        maxW="160px"
+                        px="7px"
+                        py="3px"
+                        fontSize="10px"
+                        color="gold"
+                        bg="goldWash"
+                        borderWidth="1px"
+                        borderColor="goldDim"
+                        truncate
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setRouteDialog({ mode: 'edit', route, routeIndex });
+                        }}
+                      >
+                        地图模板 · {routeTemplateName}
+                      </Text>
                       <Flex
                         display={{ base: 'none', lg: 'flex' }}
                         align="center"
@@ -2390,20 +2474,34 @@ function RoutesSection({
                         {route.stages.length} 个环节
                       </Text>
                       <Flex
-                        width={{ base: '58px', lg: '64px' }}
+                        width={{ base: '76px', lg: '84px' }}
                         flexShrink={0}
-                        gap="8px"
+                        gap="7px"
                         justify="flex-end"
                         onClick={(event) => event.stopPropagation()}
                       >
-                        <Plus
-                          size={11}
-                          color="var(--chakra-colors-gold)"
+                        <chakra.button
+                          type="button"
+                          aria-label={`为${route.name}添加环节`}
+                          title={`为${route.name}添加环节`}
+                          display="flex"
+                          alignItems="center"
+                          justifyContent="center"
+                          width="28px"
+                          height="26px"
+                          bg="goldWash"
+                          borderWidth="1px"
+                          borderColor="goldDim"
+                          borderRadius="3px"
+                          color="gold"
                           cursor="pointer"
+                          _hover={{ borderColor: 'gold', bg: 'panelHi' }}
                           onClick={() =>
                             setStageDialog({ mode: 'new', route, routeIndex })
                           }
-                        />
+                        >
+                          <Plus size={16} />
+                        </chakra.button>
                         <Edit3
                           size={11}
                           color="var(--chakra-colors-text-sub)"
@@ -2429,16 +2527,23 @@ function RoutesSection({
                         />
                       </Flex>
                       <Flex
-                        width="54px"
+                        minW="112px"
                         flexShrink={0}
                         align="center"
-                        gap="6px"
-                        justify="flex-end"
+                        gap="10px"
+                        justify="center"
+                        px="10px"
+                        py="5px"
+                        bg={route.enabled ? 'goldWash' : 'panel'}
+                        borderWidth="1px"
+                        borderColor={route.enabled ? 'gold' : 'line'}
+                        borderRadius="4px"
                         onClick={(event) => event.stopPropagation()}
                       >
                         <Text
-                          fontSize="9.5px"
-                          color={route.enabled ? 'textSub' : 'textFaint'}
+                          fontSize="12px"
+                          fontWeight="700"
+                          color={route.enabled ? 'gold' : 'textSub'}
                           whiteSpace="nowrap"
                         >
                           {route.enabled ? '启用' : '关闭'}
@@ -2515,6 +2620,22 @@ function RoutesSection({
                             >
                               {stage.map}
                             </Text>
+                            <Text
+                              width={{ base: '126px', lg: '170px' }}
+                              flexShrink={0}
+                              bg="goldWash"
+                              borderWidth="1px"
+                              borderColor="goldDim"
+                              borderRadius="2px"
+                              color="gold"
+                              fontSize="10px"
+                              px="7px"
+                              py="5px"
+                              truncate
+                              title={routeTemplateName}
+                            >
+                              地图模板 · {routeTemplateName}
+                            </Text>
                             <Box flex="1" />
                             <Flex width="64px" gap="8px" justify="flex-end">
                               <Pencil
@@ -2590,8 +2711,10 @@ function RoutesSection({
         <RouteDialog
           mode={routeDialog.mode}
           route={routeDialog.route}
+          templates={availableTemplates}
+          templateId={routeDialog.routeIndex !== undefined ? routes[routeDialog.routeIndex]?.templateId ?? routes[routeDialog.routeIndex]?.stages[0]?.templateId : null}
           onClose={() => setRouteDialog(null)}
-          onConfirm={({ name, enabled, start, end }) => {
+          onConfirm={({ name, enabled, templateId, start, end }) => {
             const hasWindow = Boolean(start.trim() || end.trim());
             const timeWindow = parseTimeWindow(start, end);
             if (hasWindow && !timeWindow) {
@@ -2603,11 +2726,13 @@ function RoutesSection({
                 ? routes[routeDialog.routeIndex]
                 : undefined;
             const nextRoute: Route = existing
-              ? { ...existing, name, enabled, timeWindow }
+              ? { ...existing, name, enabled, templateId, timeWindow,
+                  stages: existing.stages.map((stage) => ({ ...stage, templateId })) }
               : {
                   id: `route-${Date.now().toString(36)}`,
                   name,
                   enabled,
+                  templateId,
                   timeWindow,
                   stages: [],
                 };
@@ -2625,11 +2750,13 @@ function RoutesSection({
           mode={stageDialog.mode}
           stage={stageDialog.stage}
           planId={plan.id}
-          templates={plan.mapTemplates}
+          templates={availableTemplates}
+          routeTemplateId={routes[stageDialog.routeIndex]?.templateId ?? routes[stageDialog.routeIndex]?.stages[0]?.templateId}
           onClose={() => setStageDialog(null)}
-          onConfirm={({ name, kind, map, templateId, steps }) => {
+          onConfirm={({ name, kind, map, steps }) => {
             const route = routes[stageDialog.routeIndex];
             if (!route) return;
+            const templateId = route.templateId ?? route.stages[0]?.templateId ?? null;
             const existing = stageDialog.stage;
             const nextStage: Stage = existing
               ? {
@@ -2772,6 +2899,7 @@ export function PlanPage({
     isError,
     error,
   } = useQuery(planLibraryQuery);
+  const { data: globalTemplates = [] } = useQuery(globalTemplatesQuery);
   const plans = library.map((plan, index) => toPlanDetail(plan, index + 1));
   const [selectedPlan, setSelectedPlan] = useState(planId);
   const [planMenu, setPlanMenu] = useState<{
@@ -2797,7 +2925,7 @@ export function PlanPage({
   const activePlanId = plans.some((plan) => plan.id === selectedPlan)
     ? selectedPlan
     : plans[0]?.id;
-  const { data: plan } = useQuery(planQuery(activePlanId));
+  const { data: plan, isError: isPlanError, error: planError } = useQuery(planQuery(activePlanId));
   const scanQuery = useQuery({
     queryKey: ['plans', activePlanId, 'windows'],
     queryFn: () =>
@@ -2864,6 +2992,7 @@ export function PlanPage({
   const handlePlanDialogConfirm = async (
     name: string,
     copyOptions?: PlanCopyOptions,
+    templateIds?: string[],
   ) => {
     const mode = planDialog?.mode;
     const target = planDialog?.plan;
@@ -2873,7 +3002,7 @@ export function PlanPage({
     if (mode === 'new') {
       const id = newPlanId();
       const created = await run(
-        () => planApi.createPlan(id, name),
+        () => planApi.createPlan(id, name, templateIds),
         '方案已创建',
       );
       if (created) {
@@ -2991,13 +3120,26 @@ export function PlanPage({
             mode={planDialog.mode}
             planName={planDialog.plan?.name}
             sourcePlan={planDialog.source}
+            templates={globalTemplates}
             onClose={() => setPlanDialog(null)}
-            onConfirm={(name, copyOptions) =>
-              void handlePlanDialogConfirm(name, copyOptions)
+            onConfirm={(name, copyOptions, templateIds) =>
+              void handlePlanDialogConfirm(name, copyOptions, templateIds)
             }
           />
         ) : null}
       </>
+    );
+  }
+  if (isPlanError) {
+    return (
+      <Flex flex="1" align="center" justify="center" direction="column" gap="10px">
+        <Text fontSize="12px" color="red">
+          方案加载失败：{planError instanceof Error ? planError.message : String(planError)}
+        </Text>
+        <KButton size="sm" onClick={() => void refresh()}>
+          重试
+        </KButton>
+      </Flex>
     );
   }
   if (!plan) {
@@ -3019,24 +3161,17 @@ export function PlanPage({
     (total, group) => total + group.conditions.length,
     0,
   );
-  const defaultTemplate = plan.mapTemplates.find((item) => item.isDefault);
-  const overrideCount = plan.mapTemplates.reduce(
-    (total, template) => total + template.recognitionItems.length,
-    0,
-  );
   const routeNames = plan.routePlan.routes
     .map((route) => `${route.name}${route.enabled ? '' : '（关闭）'}`)
     .join(' → ');
   const subtitleBySection: Record<PlanSection, string> = {
     binding: `方案 ${planLabel} · ${matchedCount} 个实例共享 · 含 ${plan.routePlan.routes.length} 条路线 · 改动即时生效`,
     rules: `方案 ${planLabel} · ${groups.length} 组 · ${conditionCount} 条条件 · 规则变化实时重算`,
-    templates: `${plan.mapTemplates.length} 个模板 · 默认「${defaultTemplate?.name ?? '未设置'}」 · 共 ${overrideCount} 项覆盖`,
     routes: `方案 ${planLabel} · ${routeNames || '尚未添加路线'} · 线内环节固定顺序`,
   };
   const hintBySection: Record<PlanSection, string> = {
     binding: `${matchedCount} 个实例 · 改动即时生效`,
     rules: `${groups.length} 组规则 · 改动即时生效`,
-    templates: `${plan.mapTemplates.length} 个模板 · 改动即时生效`,
     routes: `${plan.routePlan.routes.length} 条路线 · 改动即时生效`,
   };
   const meta = {
@@ -3073,9 +3208,7 @@ export function PlanPage({
           description={
             section === 'binding'
               ? `一个实例只绑定一个方案；方案内的 ${plan.routePlan.routes.length} 条路线按顺序轮转。`
-              : section === 'templates'
-                ? '模板按名称区分（如「比奇省 · GOM」）；默认模板作基准，其余只覆盖不同项。'
-                : '所有实例共用一套参数，无需逐个配置。'
+              : '所有实例共用一套参数，无需逐个配置。'
           }
         />
         <Flex
@@ -3083,7 +3216,11 @@ export function PlanPage({
           flex="1"
           minW="0"
           minH="0"
-          overflowY={{ base: 'auto', lg: 'visible' }}
+          overflowY={
+            section === 'routes'
+              ? { base: 'auto', md: 'hidden' }
+              : { base: 'auto', lg: 'visible' }
+          }
           p={{ base: '12px', lg: '30px 40px' }}
           gap={{ base: '10px', lg: '20px' }}
         >
@@ -3104,7 +3241,7 @@ export function PlanPage({
                 actions={
                   <>
                     <PlanSwitch
-                      compact={section !== 'binding' && section !== 'templates'}
+                      compact={section !== 'binding'}
                       checked={plan.enabled}
                       onChange={(next) => {
                         void run(
@@ -3113,11 +3250,7 @@ export function PlanPage({
                           '方案已更新',
                         );
                       }}
-                      hint={
-                        section === 'templates'
-                          ? '名称自定 · 按「地图 + 客户端」区分即可'
-                          : '默认开启 · 关闭后不参与运行'
-                      }
+                      hint="默认开启 · 关闭后不参与运行"
                     />
                     {section === 'binding' ? (
                       <>
@@ -3139,7 +3272,7 @@ export function PlanPage({
                           display={{ base: 'none', lg: 'inline-flex' }}
                           onClick={() => onSectionChange('routes')}
                         >
-                          进图路线 →
+                          进图方案 →
                         </KButton>
                         <KButton
                           size="lg"
@@ -3175,7 +3308,6 @@ export function PlanPage({
                     onRescan={() => void scanQuery.refetch()}
                   />
                 ) : null}
-                {section === 'templates' ? <TemplatesSection /> : null}
               </Flex>
             </>
           )}
@@ -3191,9 +3323,10 @@ export function PlanPage({
           mode={planDialog.mode}
           planName={planDialog.plan?.name}
           sourcePlan={planDialog.source}
+          templates={globalTemplates}
           onClose={() => setPlanDialog(null)}
-          onConfirm={(name, copyOptions) =>
-            void handlePlanDialogConfirm(name, copyOptions)
+          onConfirm={(name, copyOptions, templateIds) =>
+            void handlePlanDialogConfirm(name, copyOptions, templateIds)
           }
         />
       ) : null}

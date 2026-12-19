@@ -94,7 +94,7 @@ describe('window chrome', () => {
     expect(calls()).toContain('drag');
   });
 
-  test('shows only minimize and close controls for the fixed window', async () => {
+  test('shows the window controls from the reference layout', async () => {
     markTauri();
     render(
       <ChakraProvider value={system}>
@@ -107,6 +107,8 @@ describe('window chrome', () => {
     expect(
       screen.getByRole('button', { name: '关闭窗口' }),
     ).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '最大化' })).toBeNull();
+    expect(
+      screen.getByRole('button', { name: '最大化或还原' }),
+    ).toBeInTheDocument();
   });
 });

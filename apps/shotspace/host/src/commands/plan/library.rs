@@ -15,8 +15,9 @@ pub async fn create_plan(
     db: State<'_, Database>,
     id: String,
     name: String,
+    template_ids: Option<Vec<String>>,
 ) -> Result<Plan, String> {
-    db.create_plan(&id, &name)
+    db.create_plan_with_templates(&id, &name, &template_ids.unwrap_or_default())
         .await
         .map_err(|error| error.to_string())
 }

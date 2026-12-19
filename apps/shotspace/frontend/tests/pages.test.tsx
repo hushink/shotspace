@@ -102,7 +102,7 @@ describe('plan pages', () => {
 
     await selectScenario('planRoutes');
     expect(
-      screen.getByRole('heading', { name: '进图路线' }),
+      screen.getByRole('heading', { name: '进图方案' }),
     ).toBeInTheDocument();
     expect(
       screen.getByRole('button', { name: '地图模板' }),
@@ -169,7 +169,7 @@ describe('plan pages', () => {
     expect(within(dialog).getByLabelText('方案名称')).toBeInTheDocument();
     expect(within(dialog).queryByText('起点')).toBeNull();
     expect(within(dialog).queryByLabelText('分配窗口')).toBeNull();
-    expect(within(dialog).getByText(/新建只填名称/)).toBeInTheDocument();
+    expect(within(dialog).getByText('选择地图模板')).toBeInTheDocument();
     expect(
       within(dialog).getByRole('button', { name: '创建方案' }),
     ).toBeInTheDocument();
@@ -194,7 +194,7 @@ describe('plan pages', () => {
       '主号日常 · 副本',
     );
     expect(within(dialog).getByText('复制内容')).toBeInTheDocument();
-    for (const name of ['进图路线', '匹配规则']) {
+    for (const name of ['进图方案', '匹配规则']) {
       expect(within(dialog).getByRole('checkbox', { name })).toBeChecked();
     }
     expect(
@@ -211,11 +211,11 @@ describe('plan pages', () => {
 
     fireEvent.click(screen.getByText('主号日常'));
     await settle();
-    fireEvent.click(screen.getByRole('button', { name: '进图路线' }));
+    fireEvent.click(screen.getAllByRole('button', { name: '进图方案' }).at(-1) as HTMLElement);
     await settle();
 
     expect(
-      screen.getByRole('heading', { name: '进图路线' }),
+      screen.getByRole('heading', { name: '进图方案' }),
     ).toBeInTheDocument();
     expect(screen.getByText('白天刷图')).toBeInTheDocument();
   });
@@ -234,10 +234,12 @@ describe('plan pages', () => {
       expect(
         screen.getByRole('heading', { name: '地图模板' }),
       ).toBeInTheDocument();
-      fireEvent.click(screen.getByRole('button', { name: '进图路线' }));
+      fireEvent.click(within(screen.getByRole('navigation', { name: '主导航' })).getByRole('button', { name: '进图方案' }));
+      await settle();
+      fireEvent.click(screen.getAllByRole('button', { name: '进图方案' }).at(-1) as HTMLElement);
       await settle();
       expect(
-        screen.getByRole('heading', { name: '进图路线' }),
+        screen.getByRole('heading', { name: '进图方案' }),
       ).toBeInTheDocument();
     } finally {
       restore();
@@ -253,13 +255,13 @@ describe('plan pages', () => {
       await activate();
       await selectScenario('planBinding');
 
-      fireEvent.click(screen.getByRole('button', { name: '进图路线' }));
+      fireEvent.click(screen.getAllByRole('button', { name: '进图方案' }).at(-1) as HTMLElement);
       await settle();
 
       expect(
-        screen.getByRole('heading', { name: '进图路线' }),
+        screen.getByRole('heading', { name: '进图方案' }),
       ).toBeInTheDocument();
-      expect(screen.getByText('还没有创建进图路线')).toBeInTheDocument();
+      expect(screen.getByText('还没有创建路线')).toBeInTheDocument();
     } finally {
       restore();
     }
@@ -327,9 +329,11 @@ describe('plan pages', () => {
     fireEvent.change(within(dialog).getByLabelText('路线名称'), {
       target: { value: '测试路线' },
     });
+    fireEvent.change(within(dialog).getByLabelText('路线地图模板'), {
+      target: { value: 'tpl-default' },
+    });
     fireEvent.click(within(dialog).getByRole('button', { name: '创建路线' }));
-
-    expect(screen.getByText('路线已创建')).toBeInTheDocument();
+    expect(await screen.findByText('路线已创建')).toBeInTheDocument();
   });
 
   test('collapses and expands route stages by clicking the route row', async () => {
@@ -523,9 +527,9 @@ describe('map templates', () => {
     });
     fireEvent.click(within(dialog).getByRole('button', { name: '保存' }));
 
-    expect(
+    await waitFor(() => expect(
       screen.getByText('已重命名为「比奇省 · 新客户端」'),
-    ).toBeInTheDocument();
+    ).toBeInTheDocument());
   });
 
   test('shows methods and parse choices according to the data type', async () => {
@@ -598,12 +602,12 @@ describe('map templates', () => {
 
       fireEvent.click(screen.getByRole('button', { name: '保存规则' }));
       await waitFor(() =>
-        expect(calls.some((call) => call.command === 'save_template')).toBe(
+        expect(calls.some((call) => call.command === 'save_global_template')).toBe(
           true,
         ),
       );
 
-      const saved = calls.find((call) => call.command === 'save_template')?.args
+      const saved = calls.find((call) => call.command === 'save_global_template')?.args
         ?.template as MapTemplate;
       const autoGrind = saved.recognitionItems.find(
         (item) => item.item === 'autoGrind',
@@ -697,7 +701,7 @@ describe('map templates', () => {
       fireEvent.click(screen.getByRole('button', { name: '保存规则' }));
       await settle();
 
-      const save = calls.find((call) => call.command === 'save_template');
+      const save = calls.find((call) => call.command === 'save_global_template');
       const saved = save?.args?.template as MapTemplate | undefined;
       const config = saved?.recognitionItems.find(
         (item) => item.item === 'maxHp',

@@ -169,6 +169,8 @@ describe('runtimeWorkbench mapping', () => {
     expect(view.status).toMatchObject({
       stage: '地图循环打怪',
       route: 'route-1 · 白天刷图',
+      routeId: 'route-1',
+      routeName: '白天刷图',
       steps: '02 / 03',
       stageProgress: '02 / 02 · 100%',
       routeStagesLabel: '路线 route-1 · 环节 02/02',
@@ -197,7 +199,7 @@ describe('runtimeWorkbench mapping', () => {
       data({ status: { ...status, state: 'paused' }, serviceRunning: false }),
     );
     expect(view.instances[0].status).toBe('waiting');
-    expect(view.status.liveLabel).toBe('PAUSED');
+    expect(view.status.liveLabel).toBe('已暂停');
     expect(view.status.liveTone).toBe('amber');
     expect(view.serviceRunning).toBe(false);
   });

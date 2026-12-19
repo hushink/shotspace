@@ -139,13 +139,30 @@ impl RuntimeManager {
         self
     }
 
-    /// 更新运行时使用的方案快照；下一帧立即重新扫描。
-    pub fn update_plans(&mut self, plans: Vec<Plan>) {
+    /// 更新运行时使用的方案快照；路线或模板改变时重建已绑定实例。
+    pub fn update_plans(&mut self, plans: Vec<Plan>, now_ms: i64) {
         logging::info(
             None,
             format!("更新方案快照：方案数={}，下一帧重新扫描窗口", plans.len()),
         );
+        let changed_instances: Vec<InstanceId> = self
+            .runtime
+            .instances()
+            .iter()
+            .filter(|instance| {
+                let previous = self.plans.iter().find(|plan| plan.id == instance.plan_id);
+                let current = plans.iter().find(|plan| plan.id == instance.plan_id);
+                matches!((previous, current), (Some(previous), Some(current))
+                    if current.enabled
+                        && (previous.route_plan != current.route_plan
+                            || previous.map_templates != current.map_templates))
+            })
+            .map(|instance| instance.id.clone())
+            .collect();
         self.plans = plans;
+        for id in changed_instances {
+            let _ = self.restart_instance(&id, now_ms);
+        }
         self.last_scan_ms = None;
     }
 
@@ -226,10 +243,6 @@ impl RuntimeManager {
             instance.frozen = false;
         }
         let state = self.runtime.instance(id).map(|instance| instance.state);
-        if state == Some(InstanceState::Abnormal) {
-            let _ = self.transition_instance(id, InstanceState::Starting, now_ms);
-            let _ = self.transition_instance(id, InstanceState::Running, now_ms);
-        }
         let Some(binding) = self.bindings.get(id).cloned() else {
             return Ok(());
         };
@@ -252,9 +265,16 @@ impl RuntimeManager {
         match self.create_managed_executor(config, None, key) {
             Ok(executor) => {
                 self.executors.insert(id.clone(), executor);
+                if state == Some(InstanceState::Abnormal) {
+                    let _ = self.transition_instance(id, InstanceState::Starting, now_ms);
+                    let _ = self.transition_instance(id, InstanceState::Running, now_ms);
+                }
             }
             Err(error) => {
                 logging::error(Some(id), format!("实例重启失败：{error}"));
+                if state == Some(InstanceState::Running) {
+                    let _ = self.transition_instance(id, InstanceState::Abnormal, now_ms);
+                }
                 self.push_event(
                     now_ms,
                     Some(id.clone()),
@@ -1409,6 +1429,7 @@ mod tests {
 
     fn route_step(step: Step) -> Route {
         Route {
+            template_id: None,
             id: "r1".into(),
             name: "路线".into(),
             enabled: true,
@@ -1499,6 +1520,7 @@ mod tests {
     fn plan_with_stages(process: &str, stages: Vec<Stage>) -> Plan {
         let mut plan = plan_with(process, click_step(None));
         plan.route_plan.routes = vec![Route {
+            template_id: None,
             id: "r1".into(),
             name: "路线".into(),
             enabled: true,
@@ -2474,7 +2496,7 @@ mod tests {
 
         let mut disabled = plan.clone();
         disabled.enabled = false;
-        harness.manager.update_plans(vec![disabled]);
+        harness.manager.update_plans(vec![disabled], 150);
         harness.manager.tick(150, noon());
         assert!(harness.manager.status().instances.is_empty());
         assert!(kinds(&harness.manager).iter().any(|kind| matches!(
@@ -2482,10 +2504,40 @@ mod tests {
             RuntimeEventKind::InstanceLost { fingerprint, .. } if fingerprint == "A"
         )));
 
-        harness.manager.update_plans(vec![plan]);
+        harness.manager.update_plans(vec![plan], 200);
         harness.manager.tick(200, noon());
         assert_eq!(harness.manager.status().instances.len(), 1);
         assert_eq!(harness.manager.status().instances[0].fingerprint, "A");
+    }
+
+    #[test]
+    fn route_enable_changes_rebuild_a_running_instance() {
+        let mut plan = plan_with_stages("Mir2", vec![key_stage("s1", "A", None)]);
+        let mut second = plan.route_plan.routes[0].clone();
+        second.id = "r2".into();
+        second.name = "路线二".into();
+        second.enabled = false;
+        second.stages = vec![key_stage("s2", "B", None)];
+        plan.route_plan.routes.push(second);
+        let mut harness = harness(
+            vec![plan.clone()],
+            vec![runtime_window("A", "Mir2.exe", "0x1")],
+            true,
+        );
+        harness.manager.tick(100, noon());
+        assert!(kinds(&harness.manager).iter().any(|kind| matches!(
+            kind,
+            RuntimeEventKind::RoundStarted { route_id, .. } if route_id.0 == "r1"
+        )));
+
+        plan.route_plan.routes[0].enabled = false;
+        plan.route_plan.routes[1].enabled = true;
+        harness.manager.update_plans(vec![plan], 150);
+        harness.manager.tick(150, noon());
+        assert!(kinds(&harness.manager).iter().any(|kind| matches!(
+            kind,
+            RuntimeEventKind::RoundStarted { route_id, .. } if route_id.0 == "r2"
+        )));
     }
 
     struct PanicOnceSnapshot {
@@ -3020,11 +3072,10 @@ mod tests {
         assert_eq!(
             harness.input.keys(),
             vec![
-                ("A".to_string(), true),
-                ("A".to_string(), false),
                 ("B".to_string(), true),
                 ("B".to_string(), false),
-            ]
+            ],
+            "启动时已经位于目标地图，应直接执行挂机环节"
         );
         harness.manager.pause_runtime(100).expect("人为中断暂停");
         // 人为操作把角色带回起始地图后再继续。
@@ -3033,7 +3084,7 @@ mod tests {
         harness.manager.tick(200, noon());
         let keys = harness.input.keys();
         assert_eq!(
-            &keys[4..],
+            &keys[2..],
             &[
                 ("A".to_string(), true),
                 ("A".to_string(), false),

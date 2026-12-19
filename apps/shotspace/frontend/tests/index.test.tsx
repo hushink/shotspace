@@ -71,8 +71,7 @@ describe('license lock', () => {
   test('exposes the window controls on the lock screen', async () => {
     await renderApp();
 
-    expect(screen.queryByRole('button', { name: '最大化' })).toBeNull();
-    for (const label of ['最小化', '关闭窗口']) {
+    for (const label of ['最小化', '最大化或还原', '关闭窗口']) {
       fireEvent.click(screen.getByRole('button', { name: label }));
     }
   });
@@ -96,7 +95,7 @@ describe('app shell', () => {
     await renderApp();
     await activate();
 
-    await navigate('方案库');
+    await navigate('进图方案');
     expect(screen.getByRole('heading', { name: '方案库' })).toBeInTheDocument();
     expect(screen.getByText('主号日常')).toBeInTheDocument();
     expect(screen.getByText('夜间挂机')).toBeInTheDocument();
@@ -132,6 +131,24 @@ describe('app shell', () => {
 
     fireEvent.click(serviceSwitch);
     expect(serviceSwitch).toHaveAttribute('aria-checked', 'true');
+  });
+
+  test('starting the service opens the workbench', async () => {
+    await renderApp();
+    await activate();
+    await navigate('进图方案');
+
+    const serviceSwitch = screen.getByRole('switch', {
+      name: '自动接管服务',
+    });
+    fireEvent.click(serviceSwitch);
+    expect(screen.getByRole('heading', { name: '方案库' })).toBeInTheDocument();
+
+    fireEvent.click(serviceSwitch);
+    await settle();
+    expect(
+      screen.getByRole('heading', { name: '地狱杀神 · 谁家小猪' }),
+    ).toBeInTheDocument();
   });
 
   test('selects another instance and updates the detail panel', async () => {

@@ -10,6 +10,7 @@ export function scenarioPath(scenario: Scenario, activated = true): string {
   if (scenario === 'workbenchSettled') return '/workbench/settled';
   if (scenario === 'workbenchRandom') return '/workbench/random';
   if (scenario === 'workbenchAi') return '/workbench/ai';
+  if (scenario === 'planTemplates') return '/templates';
   if (scenario.startsWith('plan')) {
     const section = scenario.slice('plan'.length).toLowerCase();
     return `/plans/01/${section}`;
@@ -32,8 +33,8 @@ export const scenarioOptions: { value: Scenario; label: string }[] = [
   { value: 'workbenchAi', label: '工作台 · AI 自动' },
   { value: 'planBinding', label: '方案 · 窗口绑定' },
   { value: 'planRules', label: '方案 · 匹配规则' },
-  { value: 'planRoutes', label: '方案 · 进图路线' },
-  { value: 'planTemplates', label: '方案 · 地图模板' },
+  { value: 'planRoutes', label: '方案 · 进图方案' },
+  { value: 'planTemplates', label: '地图模板' },
   { value: 'update', label: '更新 · 发现新版本' },
   { value: 'feedback', label: '弹窗与反馈' },
   { value: 'brand', label: '品牌图标' },

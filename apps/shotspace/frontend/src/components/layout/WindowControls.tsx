@@ -1,5 +1,5 @@
 import { chakra, Flex } from '@chakra-ui/react';
-import { Minus, X } from 'lucide-react';
+import { Maximize2, Minus, X } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { runWindowAction, type WindowAction } from '../../app/windowControls';
 
@@ -35,6 +35,9 @@ export function WindowControls() {
     <Flex gap="4px" align="center" flexShrink={0}>
       <WindowButton label="最小化" action="minimize">
         <Minus size={12} />
+      </WindowButton>
+      <WindowButton label="最大化或还原" action="toggle-maximize">
+        <Maximize2 size={11} />
       </WindowButton>
       <WindowButton label="关闭窗口" action="close">
         <X size={12} />
