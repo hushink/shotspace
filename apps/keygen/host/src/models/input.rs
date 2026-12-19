@@ -8,9 +8,8 @@ use super::{LicenseKey, Snapshot};
 #[serde(rename_all = "camelCase")]
 pub struct IssueLicenseInput {
     pub customer_id: String,
-    pub plan: String,
     pub start: String,
-    pub days: u32,
+    pub end: String,
     pub windows: u32,
     pub machine: String,
     pub note: String,

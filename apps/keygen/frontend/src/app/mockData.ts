@@ -279,9 +279,8 @@ export const initialKeys: LicenseKey[] = [
 ];
 
 export const initialGeneration: GenerationForm = {
-  plan: 'PRO 渠道版',
   start: '2026-03-01',
-  days: '365',
+  end: '2027-02-28',
   windows: '5',
   machine: '4F2A-91C7-BD30-8E55',
   customerId: 'c1',

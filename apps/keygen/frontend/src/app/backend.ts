@@ -14,9 +14,8 @@ async function call<T>(
 
 export interface IssueLicensePayload {
   customerId: string;
-  plan: string;
   start: string;
-  days: number;
+  end: string;
   windows: number;
   machine: string;
   note: string;

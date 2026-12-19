@@ -15,6 +15,8 @@ pub struct Claims {
     pub version: u8,
     pub plan: PlanKind,
     pub windows: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts_on: Option<NaiveDate>,
     pub expires_on: NaiveDate,
     pub nonce: u64,
     pub device: String,
@@ -45,6 +47,9 @@ pub fn issue(seed: &[u8], claims: &Claims) -> Result<String, LicenseError> {
     }
     if claims.device == UNBOUND_DEVICE {
         return Err(LicenseError::MachineMismatch);
+    }
+    if claims.starts_on.is_some_and(|start| start > claims.expires_on) {
+        return Err(LicenseError::InvalidExpiry);
     }
     let pair =
         Ed25519KeyPair::from_seed_unchecked(seed).map_err(|_| LicenseError::InvalidSignature)?;
@@ -87,6 +92,12 @@ pub fn verify_with_key(serial: &str, key: &[u8], today: NaiveDate) -> Result<Cla
     }
     if claims.device == UNBOUND_DEVICE {
         return Err(LicenseError::MachineMismatch);
+    }
+    if claims.starts_on.is_some_and(|start| start > claims.expires_on) {
+        return Err(LicenseError::InvalidExpiry);
+    }
+    if today != NaiveDate::MIN && claims.starts_on.is_some_and(|start| today < start) {
+        return Err(LicenseError::NotYetValid);
     }
     if claims.expires_on < today {
         return Err(LicenseError::Expired);
@@ -151,6 +162,7 @@ mod tests {
             version: 2,
             plan: PlanKind::Pro,
             windows: 5,
+            starts_on: None,
             expires_on: expiry,
             nonce: 42,
             device: "SS-0123".into(),
@@ -180,6 +192,7 @@ mod tests {
             version: 2,
             plan: PlanKind::SuperAdmin,
             windows: 5,
+            starts_on: None,
             expires_on: today + chrono::Duration::days(29),
             nonce: 1,
             device: UNBOUND_DEVICE.into(),
@@ -200,5 +213,32 @@ mod tests {
             &claims,
             "SS-AAAAAAAA-BBBB-CCCC-DDDD-EEEE-FFFF-0000-1111"
         ));
+    }
+
+    #[test]
+    fn future_start_is_enforced_without_breaking_old_tokens() {
+        let seed = [7u8; 32];
+        let key = public_key_from_seed(&seed).unwrap();
+        let start = NaiveDate::from_ymd_opt(2027, 1, 10).unwrap();
+        let mut claims = Claims {
+            version: 2,
+            plan: PlanKind::Pro,
+            windows: 1,
+            starts_on: Some(start),
+            expires_on: start + chrono::Duration::days(2),
+            nonce: 2,
+            device: "SS-0123".into(),
+        };
+        let serial = issue(&seed, &claims).unwrap();
+        assert_eq!(
+            verify_with_key(&serial, &key, start.pred_opt().unwrap()),
+            Err(LicenseError::NotYetValid)
+        );
+        assert!(verify_with_key(&serial, &key, start).is_ok());
+        claims.starts_on = None;
+        let old_serial = issue(&seed, &claims).unwrap();
+        assert!(verify_with_key(&old_serial, &key, start.pred_opt().unwrap()).is_ok());
+        claims.starts_on = Some(claims.expires_on.succ_opt().unwrap());
+        assert_eq!(issue(&seed, &claims), Err(LicenseError::InvalidExpiry));
     }
 }

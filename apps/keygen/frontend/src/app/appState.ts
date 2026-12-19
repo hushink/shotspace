@@ -79,7 +79,6 @@ export type AppAction =
   | { type: 'SET_KEY_SEARCH'; search: string }
   | { type: 'SET_GENERATION_FIELD'; field: keyof GenerationForm; value: string }
   | { type: 'RESET_GENERATION' }
-  | { type: 'APPLY_PRESET'; plan: string; days: number; windows: number }
   | { type: 'GENERATE_KEY'; exported: boolean }
   | { type: 'GENERATE_FOR_CUSTOMER'; id: string }
   | { type: 'START_NEW_CUSTOMER' }
@@ -125,14 +124,6 @@ export function formatDateTime(date: Date): string {
   return `${formatDate(date)} ${String(date.getHours()).padStart(2, '0')}:${String(
     date.getMinutes(),
   ).padStart(2, '0')}`;
-}
-
-function computeExpiry(start: string, days: number): string {
-  const base = start ? new Date(`${start}T00:00:00`) : new Date();
-  if (Number.isNaN(base.getTime())) return start;
-  const expiry = new Date(base);
-  expiry.setDate(expiry.getDate() + Math.max(days, 1) - 1);
-  return formatDate(expiry);
 }
 
 export function customerToForm(customer: Customer): CustomerForm {
@@ -293,25 +284,14 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       return {
         ...state,
         generation: {
-          plan: '',
           start: '',
-          days: '',
+          end: '',
           windows: '1',
           machine: '',
           customerId: '',
           note: '',
         },
         lastGenerated: null,
-      };
-    case 'APPLY_PRESET':
-      return {
-        ...state,
-        generation: {
-          ...state.generation,
-          plan: action.plan,
-          days: String(action.days),
-          windows: String(action.windows),
-        },
       };
     case 'GENERATE_KEY': {
       const customer = state.customers.find(
@@ -320,21 +300,25 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       if (!customer || !state.generation.machine.trim()) {
         return withToast(state, '请填写客户与机器码后生成', 'red');
       }
-
-      const days = Number.parseInt(state.generation.days, 10) || 365;
+      const start = new Date(`${state.generation.start}T00:00:00`);
+      const end = new Date(`${state.generation.end}T00:00:00`);
+      const days = Math.round((end.getTime() - start.getTime()) / 86400000) + 1;
+      if (!Number.isFinite(days) || days < 1 || days > 3650) {
+        return withToast(state, '请填写有效的开始、结束日期（最多 3650 天）', 'red');
+      }
       const windows = Number.parseInt(state.generation.windows, 10) || 1;
       const soldAt = formatDateTime(new Date());
       const serial = createSerial();
       const key: LicenseKey = {
         id: `k-${Date.now()}`,
         serial,
-        plan: state.generation.plan.trim() || '自定义套餐',
+        plan: '日期授权',
         days,
         windows,
         machine: state.generation.machine.trim(),
         customerId: customer.id,
         soldAt,
-        expires: computeExpiry(state.generation.start, days),
+        expires: state.generation.end,
         status: '在售中',
         note: state.generation.note.trim(),
       };

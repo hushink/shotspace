@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 
 ROOT = Path(__file__).resolve().parent.parent
-NAME = "keygen-0.1.0-windows-x64-portable-20261219-r7-INTERNAL"
+NAME = "keygen-0.1.0-windows-x64-portable-20261219-r8-dates-INTERNAL"
 DEST = ROOT / "dist" / NAME
 ARCHIVE = ROOT / "dist" / f"{NAME}.zip"
 EXE = ROOT / "target" / "release" / "keygen.exe"
@@ -50,10 +50,20 @@ def main() -> None:
     shutil.copy2(EXE, DEST / "keygen.exe")
     shutil.copy2(SEED, DEST / "issuer" / "seed.hex")
 
+    previous = sorted(
+        (
+            path
+            for path in (ROOT / "dist").glob("keygen-*-portable-*/resources/data/keygen.sqlite3")
+            if path.is_file() and path != database
+        ),
+        key=lambda path: path.stat().st_mtime_ns,
+        reverse=True,
+    )
     appdata = os.environ.get("APPDATA")
     legacy = Path(appdata) / "com.hushink.keygen" / "keygen.sqlite3" if appdata else None
-    if legacy and legacy.is_file():
-        with sqlite3.connect(f"file:{legacy.as_posix()}?mode=ro", uri=True) as source:
+    source_database = previous[0] if previous else legacy
+    if source_database and source_database.is_file():
+        with sqlite3.connect(f"file:{source_database.as_posix()}?mode=ro", uri=True) as source:
             with sqlite3.connect(database) as target:
                 source.backup(target)
 

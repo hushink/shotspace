@@ -73,7 +73,7 @@ export function OverviewPage() {
       <PageHeader
         eyebrow="密钥中心 / OVERVIEW"
         title="概览"
-        description="自定义套餐与生效区间，绑定客户与机器码后签发并锁定"
+        description="设置生效开始与结束日期，绑定客户与机器码后签发并锁定"
         actions={
           <>
             <ImportStoreButton />

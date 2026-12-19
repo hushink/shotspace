@@ -13,10 +13,25 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
-NAME = "shotspace-1.4.0-windows-x64-portable-20261219-r8-authorized"
+NAME = "shotspace-1.4.0-windows-x64-portable-20261219-r9-dates-authorized"
 DEST = DIST / NAME
 ARCHIVE = DIST / f"{NAME}.zip"
-SOURCE_RESOURCES = ROOT / "apps" / "shotspace" / "host" / "resources"
+PREVIOUS_RESOURCES = sorted(
+    (
+        folder / "resources"
+        for folder in DIST.glob("shotspace-*-portable-*")
+        if folder.is_dir()
+        and folder.name != NAME
+        and (folder / "resources" / "data" / "shotspace.sqlite3").is_file()
+    ),
+    key=lambda path: path.stat().st_mtime_ns,
+    reverse=True,
+)
+SOURCE_RESOURCES = (
+    PREVIOUS_RESOURCES[0]
+    if PREVIOUS_RESOURCES
+    else ROOT / "apps" / "shotspace" / "host" / "resources"
+)
 SOURCE_DB = SOURCE_RESOURCES / "data" / "shotspace.sqlite3"
 SOURCE_EXE = ROOT / "target" / "release" / "shotspace.exe"
 FRONTEND_INDEX = ROOT / "apps" / "shotspace" / "frontend" / "dist" / "index.html"
@@ -102,6 +117,7 @@ def main() -> None:
 已包含打包时的方案、进图路线、地图模板和模板图片。
 首次启动请在授权页输入设备对应的授权码。
 升级时会保留当前设备尚未过期的激活状态；复制到其他设备需要重新授权。
+按授权码指定的开始、结束日期生效，开始日前不可使用。
 窗口默认大小为 1000×720 逻辑像素；屏幕空间不足时会自动缩小。
 
 运行环境：Windows x64；Microsoft Edge WebView2 Runtime 120 或更新版本。

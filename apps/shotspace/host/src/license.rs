@@ -128,7 +128,9 @@ impl LicenseStore {
 
     fn classify(&self, claims: &license_core::signed::Claims, today: NaiveDate) -> LicenseStatus {
         let days_left = claims.expires_on.signed_duration_since(today).num_days();
-        let mode = if days_left >= 0 {
+        let mode = if claims.starts_on.is_some_and(|start| today < start) {
+            "locked"
+        } else if days_left >= 0 {
             "active"
         } else if today <= claims.expires_on + Duration::days(7) {
             "grace"
@@ -331,10 +333,11 @@ mod tests {
             device_code: Some("SS-TEST".into()),
         };
         let expiry = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
-        let claims = license_core::signed::Claims {
+        let mut claims = license_core::signed::Claims {
             version: 2,
             plan: license_core::PlanKind::Pro,
             windows: 5,
+            starts_on: None,
             expires_on: expiry,
             nonce: 1,
             device: "SS-TEST".into(),
@@ -347,6 +350,15 @@ mod tests {
         assert_eq!(
             store.classify(&claims, expiry + Duration::days(8)).mode,
             "locked"
+        );
+        claims.starts_on = Some(expiry - Duration::days(2));
+        assert_eq!(
+            store.classify(&claims, expiry - Duration::days(3)).mode,
+            "locked"
+        );
+        assert_eq!(
+            store.classify(&claims, expiry - Duration::days(2)).mode,
+            "active"
         );
     }
 }

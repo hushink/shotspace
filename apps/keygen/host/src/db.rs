@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use chrono::{Duration, Local, NaiveDate};
+use chrono::{Local, NaiveDate};
 use sea_orm::{
     ActiveModelTrait, ConnectOptions, ConnectionTrait, Database as SeaDatabase, DatabaseConnection,
     DbErr, EntityTrait, QueryFilter, QueryOrder, Set, SqlErr, TransactionTrait,
@@ -149,9 +149,14 @@ fn issue_serial(
     expires: &str,
     machine: &str,
     nonce: u16,
+    starts_on: Option<NaiveDate>,
 ) -> Result<String, String> {
     let expires_on = parse_date(expires)?;
-    let plan_kind = license_core::plan_for_days(days.min(u32::from(u16::MAX)) as u16);
+    let plan_kind = if starts_on.is_some() {
+        license_core::PlanKind::Pro
+    } else {
+        license_core::plan_for_days(days.min(u32::from(u16::MAX)) as u16)
+    };
     let seed = issuer_seed()?;
     license_core::signed::issue(
         &seed,
@@ -159,6 +164,7 @@ fn issue_serial(
             version: 2,
             plan: plan_kind,
             windows: windows as u8,
+            starts_on,
             expires_on,
             nonce: u64::from(nonce),
             device: if machine.trim().is_empty() {
@@ -484,7 +490,7 @@ fn seed_keys() -> Result<Vec<LicenseKey>, String> {
         .map(
             |(index, (plan, days, windows, machine, customer, sold_at, expires, note))| {
                 let serial =
-                    issue_serial(*days, *windows, expires, machine, (index as u16 + 1) * 7919)?;
+                    issue_serial(*days, *windows, expires, machine, (index as u16 + 1) * 7919, None)?;
                 Ok(LicenseKey {
                     id: serial.clone(),
                     serial,
@@ -756,33 +762,22 @@ impl Database {
         if !license_core::signed::valid_device_code(machine) {
             return Err("机器码格式无效，请从客户端授权页复制".into());
         }
-        if input.days == 0 || input.days > 3650 {
-            return Err("有效期需在 1 到 3650 天之间".into());
+        let start = parse_date(input.start.trim())?;
+        let expires_on = parse_date(input.end.trim())?;
+        let days = expires_on.signed_duration_since(start).num_days() + 1;
+        if !(1..=3650).contains(&days) {
+            return Err("结束日期不得早于开始日期，且有效期需在 1 到 3650 天之间".into());
         }
+        if expires_on < today() {
+            return Err("结束日期不能早于今天".into());
+        }
+        let days = days as u32;
         if input.windows == 0 || input.windows > 5 {
             return Err("窗口额度需在 1 到 5 之间".into());
         }
-        if input.days <= 7
-            && self.snapshot().await?.keys.iter().any(|key| {
-                key.days <= 7 && license_core::signed::device_matches(&key.machine, machine)
-            })
-        {
-            return Err("该设备已签发体验授权，不能重复签发".into());
-        }
-
-        let start = if input.start.trim().is_empty() {
-            today()
-        } else {
-            parse_date(input.start.trim())?
-        };
-        let expires_on = start + Duration::days(i64::from(input.days) - 1);
         let expires = expires_on.format("%Y-%m-%d").to_string();
         let sold_at = now_string();
-        let plan = if input.plan.trim().is_empty() {
-            "自定义套餐".to_string()
-        } else {
-            input.plan.trim().to_string()
-        };
+        let plan = "日期授权".to_string();
         let note = input.note.trim().to_string();
 
         let customer_exists = customer::Entity::find_by_id(customer_id.to_owned())
@@ -797,17 +792,18 @@ impl Database {
         let mut key = None;
         for attempt in 0..16u16 {
             let serial = issue_serial(
-                input.days,
+                days,
                 input.windows,
                 &expires,
                 machine,
                 nonce_for(customer_id, attempt),
+                Some(start),
             )?;
             let candidate = LicenseKey {
                 id: serial.clone(),
                 serial,
                 plan: plan.clone(),
-                days: input.days,
+                days,
                 windows: input.windows,
                 machine: machine.to_string(),
                 customer_id: customer_id.to_string(),
@@ -944,9 +940,8 @@ mod tests {
         let result = db
             .issue_license(&IssueLicenseInput {
                 customer_id: "c1".into(),
-                plan: "PRO 365".into(),
                 start: "2026-12-01".into(),
-                days: 365,
+                end: "2027-11-30".into(),
                 windows: 5,
                 machine: "SS-AAAA-BBBB-CCCC-DDDD-1111-2222-3333-4444".into(),
                 note: "unit test".into(),
@@ -968,6 +963,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(claims.windows, 5);
+        assert_eq!(claims.starts_on, NaiveDate::from_ymd_opt(2026, 12, 1));
         assert_eq!(
             claims.expires_on,
             NaiveDate::from_ymd_opt(2027, 11, 30).unwrap()
@@ -987,9 +983,8 @@ mod tests {
         let db = open().await;
         let base = IssueLicenseInput {
             customer_id: "missing".into(),
-            plan: "PRO".into(),
             start: "2026-12-01".into(),
-            days: 365,
+            end: "2027-11-30".into(),
             windows: 5,
             machine: "SS-AAAA-BBBB-CCCC-DDDD-1111-2222-3333-4444".into(),
             note: String::new(),
@@ -1008,7 +1003,7 @@ mod tests {
         assert!(
             db.issue_license(&IssueLicenseInput {
                 customer_id: "c1".into(),
-                days: 0,
+                end: "2026-11-30".into(),
                 ..base
             })
             .await
@@ -1122,9 +1117,8 @@ mod tests {
         let result = db
             .issue_license(&IssueLicenseInput {
                 customer_id: "c1".into(),
-                plan: "TEST".into(),
                 start: "2026-12-01".into(),
-                days: 30,
+                end: "2026-12-30".into(),
                 windows: 1,
                 machine: "SS-AAAA-BBBB-CCCC-DDDD-1111-2222-3333-4444".into(),
                 note: String::new(),
@@ -1145,18 +1139,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn trial_is_issued_only_once_per_device() {
+    async fn short_date_licenses_can_be_reissued() {
         let db = open().await;
         let input = IssueLicenseInput {
             customer_id: "c1".into(),
-            plan: "体验".into(),
             start: "2026-12-19".into(),
-            days: 7,
+            end: "2026-12-25".into(),
             windows: 1,
             machine: "SS-0000-1111-2222-3333-4444-5555-6666-7777".into(),
             note: String::new(),
         };
         db.issue_license(&input).await.unwrap();
-        assert!(db.issue_license(&input).await.is_err());
+        assert!(db.issue_license(&input).await.is_ok());
     }
 }

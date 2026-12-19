@@ -39,6 +39,7 @@ export function AppProvider({
             generation: {
               ...initialState.generation,
               start: '',
+              end: '',
               machine: '',
               customerId: '',
               note: '',

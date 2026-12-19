@@ -91,7 +91,8 @@ describe('generate key', () => {
     fireEvent.click(screen.getByRole('button', { name: '清空' }));
 
     expect(screen.getByLabelText('绑定机器码（必填）')).toHaveValue('');
-    expect(screen.getByLabelText('套餐名')).toHaveValue('');
+    expect(screen.getByLabelText('生效开始日期（必填）')).toHaveValue('');
+    expect(screen.getByLabelText('生效结束日期（必填）')).toHaveValue('');
     expect(screen.queryByText('7A2E-1F90-4C33-B8D1')).not.toBeInTheDocument();
   });
 

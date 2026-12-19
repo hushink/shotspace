@@ -1,7 +1,6 @@
 import { Box, Flex, Grid, Text } from '@chakra-ui/react';
 import { type ChangeEvent, useState } from 'react';
 import { useApp } from '../../app/AppContext';
-import { formatDate } from '../../app/appState';
 import { isDesktop, issueLicense } from '../../app/backend';
 import { copyText } from '../../app/clipboard';
 import {
@@ -19,12 +18,6 @@ import {
   TextInput,
 } from '../../components/ui/Primitives';
 
-const presets = [
-  { label: 'PRO 365', days: 365, windows: 5 },
-  { label: 'BASIC 30', days: 30, windows: 1 },
-  { label: '试用 7', days: 7, windows: 1 },
-] as const;
-
 export function GeneratePage() {
   const { state, dispatch } = useApp();
   const [customerOpen, setCustomerOpen] = useState(false);
@@ -36,15 +29,6 @@ export function GeneratePage() {
         (item) => item.id === state.lastGenerated?.customerId,
       )
     : undefined;
-  const expiryHint = state.generation.start
-    ? formatDate(
-        new Date(
-          new Date(`${state.generation.start}T00:00:00`).getTime() +
-            ((Number.parseInt(state.generation.days, 10) || 1) - 1) * 86400000,
-        ),
-      )
-    : '签发后计算';
-
   const handleCopy = (text: string) => {
     dispatch({ type: 'SHOW_TOAST', message: '密钥已复制', tone: 'jade' });
     void copyText(text);
@@ -59,9 +43,8 @@ export function GeneratePage() {
     try {
       const result = await issueLicense({
         customerId: state.generation.customerId,
-        plan: state.generation.plan,
         start: state.generation.start,
-        days: Number.parseInt(state.generation.days, 10) || 0,
+        end: state.generation.end,
         windows: Number.parseInt(state.generation.windows, 10) || 0,
         machine: state.generation.machine,
         note: state.generation.note,
@@ -160,72 +143,23 @@ export function GeneratePage() {
             flex="1"
             overflowY="auto"
           >
-            <Grid templateColumns="1fr" gap="12px">
-              <Field id="plan" label="套餐名" hint="可自定义 · 右侧为快捷预设">
-                <TextInput id="plan" {...field('plan')} />
-              </Field>
-              <Flex gap="6px" align="end">
-                {presets.map((preset) => (
-                  <Box
-                    as="button"
-                    key={preset.label}
-                    flex="1"
-                    px="8px"
-                    py="8px"
-                    borderWidth="1px"
-                    borderColor={
-                      state.generation.days === String(preset.days) &&
-                      state.generation.windows === String(preset.windows)
-                        ? 'goldDim'
-                        : 'line'
-                    }
-                    bg={
-                      state.generation.days === String(preset.days) &&
-                      state.generation.windows === String(preset.windows)
-                        ? 'goldWash'
-                        : 'ink'
-                    }
-                    color={
-                      state.generation.days === String(preset.days) &&
-                      state.generation.windows === String(preset.windows)
-                        ? 'gold'
-                        : 'textSub'
-                    }
-                    fontSize="10px"
-                    whiteSpace="nowrap"
-                    _hover={{ borderColor: 'goldDim', color: 'gold' }}
-                    onClick={() =>
-                      dispatch({
-                        type: 'APPLY_PRESET',
-                        plan: preset.label,
-                        days: preset.days,
-                        windows: preset.windows,
-                      })
-                    }
-                  >
-                    {preset.label}
-                  </Box>
-                ))}
-              </Flex>
-            </Grid>
-
             <Grid
               templateColumns={{ base: '1fr', md: 'repeat(3, minmax(0, 1fr))' }}
               gap="12px"
             >
               <Field
                 id="start"
-                label="生效起始日（可选）"
-                hint="留空为签发即生效"
+                label="生效开始日期（必填）"
+                hint="从当天开始生效"
               >
                 <TextInput id="start" type="date" {...field('start')} />
               </Field>
               <Field
-                id="days"
-                label="有效期（天）"
-                hint={`可空 · 到期 ${expiryHint}`}
+                id="end"
+                label="生效结束日期（必填）"
+                hint="结束当天仍可使用"
               >
-                <TextInput id="days" type="number" {...field('days')} />
+                <TextInput id="end" type="date" {...field('end')} />
               </Field>
               <Field id="windows" label="窗口额度" hint="实例数">
                 <TextInput
@@ -422,7 +356,7 @@ export function GeneratePage() {
             flexWrap="wrap"
           >
             <Text fontFamily="mono" fontSize="9px" color="textFaint">
-              客户与机器码必填，生成即售出并锁定套餐、区间与机器码
+              客户、机器码及生效日期必填，生成即售出并锁定授权区间与机器码
             </Text>
             <KButton
               variant="primary"
@@ -495,7 +429,7 @@ export function GeneratePage() {
                 ['签名方式', 'Ed25519 · 本机私钥'],
                 ['格式', 'SS2 签名授权码'],
                 ['绑定', '必填绑定机器码，一码一机'],
-                ['套餐', '自定义名称 · 天数 · 窗口'],
+                ['有效期', '开始日期至结束日期 · 结束日当天有效'],
                 ['售出', '生成即售出 · 参数锁定不可修改'],
               ].map(([name, value]) => (
                 <Flex key={name} justify="space-between" gap="12px" minW="0">

@@ -76,6 +76,8 @@ pub enum LicenseError {
     MachineMismatch,
     #[error("序列号已过期")]
     Expired,
+    #[error("序列号尚未生效")]
+    NotYetValid,
     #[error("序列号有效期超出范围")]
     InvalidExpiry,
 }
