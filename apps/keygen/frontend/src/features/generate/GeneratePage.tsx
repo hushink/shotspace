@@ -1,5 +1,5 @@
 import { Box, Flex, Grid, Text } from '@chakra-ui/react';
-import { type ChangeEvent, useState } from 'react';
+import { type ChangeEvent, type RefObject, useRef, useState } from 'react';
 import { useApp } from '../../app/AppContext';
 import { isDesktop, issueLicense } from '../../app/backend';
 import { copyText } from '../../app/clipboard';
@@ -21,6 +21,18 @@ import {
 export function GeneratePage() {
   const { state, dispatch } = useApp();
   const [customerOpen, setCustomerOpen] = useState(false);
+  const startDateRef = useRef<HTMLInputElement>(null);
+  const endDateRef = useRef<HTMLInputElement>(null);
+  const openDatePicker = (ref: RefObject<HTMLInputElement | null>) => {
+    const input = ref.current;
+    if (!input) return;
+    input.focus();
+    try {
+      input.showPicker?.();
+    } catch {
+      // The date field remains editable if the browser blocks its native picker.
+    }
+  };
   const customer = state.customers.find(
     (item) => item.id === state.generation.customerId,
   );
@@ -152,14 +164,80 @@ export function GeneratePage() {
                 label="生效开始日期（必填）"
                 hint="从当天开始生效"
               >
-                <TextInput id="start" type="date" {...field('start')} />
+                <Box position="relative">
+                  <TextInput
+                    id="start"
+                    ref={startDateRef}
+                    type="date"
+                    max={state.generation.end || undefined}
+                    pr="96px"
+                    css={{ '&::-webkit-calendar-picker-indicator': { display: 'none' } }}
+                    onClick={() => openDatePicker(startDateRef)}
+                    {...field('start')}
+                  />
+                  <Box
+                    as="button"
+                    aria-label="选择生效开始日期"
+                    position="absolute"
+                    right="4px"
+                    top="4px"
+                    height="26px"
+                    px="8px"
+                    display="flex"
+                    alignItems="center"
+                    gap="5px"
+                    bg="goldWash"
+                    color="gold"
+                    borderWidth="1px"
+                    borderColor="goldDim"
+                    fontSize="10px"
+                    cursor="pointer"
+                    _hover={{ bg: 'goldDim', color: 'textMain' }}
+                    onClick={() => openDatePicker(startDateRef)}
+                  >
+                    <icons.calendar size={13} /> 选择日期
+                  </Box>
+                </Box>
               </Field>
               <Field
                 id="end"
                 label="生效结束日期（必填）"
                 hint="结束当天仍可使用"
               >
-                <TextInput id="end" type="date" {...field('end')} />
+                <Box position="relative">
+                  <TextInput
+                    id="end"
+                    ref={endDateRef}
+                    type="date"
+                    min={state.generation.start || undefined}
+                    pr="96px"
+                    css={{ '&::-webkit-calendar-picker-indicator': { display: 'none' } }}
+                    onClick={() => openDatePicker(endDateRef)}
+                    {...field('end')}
+                  />
+                  <Box
+                    as="button"
+                    aria-label="选择生效结束日期"
+                    position="absolute"
+                    right="4px"
+                    top="4px"
+                    height="26px"
+                    px="8px"
+                    display="flex"
+                    alignItems="center"
+                    gap="5px"
+                    bg="goldWash"
+                    color="gold"
+                    borderWidth="1px"
+                    borderColor="goldDim"
+                    fontSize="10px"
+                    cursor="pointer"
+                    _hover={{ bg: 'goldDim', color: 'textMain' }}
+                    onClick={() => openDatePicker(endDateRef)}
+                  >
+                    <icons.calendar size={13} /> 选择日期
+                  </Box>
+                </Box>
               </Field>
               <Field id="windows" label="窗口额度" hint="实例数">
                 <TextInput

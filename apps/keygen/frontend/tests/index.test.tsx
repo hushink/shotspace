@@ -69,6 +69,21 @@ describe('keygen shell', () => {
 });
 
 describe('generate key', () => {
+  test('opens the native picker from either date button', () => {
+    render(<App />);
+    navigate('生成密钥');
+
+    for (const label of ['生效开始日期', '生效结束日期']) {
+      const input = screen.getByLabelText(`${label}（必填）`);
+      let opened = 0;
+      Object.defineProperty(input, 'showPicker', {
+        value: () => { opened += 1; },
+      });
+      fireEvent.click(screen.getByRole('button', { name: `选择${label}` }));
+      expect(opened).toBe(1);
+    }
+  });
+
   test('generates and exports a key for the selected customer', () => {
     render(<App />);
     navigate('生成密钥');

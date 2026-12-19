@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 
 ROOT = Path(__file__).resolve().parent.parent
-NAME = "keygen-0.1.0-windows-x64-portable-20261219-r8-dates-INTERNAL"
+NAME = "keygen-0.1.0-windows-x64-portable-20261219-r9-calendar-INTERNAL"
 DEST = ROOT / "dist" / NAME
 ARCHIVE = ROOT / "dist" / f"{NAME}.zip"
 EXE = ROOT / "target" / "release" / "keygen.exe"
