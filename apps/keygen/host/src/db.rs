@@ -263,7 +263,7 @@ fn seed_customers() -> Vec<Customer> {
             "zhang_1988",
             "43 区 · 怀旧",
             "战天",
-            "客诉补发，走微信；偏好 PRO 365 套餐，交付前先确认机器码。",
+            "客诉补发，走微信；交付前先确认机器码。",
             &["售后", "渠道 A", "老客户"],
             "2025-09-18 20:10",
             "2025-11-20 21:04",
@@ -395,6 +395,9 @@ fn seed_customers() -> Vec<Customer> {
             "2025-08-02 11:00",
         ),
     ]
+    .into_iter()
+    .take(2)
+    .collect()
 }
 
 fn seed_keys() -> Result<Vec<LicenseKey>, String> {
@@ -403,7 +406,7 @@ fn seed_keys() -> Result<Vec<LicenseKey>, String> {
     }
     let specs: [(&str, u32, u32, &str, &str, &str, &str, &str); 8] = [
         (
-            "PRO 渠道版",
+            "日期授权",
             365,
             5,
             "4F2A-91C7-BD30-8E55",
@@ -423,7 +426,7 @@ fn seed_keys() -> Result<Vec<LicenseKey>, String> {
             "",
         ),
         (
-            "BASIC 30",
+            "日期授权",
             30,
             1,
             "9C71-77B4-2C09-21D0",
@@ -487,6 +490,7 @@ fn seed_keys() -> Result<Vec<LicenseKey>, String> {
     specs
         .iter()
         .enumerate()
+        .filter(|(index, _)| *index == 0 || *index == 2)
         .map(
             |(index, (plan, days, windows, machine, customer, sold_at, expires, note))| {
                 let serial =
@@ -921,10 +925,10 @@ mod tests {
     #[tokio::test]
     async fn seeds_a_demo_store() {
         let snapshot = open().await.snapshot().await.unwrap();
-        assert_eq!(snapshot.customers.len(), 8);
-        assert_eq!(snapshot.keys.len(), 8);
-        assert_eq!(snapshot.stats.total_customers, 8);
-        assert_eq!(snapshot.stats.total_keys, 8);
+        assert_eq!(snapshot.customers.len(), 2);
+        assert_eq!(snapshot.keys.len(), 2);
+        assert_eq!(snapshot.stats.total_customers, 2);
+        assert_eq!(snapshot.stats.total_keys, 2);
         assert!(
             snapshot
                 .keys
@@ -1026,7 +1030,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(saved.customers[0].name, "老张头");
-        assert_eq!(saved.keys.len(), 7);
+        assert_eq!(saved.keys.len(), 1);
         assert!(!saved.keys.iter().any(|key| key.id == removed));
     }
 
@@ -1051,11 +1055,11 @@ mod tests {
         let snapshot = db.snapshot().await.unwrap();
         let key_id = snapshot.keys[0].id.clone();
         let after_key = db.delete_license(&key_id).await.unwrap();
-        assert_eq!(after_key.keys.len(), 7);
+        assert_eq!(after_key.keys.len(), 1);
         assert!(!after_key.keys.iter().any(|key| key.id == key_id));
 
         let after_customer = db.delete_customer("c2").await.unwrap();
-        assert_eq!(after_customer.customers.len(), 7);
+        assert_eq!(after_customer.customers.len(), 1);
         assert!(
             !after_customer
                 .customers
@@ -1076,8 +1080,8 @@ mod tests {
         let json = db.export_store().await.unwrap();
         let target = Database::open_in_memory().await.unwrap();
         let imported = target.import_store(&json).await.unwrap();
-        assert_eq!(imported.customers.len(), 8);
-        assert_eq!(imported.keys.len(), 8);
+        assert_eq!(imported.customers.len(), 2);
+        assert_eq!(imported.keys.len(), 2);
         assert!(json.contains("\"schemaVersion\""));
     }
 

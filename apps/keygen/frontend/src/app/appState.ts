@@ -59,14 +59,14 @@ export const initialState: AppState = {
   dialog: null,
   toast: null,
   stats: {
-    totalKeys: 128,
-    activeKeys: 109,
-    expiringKeys: 6,
-    expiredKeys: 13,
-    totalCustomers: 46,
-    newCustomers: 5,
-    repeatCustomers: 12,
-    expiringCustomers: 9,
+    totalKeys: 2,
+    activeKeys: 0,
+    expiringKeys: 0,
+    expiredKeys: 2,
+    totalCustomers: 2,
+    newCustomers: 0,
+    repeatCustomers: 2,
+    expiringCustomers: 0,
   },
 };
 

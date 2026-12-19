@@ -28,6 +28,7 @@ describe('keygen shell', () => {
   test('shows the overview statistics and recent keys', () => {
     render(<App />);
 
+    expect(screen.getByText('传奇助手')).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: '概览' })).toBeInTheDocument();
     expect(screen.getByText('已签发')).toBeInTheDocument();
     expect(screen.getByText('7 天内到期')).toBeInTheDocument();
@@ -73,6 +74,8 @@ describe('generate key', () => {
     render(<App />);
     navigate('生成密钥');
 
+    expect(screen.getByText('最多同时运行的游戏窗口（实例）数量')).toBeInTheDocument();
+
     for (const label of ['生效开始日期', '生效结束日期']) {
       const input = screen.getByLabelText(`${label}（必填）`);
       let opened = 0;
@@ -96,7 +99,7 @@ describe('generate key', () => {
     expect(screen.getByText(/本次生成/)).toBeInTheDocument();
 
     navigate('密钥管理');
-    expect(screen.getByText(/共 129 枚/)).toBeInTheDocument();
+    expect(screen.getByText(/共 3 枚/)).toBeInTheDocument();
   });
 
   test('clears the signing parameters', () => {
@@ -133,9 +136,9 @@ describe('key management', () => {
     navigate('密钥管理');
 
     fireEvent.change(screen.getByRole('searchbox', { name: '搜索密钥' }), {
-      target: { value: '夜风' },
+      target: { value: '阿凯' },
     });
-    expect(screen.getByText('B7C2-41F0-9A3D-55E1')).toBeInTheDocument();
+    expect(screen.getByText('D1E8-77B4-2C09-AB33')).toBeInTheDocument();
     expect(screen.queryByText('LA4F-9C2D-7E1B-30AA')).not.toBeInTheDocument();
 
     fireEvent.change(screen.getByRole('searchbox', { name: '搜索密钥' }), {
@@ -143,8 +146,8 @@ describe('key management', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: /已过期/ }));
 
-    expect(screen.getByText('F3A9-2D6C-88B1-40CC')).toBeInTheDocument();
-    expect(screen.queryByText('LA4F-9C2D-7E1B-30AA')).not.toBeInTheDocument();
+    expect(screen.getByText('D1E8-77B4-2C09-AB33')).toBeInTheDocument();
+    expect(screen.getByText('LA4F-9C2D-7E1B-30AA')).toBeInTheDocument();
   });
 
   test('opens a key detail and copies the serial', () => {

@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 
 ROOT = Path(__file__).resolve().parent.parent
-NAME = "keygen-0.1.0-windows-x64-portable-20261219-r9-calendar-INTERNAL"
+NAME = "keygen-0.1.0-windows-x64-portable-20261219-r11-polish-INTERNAL"
 DEST = ROOT / "dist" / NAME
 ARCHIVE = ROOT / "dist" / f"{NAME}.zip"
 EXE = ROOT / "target" / "release" / "keygen.exe"
@@ -26,6 +26,26 @@ INDEX = ROOT / "apps" / "keygen" / "frontend" / "dist" / "index.html"
 
 def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def is_legacy_demo(path: Path) -> bool:
+    """Discard only the untouched eight-record demo, never an edited store."""
+    with sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True) as db:
+        customers = db.execute("SELECT id, name FROM customers ORDER BY id").fetchall()
+        machines = db.execute("SELECT machine FROM licenses ORDER BY machine").fetchall()
+    if customers == [("c1", "老张"), ("c2", "阿凯")] and machines == [
+        ("4F2A-91C7-BD30-8E55",), ("9C71-77B4-2C09-21D0",),
+    ]:
+        return True
+    return customers == [
+        ("c1", "老张"), ("c2", "阿凯"), ("c3", "夜风"), ("c4", "小七"),
+        ("c5", "老李"), ("c6", "半城"), ("c7", "云中"), ("c8", "无名"),
+    ] and machines == sorted([
+        ("4F2A-91C7-BD30-8E55",), ("C2B7-41F0-9A3D-4E10",),
+        ("9C71-77B4-2C09-21D0",), ("8B31-2D6C-88B1-04FA",),
+        ("",), ("2B6E-19AA-3B82-77A1",),
+        ("9C71-5D31-9E44-21D0",), ("5D31-80C1-4D77-9E44",),
+    ])
 
 
 def main() -> None:
@@ -62,7 +82,7 @@ def main() -> None:
     appdata = os.environ.get("APPDATA")
     legacy = Path(appdata) / "com.hushink.keygen" / "keygen.sqlite3" if appdata else None
     source_database = previous[0] if previous else legacy
-    if source_database and source_database.is_file():
+    if source_database and source_database.is_file() and not is_legacy_demo(source_database):
         with sqlite3.connect(f"file:{source_database.as_posix()}?mode=ro", uri=True) as source:
             with sqlite3.connect(database) as target:
                 source.backup(target)

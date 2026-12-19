@@ -156,13 +156,12 @@ export function GeneratePage() {
             overflowY="auto"
           >
             <Grid
-              templateColumns={{ base: '1fr', md: 'repeat(3, minmax(0, 1fr))' }}
+              templateColumns={{ base: '1fr', md: 'repeat(2, minmax(0, 1fr))' }}
               gap="12px"
             >
               <Field
                 id="start"
                 label="生效开始日期（必填）"
-                hint="从当天开始生效"
               >
                 <Box position="relative">
                   <TextInput
@@ -170,7 +169,9 @@ export function GeneratePage() {
                     ref={startDateRef}
                     type="date"
                     max={state.generation.end || undefined}
-                    pr="96px"
+                    pr="50px"
+                    height="42px"
+                    fontSize="13px"
                     css={{ '&::-webkit-calendar-picker-indicator': { display: 'none' } }}
                     onClick={() => openDatePicker(startDateRef)}
                     {...field('start')}
@@ -179,30 +180,28 @@ export function GeneratePage() {
                     as="button"
                     aria-label="选择生效开始日期"
                     position="absolute"
-                    right="4px"
-                    top="4px"
-                    height="26px"
-                    px="8px"
+                    right="1px"
+                    top="1px"
+                    width="42px"
+                    height="40px"
                     display="flex"
                     alignItems="center"
-                    gap="5px"
-                    bg="goldWash"
+                    justifyContent="center"
+                    bg="panelHi"
                     color="gold"
-                    borderWidth="1px"
-                    borderColor="goldDim"
-                    fontSize="10px"
+                    borderLeftWidth="1px"
+                    borderColor="line"
                     cursor="pointer"
-                    _hover={{ bg: 'goldDim', color: 'textMain' }}
+                    _hover={{ bg: 'goldWash', color: 'gold' }}
                     onClick={() => openDatePicker(startDateRef)}
                   >
-                    <icons.calendar size={13} /> 选择日期
+                    <icons.calendar size={17} />
                   </Box>
                 </Box>
               </Field>
               <Field
                 id="end"
                 label="生效结束日期（必填）"
-                hint="结束当天仍可使用"
               >
                 <Box position="relative">
                   <TextInput
@@ -210,7 +209,9 @@ export function GeneratePage() {
                     ref={endDateRef}
                     type="date"
                     min={state.generation.start || undefined}
-                    pr="96px"
+                    pr="50px"
+                    height="42px"
+                    fontSize="13px"
                     css={{ '&::-webkit-calendar-picker-indicator': { display: 'none' } }}
                     onClick={() => openDatePicker(endDateRef)}
                     {...field('end')}
@@ -219,36 +220,43 @@ export function GeneratePage() {
                     as="button"
                     aria-label="选择生效结束日期"
                     position="absolute"
-                    right="4px"
-                    top="4px"
-                    height="26px"
-                    px="8px"
+                    right="1px"
+                    top="1px"
+                    width="42px"
+                    height="40px"
                     display="flex"
                     alignItems="center"
-                    gap="5px"
-                    bg="goldWash"
+                    justifyContent="center"
+                    bg="panelHi"
                     color="gold"
-                    borderWidth="1px"
-                    borderColor="goldDim"
-                    fontSize="10px"
+                    borderLeftWidth="1px"
+                    borderColor="line"
                     cursor="pointer"
-                    _hover={{ bg: 'goldDim', color: 'textMain' }}
+                    _hover={{ bg: 'goldWash', color: 'gold' }}
                     onClick={() => openDatePicker(endDateRef)}
                   >
-                    <icons.calendar size={13} /> 选择日期
+                    <icons.calendar size={17} />
                   </Box>
                 </Box>
               </Field>
-              <Field id="windows" label="窗口额度" hint="实例数">
-                <TextInput
-                  id="windows"
-                  type="number"
-                  min={1}
-                  max={5}
-                  {...field('windows')}
-                />
-              </Field>
             </Grid>
+
+            <Flex align="end" gap="12px" flexWrap="wrap">
+              <Box width="138px" flexShrink={0}>
+                <Field id="windows" label="窗口额度" hint="1–5 个">
+                  <TextInput
+                    id="windows"
+                    type="number"
+                    min={1}
+                    max={5}
+                    {...field('windows')}
+                  />
+                </Field>
+              </Box>
+              <Text fontSize="11px" color="textSub" lineHeight="38px">
+                最多同时运行的游戏窗口（实例）数量
+              </Text>
+            </Flex>
 
             <Field
               id="machine"
@@ -273,7 +281,7 @@ export function GeneratePage() {
                   as="button"
                   id="customer"
                   width="full"
-                  height="34px"
+                  height="38px"
                   display="flex"
                   alignItems="center"
                   gap="8px"
@@ -287,7 +295,7 @@ export function GeneratePage() {
                 >
                   <Text
                     flex="1"
-                    fontSize="11px"
+                    fontSize="12px"
                     color={customer ? 'textMain' : 'textFaint'}
                     truncate
                   >
@@ -344,13 +352,13 @@ export function GeneratePage() {
                           setCustomerOpen(false);
                         }}
                       >
-                        <Text fontSize="10px" color="textMain">
+                        <Text fontSize="11px" color="textMain">
                           {item.name}
                         </Text>
                         <Box flex="1" />
                         <Text
                           fontFamily="mono"
-                          fontSize="8.5px"
+                          fontSize="11px"
                           color="textFaint"
                         >
                           {item.contactType} {item.contact}
@@ -365,7 +373,7 @@ export function GeneratePage() {
                       gap="7px"
                       align="center"
                       color="gold"
-                      fontSize="10px"
+                      fontSize="11px"
                       onClick={() => {
                         setCustomerOpen(false);
                         dispatch({ type: 'START_NEW_CUSTOMER' });
@@ -398,7 +406,7 @@ export function GeneratePage() {
               flexWrap="wrap"
             >
               <Box minW="0">
-                <Text fontFamily="mono" fontSize="8.5px" color="textFaint">
+                <Text fontFamily="mono" fontSize="11px" color="textFaint">
                   签名预览 · SAMPLE
                 </Text>
                 <Text
@@ -413,10 +421,10 @@ export function GeneratePage() {
               </Box>
               <Box flex="1" />
               <Box textAlign="right">
-                <Text fontFamily="mono" fontSize="8.5px" color="textFaint">
+                <Text fontFamily="mono" fontSize="11px" color="textFaint">
                   签发后状态
                 </Text>
-                <Text fontFamily="mono" fontSize="9px" color="gold" mt="3px">
+                <Text fontFamily="mono" fontSize="11px" color="gold" mt="3px">
                   已售出 · {customer?.name ?? '—'} · 参数锁定
                 </Text>
               </Box>
@@ -433,7 +441,7 @@ export function GeneratePage() {
             borderColor="lineSoft"
             flexWrap="wrap"
           >
-            <Text fontFamily="mono" fontSize="9px" color="textFaint">
+            <Text fontFamily="mono" fontSize="11px" color="textFaint">
               客户、机器码及生效日期必填，生成即售出并锁定授权区间与机器码
             </Text>
             <KButton
@@ -460,7 +468,7 @@ export function GeneratePage() {
               px="18px"
             >
               {generated ? (
-                <Text fontFamily="mono" fontSize="8.5px" color="jade">
+                <Text fontFamily="mono" fontSize="11px" color="jade">
                   1 枚 · 已售给{generated.name}
                 </Text>
               ) : null}
@@ -470,7 +478,7 @@ export function GeneratePage() {
                 <Box flex="1" minW="0">
                   <Text
                     fontFamily="mono"
-                    fontSize="9.5px"
+                    fontSize="11px"
                     color="textMain"
                     wordBreak="break-all"
                   >
@@ -492,7 +500,7 @@ export function GeneratePage() {
                   复制
                 </KButton>
               </Flex>
-              <Text fontFamily="mono" fontSize="8.5px" color="textFaint">
+              <Text fontFamily="mono" fontSize="11px" color="textFaint">
                 {generated
                   ? `已写入本地密钥库并售给${generated.name}，参数已锁定`
                   : '生成后自动写入本地密钥库，并绑定所选客户'}
@@ -508,15 +516,16 @@ export function GeneratePage() {
                 ['格式', 'SS2 签名授权码'],
                 ['绑定', '必填绑定机器码，一码一机'],
                 ['有效期', '开始日期至结束日期 · 结束日当天有效'],
+                ['窗口额度', '最多同时运行的游戏窗口数（1–5）'],
                 ['售出', '生成即售出 · 参数锁定不可修改'],
               ].map(([name, value]) => (
                 <Flex key={name} justify="space-between" gap="12px" minW="0">
-                  <Text fontSize="9.5px" color="textFaint" flexShrink={0}>
+                  <Text fontSize="11px" color="textFaint" flexShrink={0}>
                     {name}
                   </Text>
                   <Text
                     fontFamily="mono"
-                    fontSize="9px"
+                    fontSize="11px"
                     color="textSub"
                     textAlign="right"
                   >
@@ -538,7 +547,7 @@ export function GeneratePage() {
               <Box color="gold" flexShrink={0} mt="1px">
                 <icons.info size={13} />
               </Box>
-              <Text fontSize="9px" lineHeight="1.6">
+              <Text fontSize="11px" lineHeight="1.6">
                 私钥仅存于本机，丢失后无法再次签发出可验签的序列号，请定期备份密钥库。
               </Text>
             </Flex>

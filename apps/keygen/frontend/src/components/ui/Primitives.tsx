@@ -284,14 +284,14 @@ export function StatGrid({ items }: { items: StatItem[] }) {
 export function TextInput({ ...props }: ComponentProps<typeof InputBase>) {
   return (
     <InputBase
-      height="34px"
+      height="38px"
       width="full"
       bg="ink"
       borderWidth="1px"
       borderColor="line"
       borderRadius="1px"
       px="11px"
-      fontSize="12px"
+      fontSize="13px"
       color="textMain"
       _placeholder={{ color: 'textFaint' }}
       _hover={{ borderColor: 'goldDim' }}
@@ -345,7 +345,7 @@ export function Field({
       <Flex align="center" justify="space-between" gap="8px" mb="7px">
         <LabelBase
           htmlFor={id}
-          fontSize="11px"
+          fontSize="12px"
           color="textFaint"
           whiteSpace="nowrap"
         >
@@ -354,7 +354,7 @@ export function Field({
         {hint ? (
           <Text
             fontFamily="mono"
-            fontSize="8px"
+            fontSize="10px"
             color="textFaint"
             textAlign="right"
             truncate

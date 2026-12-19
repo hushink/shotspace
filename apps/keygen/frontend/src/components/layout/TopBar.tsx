@@ -104,26 +104,26 @@ export function TopBar() {
             fontWeight="600"
             color="gold"
           >
-            钥
+            传
           </Text>
         </Flex>
         <Flex direction="column" gap="3px">
           <Text
             fontFamily="heading"
-            fontSize="15px"
+            fontSize="17px"
             fontWeight="600"
             letterSpacing="2px"
             color="textMain"
           >
-            密钥中心
+            传奇助手
           </Text>
           <Text
             fontFamily="mono"
-            fontSize="8.5px"
-            letterSpacing="2px"
+            fontSize="10px"
+            letterSpacing="1px"
             color="textFaint"
           >
-            LEGEND KEYGEN
+            密钥中心 · KEYGEN
           </Text>
         </Flex>
       </Flex>

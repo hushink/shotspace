@@ -1,6 +1,6 @@
 import type { Customer, GenerationForm, LicenseKey } from './types';
 
-export const initialCustomers: Customer[] = [
+const demoCustomers: Customer[] = [
   {
     id: 'c1',
     code: 'C-0047',
@@ -14,7 +14,7 @@ export const initialCustomers: Customer[] = [
     gameAccount: 'zhang_1988',
     server: '43 区 · 怀旧',
     role: '战天',
-    note: '客诉补发，走微信；偏好 PRO 365 套餐，交付前先确认机器码。',
+    note: '客诉补发，走微信；交付前先确认机器码。',
     tags: ['售后', '渠道 A', '老客户'],
     firstPurchase: '2025-09-18 20:10',
     lastSold: '2025-11-20 21:04',
@@ -171,18 +171,20 @@ export const initialCustomers: Customer[] = [
   },
 ];
 
-export const initialKeys: LicenseKey[] = [
+export const initialCustomers: Customer[] = demoCustomers.slice(0, 2);
+
+const demoKeys: LicenseKey[] = [
   {
     id: 'k1',
     serial: 'LA4F-9C2D-7E1B-30AA',
-    plan: 'PRO 渠道版',
+    plan: '日期授权',
     days: 365,
     windows: 5,
     machine: '4F2A-91C7-BD30-8E55',
     customerId: 'c1',
     soldAt: '2025-11-20 21:04',
     expires: '2026-11-20',
-    status: '在售中',
+    status: '已过期',
     note: '客诉补发',
   },
   {
@@ -201,14 +203,14 @@ export const initialKeys: LicenseKey[] = [
   {
     id: 'k3',
     serial: 'D1E8-77B4-2C09-AB33',
-    plan: 'BASIC 30',
+    plan: '日期授权',
     days: 30,
     windows: 1,
     machine: '9C71-77B4-2C09-21D0',
     customerId: 'c2',
     soldAt: '2025-11-19 09:12',
     expires: '2025-12-20',
-    status: '在售中',
+    status: '已过期',
     note: '',
   },
   {
@@ -277,6 +279,10 @@ export const initialKeys: LicenseKey[] = [
     note: '',
   },
 ];
+
+export const initialKeys: LicenseKey[] = demoKeys.filter(
+  (key) => key.id === 'k1' || key.id === 'k3',
+);
 
 export const initialGeneration: GenerationForm = {
   start: '2026-03-01',
