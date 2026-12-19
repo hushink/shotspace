@@ -205,7 +205,7 @@ export function CustomersPage() {
   };
 
   return (
-    <Flex direction="column" gap="18px" height="full">
+    <Flex direction="column" gap="14px" minH="full">
       <PageHeader
         eyebrow="客户管理 / CUSTOMERS"
         title="客户管理"
@@ -255,10 +255,10 @@ export function CustomersPage() {
       />
 
       <Flex
-        gap="18px"
+        gap="14px"
         flex="1"
         minH="0"
-        direction={{ base: 'column', xl: 'row' }}
+        direction={{ base: 'column', md: 'row' }}
       >
         <Panel
           flex="1"

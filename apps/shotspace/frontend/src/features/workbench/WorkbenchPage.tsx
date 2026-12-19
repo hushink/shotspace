@@ -538,13 +538,9 @@ function StatusPanel({ view }: { view?: RuntimeWorkbenchView }) {
             <Text
               fontSize="11.5px"
               lineHeight="17px"
-              color={
-                tone === 'gold' ? 'gold' : 'textMain'
-              }
+              color={tone === 'gold' ? 'gold' : 'textMain'}
               fontFamily={
-                label === '步骤' ||
-                label === '线内进度' ||
-                label === '已用'
+                label === '步骤' || label === '线内进度' || label === '已用'
                   ? 'mono'
                   : 'body'
               }
@@ -1741,9 +1737,7 @@ function SettledWorkbench() {
                     fontSize="11.5px"
                     lineHeight="17px"
                     fontFamily={
-                      ['步骤', '线内进度', '已用', '轮转'].includes(
-                        label,
-                      )
+                      ['步骤', '线内进度', '已用', '轮转'].includes(label)
                         ? 'mono'
                         : 'body'
                     }
@@ -2048,6 +2042,13 @@ function RuntimeLiveWorkbench({ data }: { data: RuntimeWorkbenchData }) {
 function RuntimeUnboundWorkbench({ data }: { data: RuntimeWorkbenchData }) {
   const { pushToast } = useToast();
   const navigate = useNavigate();
+  const { licenseStatus } = useAppState();
+  const planName = {
+    trial: '体验版',
+    basic: '基础版',
+    pro: '专业版',
+    superadmin: '超级管理员',
+  }[licenseStatus?.plan ?? 'trial'];
   const serviceRunning = data.serviceRunning;
 
   const handleRescan = () => {
@@ -2286,8 +2287,8 @@ function RuntimeUnboundWorkbench({ data }: { data: RuntimeWorkbenchData }) {
             [
               '授权额度',
               'QUOTA',
-              `${data.status.instances.length} / 5 实例`,
-              'PRO · 365 天',
+              `${data.status.instances.length} / ${licenseStatus?.windows ?? 0} 实例`,
+              `${planName} · 有效至 ${licenseStatus?.expiresOn ?? '—'}`,
             ],
             [
               '环境状态',

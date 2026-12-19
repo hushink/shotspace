@@ -79,9 +79,9 @@ export function TopBar() {
   return (
     <Flex
       as="header"
-      height="78px"
-      px="36px"
-      gap="34px"
+      height="64px"
+      px={{ base: '14px', md: '20px' }}
+      gap={{ base: '12px', md: '18px' }}
       align="center"
       borderBottomWidth="1px"
       borderColor="lineSoft"
@@ -90,9 +90,9 @@ export function TopBar() {
       userSelect="none"
       onPointerDown={handlePointerDown}
     >
-      <Flex gap="13px" align="center" flexShrink={0}>
+      <Flex gap="10px" align="center" flexShrink={0}>
         <Flex
-          boxSize="40px"
+          boxSize="34px"
           borderWidth="1px"
           borderColor="goldDim"
           align="center"
@@ -133,7 +133,7 @@ export function TopBar() {
       <Flex
         as="nav"
         aria-label="主导航"
-        gap="26px"
+        gap={{ base: '10px', md: '18px' }}
         align="center"
         flexShrink={0}
         minW="0"
@@ -152,7 +152,7 @@ export function TopBar() {
               onClick={() => dispatch({ type: 'NAVIGATE', route: item.route })}
             >
               <Text
-                fontSize="13.5px"
+                fontSize="14px"
                 color={active ? 'gold' : 'textSub'}
                 _hover={{ color: active ? 'gold' : 'textMain' }}
                 whiteSpace="nowrap"
@@ -191,7 +191,9 @@ export function TopBar() {
         flexShrink={0}
       />
 
-      <Clock />
+      <Box display={{ base: 'none', lg: 'block' }}>
+        <Clock />
+      </Box>
 
       <Flex gap="4px" align="center" flexShrink={0}>
         <WindowButton

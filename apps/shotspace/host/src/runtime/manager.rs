@@ -80,6 +80,12 @@ struct InstanceFailure {
 }
 
 impl RuntimeManager {
+    pub fn set_window_limit(&mut self, limit: usize) {
+        if self.config.window_limit != limit {
+            self.config.window_limit = limit;
+            self.last_scan_ms = None;
+        }
+    }
     /// 构造运行时管理器；`master_switch` 为持久化的总开关状态。
     pub fn new(
         config: RuntimeManagerConfig,
@@ -590,20 +596,14 @@ impl RuntimeManager {
         key: CheckpointKey,
     ) -> Result<ManagedExecutor, String> {
         let instance_id = config.instance_id.clone();
-        let executor = InstanceExecutor::new_with_checkpoint(
-            config,
-            Arc::clone(&self.services),
-            resume,
-        )
-        .map_err(|error| {
-            let message = error.to_string();
-            logging::error(
-                Some(&instance_id),
-                format!("实例执行器创建失败：{message}"),
-            );
-            message
-        })?
-        .with_progress_sink(self.checkpoint_sink(key));
+        let executor =
+            InstanceExecutor::new_with_checkpoint(config, Arc::clone(&self.services), resume)
+                .map_err(|error| {
+                    let message = error.to_string();
+                    logging::error(Some(&instance_id), format!("实例执行器创建失败：{message}"));
+                    message
+                })?
+                .with_progress_sink(self.checkpoint_sink(key));
         match self.executor_mode {
             ExecutorMode::Inline => Ok(ManagedExecutor::inline(executor)),
             ExecutorMode::Threaded => ManagedExecutor::spawn(executor).map_err(|error| {
@@ -739,9 +739,7 @@ impl RuntimeManager {
         for (id, fingerprint) in lost {
             logging::warn(
                 Some(&id),
-                format!(
-                    "窗口丢失或不再匹配，移除实例：指纹={fingerprint} now={now_ms}"
-                ),
+                format!("窗口丢失或不再匹配，移除实例：指纹={fingerprint} now={now_ms}"),
             );
             if let Some(executor) = self.executors.get_mut(&id) {
                 executor.abort(now_ms);
@@ -789,7 +787,10 @@ impl RuntimeManager {
             if let Err(error) = self.windows.prewarm_window(&assignment.handle) {
                 logging::warn(
                     None,
-                    format!("窗口截图预热失败：handle={} error={error}", assignment.handle),
+                    format!(
+                        "窗口截图预热失败：handle={} error={error}",
+                        assignment.handle
+                    ),
                 );
                 self.push_event(
                     now_ms,
@@ -935,10 +936,7 @@ impl RuntimeManager {
     fn stop_all_instances(&mut self, now_ms: i64) {
         logging::info(
             None,
-            format!(
-                "停止全部实例：实例数={} now={now_ms}",
-                self.executors.len()
-            ),
+            format!("停止全部实例：实例数={} now={now_ms}", self.executors.len()),
         );
         let ids: Vec<InstanceId> = self
             .runtime
@@ -1356,11 +1354,8 @@ mod tests {
             if let Some(map_name) = self.map_name.lock().expect("锁可用").clone() {
                 let map = RecognitionResult::Text { value: map_name };
                 snapshot.insert(RecognitionItemId::CurrentMap, map.clone());
-                let _ = history.resolve(
-                    RecognitionItemId::CurrentMap,
-                    Some(map),
-                    Default::default(),
-                );
+                let _ =
+                    history.resolve(RecognitionItemId::CurrentMap, Some(map), Default::default());
             }
             snapshot
         }
@@ -1743,10 +1738,12 @@ mod tests {
 
         input.release.open();
         assert!(
-            wait_for(&mut manager, |manager| kinds(manager).iter().any(|kind| matches!(
-                kind,
-                RuntimeEventKind::StepSucceeded { .. } | RuntimeEventKind::RoundSettled { .. }
-            ))),
+            wait_for(&mut manager, |manager| kinds(manager).iter().any(
+                |kind| matches!(
+                    kind,
+                    RuntimeEventKind::StepSucceeded { .. } | RuntimeEventKind::RoundSettled { .. }
+                )
+            )),
             "实例执行完成后事件应回到管理器"
         );
         let threads = input.clicks.lock().expect("锁可用").clone();
@@ -1777,9 +1774,9 @@ mod tests {
             true,
         );
 
-        assert!(wait_for(&mut manager, |manager| kinds(manager)
-            .iter()
-            .any(|kind| matches!(kind, RuntimeEventKind::RoundSettled { .. }))));
+        assert!(wait_for(&mut manager, |manager| kinds(manager).iter().any(
+            |kind| matches!(kind, RuntimeEventKind::RoundSettled { .. })
+        )));
         let status = manager.status();
         assert_eq!(status.instances[0].state, InstanceState::Running);
         assert!(
@@ -1818,9 +1815,9 @@ mod tests {
             true,
         );
         let (_, logs) = crate::runtime::logging::test_capture::capture(|| {
-            assert!(wait_for(&mut manager, |manager| kinds(manager)
-                .iter()
-                .any(|kind| matches!(kind, RuntimeEventKind::RoundSettled { .. }))));
+            assert!(wait_for(&mut manager, |manager| kinds(manager).iter().any(
+                |kind| matches!(kind, RuntimeEventKind::RoundSettled { .. })
+            )));
         });
         assert!(
             logs.iter()
@@ -1833,8 +1830,8 @@ mod tests {
             "缺少执行线程 tick 日志: {logs:?}"
         );
         assert!(
-            logs.iter().any(|line| line.contains("执行线程 tick 完成")
-                && line.contains("[i-1]")),
+            logs.iter()
+                .any(|line| line.contains("执行线程 tick 完成") && line.contains("[i-1]")),
             "缺少执行线程 tick 完成日志: {logs:?}"
         );
         assert!(
@@ -1860,11 +1857,13 @@ mod tests {
         );
 
         assert!(
-            wait_for(&mut manager, |manager| manager
-                .status()
-                .instances
-                .first()
-                .is_some_and(|instance| instance.state == InstanceState::Abnormal)),
+            wait_for(&mut manager, |manager| {
+                manager
+                    .status()
+                    .instances
+                    .first()
+                    .is_some_and(|instance| instance.state == InstanceState::Abnormal)
+            }),
             "执行线程 panic 应被隔离并让实例进入异常态"
         );
         let events = manager.events();
@@ -3016,10 +3015,7 @@ mod tests {
     fn manager_start_after_stop_resumes_from_checkpoint_step_instead_of_route_start() {
         let plan = plan_with_stages(
             "Mir2",
-            vec![
-                key_stage("s1", "A", None),
-                key_stage("s2", "B", Some(500)),
-            ],
+            vec![key_stage("s1", "A", None), key_stage("s2", "B", Some(500))],
         );
         let store = Arc::new(MemoryCheckpointStore::new());
         let mut harness = harness(
@@ -3045,10 +3041,7 @@ mod tests {
         let keys = harness.input.keys();
         assert_eq!(
             &keys[4..],
-            &[
-                ("B".to_string(), true),
-                ("B".to_string(), false),
-            ],
+            &[("B".to_string(), true), ("B".to_string(), false),],
             "继续时应从检查点所在环节步骤开始，不重复已完成的 s1"
         );
     }
@@ -3071,10 +3064,7 @@ mod tests {
         harness.manager.tick(0, noon());
         assert_eq!(
             harness.input.keys(),
-            vec![
-                ("B".to_string(), true),
-                ("B".to_string(), false),
-            ],
+            vec![("B".to_string(), true), ("B".to_string(), false),],
             "启动时已经位于目标地图，应直接执行挂机环节"
         );
         harness.manager.pause_runtime(100).expect("人为中断暂停");
@@ -3136,10 +3126,7 @@ mod tests {
         harness.manager.tick(0, noon());
         assert_eq!(
             harness.input.keys(),
-            vec![
-                ("B".to_string(), true),
-                ("B".to_string(), false),
-            ],
+            vec![("B".to_string(), true), ("B".to_string(), false),],
             "地图与检查点一致时从检查点步骤继续，不重复之前的环节"
         );
         let events = kinds(&harness.manager);

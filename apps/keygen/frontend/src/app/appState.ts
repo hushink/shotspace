@@ -167,8 +167,36 @@ export function keyMatchesSearch(
 ): boolean {
   const query = search.trim().toLowerCase();
   if (!query) return true;
-  return [key.serial, key.plan, key.machine, customerName].some((value) =>
-    value.toLowerCase().includes(query),
+  const compact = (value: string) =>
+    value.toLowerCase().replace(/[\s._-]/g, '');
+  const compactQuery = compact(query);
+  return [
+    key.serial,
+    key.plan,
+    key.machine,
+    customerName,
+    key.soldAt,
+    key.expires,
+  ].some(
+    (value) =>
+      value.toLowerCase().includes(query) ||
+      (compactQuery.length > 0 && compact(value).includes(compactQuery)),
+  );
+}
+
+export type KeySortOrder =
+  'sold-new' | 'sold-old' | 'expires-new' | 'expires-old';
+
+export function sortKeys(
+  keys: LicenseKey[],
+  order: KeySortOrder,
+): LicenseKey[] {
+  const field = order.startsWith('sold') ? 'soldAt' : 'expires';
+  const direction = order.endsWith('new') ? -1 : 1;
+  return [...keys].sort(
+    (left, right) =>
+      direction * left[field].localeCompare(right[field]) ||
+      right.soldAt.localeCompare(left.soldAt),
   );
 }
 

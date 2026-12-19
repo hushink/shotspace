@@ -154,6 +154,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
 #[tauri::command]
 pub fn sync_tray_state(
     runtime: State<'_, TrayRuntime>,
+    license: State<'_, crate::license::LicenseStore>,
     activated: bool,
     status: String,
     running: u32,
@@ -161,7 +162,8 @@ pub fn sync_tray_state(
     error: u32,
 ) -> Result<(), String> {
     let status = TrayStatus::parse(&status);
-    let activated = activated && status != TrayStatus::Unlicensed;
+    let activated =
+        activated && license.require_active().is_ok() && status != TrayStatus::Unlicensed;
     runtime.activated.store(activated, Ordering::SeqCst);
     *runtime.status.lock().map_err(|err| err.to_string())? = status;
     *runtime.counts.lock().map_err(|err| err.to_string())? = TrayCounts {
@@ -193,6 +195,13 @@ pub fn tray_menu_action(app: AppHandle, action: String) -> Result<(), String> {
     match action.as_str() {
         "open" => show_main(&app, Some("/workbench")),
         "start" | "pause" | "stop" => {
+            if action == "start"
+                && app
+                    .try_state::<crate::license::LicenseStore>()
+                    .is_none_or(|license| license.require_active().is_err())
+            {
+                return Err("授权未激活或已到期".into());
+            }
             if let Some(runtime) = app.try_state::<crate::runtime::SharedRuntime>()
                 && let Ok(mut manager) = runtime.lock()
             {

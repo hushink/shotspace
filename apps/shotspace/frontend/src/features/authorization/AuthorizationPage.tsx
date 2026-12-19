@@ -89,7 +89,14 @@ export function AuthorizationPage({
         title="授权与设备"
         subtitle="PRO · 剩余 365 天 · 5 个窗口额度 · 本地验签，无需联网"
         actions={
-          <KButton size="lg" onClick={() => copy(MACHINE_CODE)}>
+          <KButton
+            variant="primary"
+            size="lg"
+            fontSize="16px"
+            fontWeight="bold"
+            px="20px"
+            onClick={() => copy(MACHINE_CODE)}
+          >
             <Copy size={12} />
             复制机器码
           </KButton>

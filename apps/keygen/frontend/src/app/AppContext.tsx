@@ -29,11 +29,24 @@ export function AppProvider({
   children: ReactNode;
   initialState?: AppState;
 }) {
+  const desktop = isDesktop();
   const [state, dispatch] = useReducer(
     appReducer,
-    providedState ?? initialState,
+    providedState ??
+      (desktop
+        ? {
+            ...initialState,
+            generation: {
+              ...initialState.generation,
+              start: '',
+              machine: '',
+              customerId: '',
+              note: '',
+            },
+            lastGenerated: null,
+          }
+        : initialState),
   );
-  const desktop = isDesktop();
   const hydrated = useRef(!desktop);
 
   useEffect(() => {

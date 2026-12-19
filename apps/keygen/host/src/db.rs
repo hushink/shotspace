@@ -100,7 +100,9 @@ fn today() -> NaiveDate {
 }
 
 fn now_string() -> String {
-    Local::now().format("%Y-%m-%d %H:%M").to_string()
+    Local::now()
+        .format("%Y-%m-%d %H:%M:%S%.3f")
+        .to_string()
 }
 
 fn parse_date(value: &str) -> Result<NaiveDate, String> {
@@ -120,6 +122,9 @@ fn status_for(expires: &str, current: NaiveDate) -> String {
 }
 
 fn serial_shape_ok(serial: &str) -> bool {
+    if serial.starts_with("SS2.") {
+        return serial.len() <= 1024 && serial.split('.').count() == 3;
+    }
     let compact: String = serial.chars().filter(|ch| *ch != '-').collect();
     compact.len() == license_core::SERIAL_HEX_LEN
         && compact.chars().all(|ch| ch.is_ascii_hexdigit())
@@ -147,15 +152,57 @@ fn issue_serial(
 ) -> Result<String, String> {
     let expires_on = parse_date(expires)?;
     let plan_kind = license_core::plan_for_days(days.min(u32::from(u16::MAX)) as u16);
-    license_core::issue(
-        &license_core::signing_secret(),
-        plan_kind,
-        windows as u8,
-        expires_on,
-        machine,
-        nonce,
+    let seed = issuer_seed()?;
+    license_core::signed::issue(
+        &seed,
+        &license_core::signed::Claims {
+            version: 2,
+            plan: plan_kind,
+            windows: windows as u8,
+            expires_on,
+            nonce: u64::from(nonce),
+            device: if machine.trim().is_empty() {
+                "DEMO-UNBOUND".into()
+            } else {
+                machine.trim().to_ascii_uppercase()
+            },
+        },
     )
     .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+fn issuer_seed() -> Result<Vec<u8>, String> {
+    Ok(vec![7; 32])
+}
+
+#[cfg(not(test))]
+fn issuer_seed() -> Result<Vec<u8>, String> {
+    let path = std::env::var_os("SHOTSPACE_LICENSE_PRIVATE_KEY")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            if let Some(portable_seed) = std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(|dir| dir.join("issuer/seed.hex")))
+                .filter(|path| path.is_file())
+            {
+                return portable_seed;
+            }
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../tmp/license-issuer/seed.hex")
+        });
+    let seed = std::fs::read_to_string(&path)
+        .map_err(|_| "签发私钥未配置：请设置 SHOTSPACE_LICENSE_PRIVATE_KEY".to_string())?;
+    let bytes = hex::decode(seed.trim()).map_err(|_| "签发私钥格式无效".to_string())?;
+    if bytes.len() != 32 {
+        return Err("签发私钥长度无效".into());
+    }
+    if license_core::signed::public_key_from_seed(&bytes).map_err(|e| e.to_string())?
+        != license_core::signed::public_key()
+    {
+        return Err("签发私钥与客户端公钥不匹配".into());
+    }
+    Ok(bytes)
 }
 
 fn seed_customers() -> Vec<Customer> {
@@ -345,6 +392,9 @@ fn seed_customers() -> Vec<Customer> {
 }
 
 fn seed_keys() -> Result<Vec<LicenseKey>, String> {
+    if issuer_seed().is_err() {
+        return Ok(Vec::new());
+    }
     let specs: [(&str, u32, u32, &str, &str, &str, &str, &str); 8] = [
         (
             "PRO 渠道版",
@@ -703,11 +753,21 @@ impl Database {
         if machine.is_empty() {
             return Err("请填写机器码".into());
         }
+        if !license_core::signed::valid_device_code(machine) {
+            return Err("机器码格式无效，请从客户端授权页复制".into());
+        }
         if input.days == 0 || input.days > 3650 {
             return Err("有效期需在 1 到 3650 天之间".into());
         }
-        if input.windows == 0 || input.windows > 255 {
-            return Err("窗口额度需在 1 到 255 之间".into());
+        if input.windows == 0 || input.windows > 5 {
+            return Err("窗口额度需在 1 到 5 之间".into());
+        }
+        if input.days <= 7
+            && self.snapshot().await?.keys.iter().any(|key| {
+                key.days <= 7 && license_core::signed::device_matches(&key.machine, machine)
+            })
+        {
+            return Err("该设备已签发体验授权，不能重复签发".into());
         }
 
         let start = if input.start.trim().is_empty() {
@@ -833,9 +893,24 @@ impl Database {
         &self,
         serial: &str,
         machine_id: &str,
-    ) -> Result<license_core::LicenseClaims, String> {
-        license_core::verify_now(&license_core::signing_secret(), serial, machine_id)
-            .map_err(|error| error.to_string())
+    ) -> Result<license_core::signed::Claims, String> {
+        #[cfg(test)]
+        let result = license_core::signed::verify_with_key(
+            serial,
+            &license_core::signed::public_key_from_seed(&issuer_seed()?)
+                .map_err(|e| e.to_string())?,
+            today(),
+        )
+        .and_then(|claims| {
+            if license_core::signed::device_matches(&claims.device, machine_id) {
+                Ok(claims)
+            } else {
+                Err(license_core::LicenseError::MachineMismatch)
+            }
+        });
+        #[cfg(not(test))]
+        let result = license_core::signed::verify_for_device(serial, machine_id, today());
+        result.map_err(|error| error.to_string())
     }
 }
 
@@ -858,7 +933,7 @@ mod tests {
             snapshot
                 .keys
                 .iter()
-                .all(|key| key.serial.split('-').count() == 8)
+                .all(|key| key.serial.starts_with("SS2."))
         );
     }
 
@@ -873,7 +948,7 @@ mod tests {
                 start: "2026-12-01".into(),
                 days: 365,
                 windows: 5,
-                machine: "AAAA-BBBB-CCCC-DDDD".into(),
+                machine: "SS-AAAA-BBBB-CCCC-DDDD-1111-2222-3333-4444".into(),
                 note: "unit test".into(),
             })
             .await
@@ -884,14 +959,14 @@ mod tests {
             result.snapshot.stats.total_keys,
             before.stats.total_keys + 1
         );
-        assert_eq!(result.key.serial.split('-').count(), 8);
+        assert!(result.key.serial.starts_with("SS2."));
 
-        let claims = license_core::verify_now(
-            &license_core::signing_secret(),
-            &result.key.serial,
-            "AAAA-BBBB-CCCC-DDDD",
-        )
-        .unwrap();
+        let claims = db
+            .verify_serial(
+                &result.key.serial,
+                "SS-AAAA-BBBB-CCCC-DDDD-1111-2222-3333-4444",
+            )
+            .unwrap();
         assert_eq!(claims.windows, 5);
         assert_eq!(
             claims.expires_on,
@@ -916,7 +991,7 @@ mod tests {
             start: "2026-12-01".into(),
             days: 365,
             windows: 5,
-            machine: "AAAA".into(),
+            machine: "SS-AAAA-BBBB-CCCC-DDDD-1111-2222-3333-4444".into(),
             note: String::new(),
         };
         assert!(db.issue_license(&base).await.is_err());
@@ -1042,7 +1117,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn verifies_a_serial_against_the_shared_secret() {
+    async fn verifies_a_serial_with_device_binding() {
         let db = open().await;
         let result = db
             .issue_license(&IssueLicenseInput {
@@ -1051,18 +1126,37 @@ mod tests {
                 start: "2026-12-01".into(),
                 days: 30,
                 windows: 1,
-                machine: "MACHINE-0001".into(),
+                machine: "SS-AAAA-BBBB-CCCC-DDDD-1111-2222-3333-4444".into(),
                 note: String::new(),
             })
             .await
             .unwrap();
         let claims = db
-            .verify_serial(&result.key.serial, "machine 0001")
+            .verify_serial(
+                &result.key.serial,
+                "SS-AAAA-BBBB-CCCC-DDDD-1111-2222-3333-4444",
+            )
             .unwrap();
         assert_eq!(claims.windows, 1);
         assert!(
             db.verify_serial(&result.key.serial, "OTHER-MACHINE")
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn trial_is_issued_only_once_per_device() {
+        let db = open().await;
+        let input = IssueLicenseInput {
+            customer_id: "c1".into(),
+            plan: "体验".into(),
+            start: "2026-12-19".into(),
+            days: 7,
+            windows: 1,
+            machine: "SS-0000-1111-2222-3333-4444-5555-6666-7777".into(),
+            note: String::new(),
+        };
+        db.issue_license(&input).await.unwrap();
+        assert!(db.issue_license(&input).await.is_err());
     }
 }

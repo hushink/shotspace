@@ -114,7 +114,7 @@ export function GeneratePage() {
   });
 
   return (
-    <Flex direction="column" gap="20px" height="full">
+    <Flex direction="column" gap="14px" minH="full">
       <PageHeader
         eyebrow="生成密钥 / GENERATE"
         title="生成密钥"
@@ -139,13 +139,19 @@ export function GeneratePage() {
       />
 
       <Flex
-        gap="18px"
+        gap="14px"
         flex="1"
         minH="0"
-        direction={{ base: 'column', xl: 'row' }}
+        direction={{ base: 'column', md: 'row' }}
       >
-        <Panel flex="1" display="flex" flexDirection="column" minH="480px">
-          <SectionHeader title="签发参数" subtitle="SIGN · HMAC-SHA256" />
+        <Panel
+          flex="1"
+          display="flex"
+          flexDirection="column"
+          minH="480px"
+          minW="0"
+        >
+          <SectionHeader title="签发参数" subtitle="SIGN · Ed25519" />
           <Flex
             direction="column"
             gap="14px"
@@ -154,10 +160,7 @@ export function GeneratePage() {
             flex="1"
             overflowY="auto"
           >
-            <Grid
-              templateColumns={{ base: '1fr', lg: 'minmax(0, 1fr) 300px' }}
-              gap="12px"
-            >
+            <Grid templateColumns="1fr" gap="12px">
               <Field id="plan" label="套餐名" hint="可自定义 · 右侧为快捷预设">
                 <TextInput id="plan" {...field('plan')} />
               </Field>
@@ -207,7 +210,7 @@ export function GeneratePage() {
             </Grid>
 
             <Grid
-              templateColumns={{ base: '1fr', lg: 'repeat(3, minmax(0, 1fr))' }}
+              templateColumns={{ base: '1fr', md: 'repeat(3, minmax(0, 1fr))' }}
               gap="12px"
             >
               <Field
@@ -229,6 +232,7 @@ export function GeneratePage() {
                   id="windows"
                   type="number"
                   min={1}
+                  max={5}
                   {...field('windows')}
                 />
               </Field>
@@ -241,7 +245,7 @@ export function GeneratePage() {
             >
               <TextInput
                 id="machine"
-                placeholder="例如 4F2A-91C7-BD30-8E55"
+                placeholder="从客户端复制 SS-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"
                 fontFamily="mono"
                 {...field('machine')}
               />
@@ -433,7 +437,7 @@ export function GeneratePage() {
         <Flex
           direction="column"
           gap="16px"
-          width={{ base: 'full', xl: '400px' }}
+          width={{ base: 'full', md: '300px' }}
           flexShrink={0}
         >
           <Panel>
@@ -456,7 +460,7 @@ export function GeneratePage() {
                     fontFamily="mono"
                     fontSize="9.5px"
                     color="textMain"
-                    truncate
+                    wordBreak="break-all"
                   >
                     {state.lastGenerated?.serial ?? '—'}
                   </Text>
@@ -488,8 +492,8 @@ export function GeneratePage() {
             <SectionHeader title="签发规则" subtitle="SIGN RULES" />
             <Flex direction="column" gap="10px" px="18px" py="14px">
               {[
-                ['签名方式', 'HMAC-SHA256 · 本机私钥'],
-                ['格式', '4 组 4 位 · 共 16 字符'],
+                ['签名方式', 'Ed25519 · 本机私钥'],
+                ['格式', 'SS2 签名授权码'],
                 ['绑定', '必填绑定机器码，一码一机'],
                 ['套餐', '自定义名称 · 天数 · 窗口'],
                 ['售出', '生成即售出 · 参数锁定不可修改'],

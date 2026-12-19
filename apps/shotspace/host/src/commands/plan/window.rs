@@ -5,6 +5,7 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::db::Database;
+use crate::license::LicenseStore;
 use crate::ocr::OcrPool;
 use crate::plan::{Plan, RecognitionConfig, RecognitionItemId, Rect, TemplateId, parse_value};
 use crate::recognition::PlayerCoordinateProcessor;
@@ -45,8 +46,10 @@ pub async fn scan_plan_windows(
 #[tauri::command]
 pub async fn focus_matched_window(
     db: State<'_, Database>,
+    license: State<'_, LicenseStore>,
     id: String,
 ) -> Result<Option<WindowTarget>, String> {
+    license.require_active()?;
     let plan = db
         .load_plan(&id)
         .await

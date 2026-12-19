@@ -60,10 +60,11 @@ function MainApp() {
   }, []);
   const initialScenario = readInitialScenario();
   const initialActivated =
-    new URLSearchParams(
+    !isTauriWindow() &&
+    (new URLSearchParams(
       typeof window === 'undefined' ? '' : window.location.search,
     ).get('activated') === '1' ||
-    (initialScenario !== 'app' && !initialScenario.startsWith('license'));
+      (initialScenario !== 'app' && !initialScenario.startsWith('license')));
   const router = useMemo(
     () => createAppRouter(scenarioPath(initialScenario, initialActivated)),
     [initialScenario, initialActivated],

@@ -167,10 +167,7 @@ pub fn start_runtime(
 
     let (intervention_tx, intervention_rx) = mpsc::sync_channel::<InterventionReason>(1);
     if let Err(error) = spawn_intervention_watcher(intervention_tx) {
-        logging::warn(
-            None,
-            format!("运行时人为干预监听启动失败：{error}"),
-        );
+        logging::warn(None, format!("运行时人为干预监听启动失败：{error}"));
         eprintln!("运行时人为干预监听启动失败：{error}");
         if let Ok(mut manager) = shared.lock() {
             manager.notify(
@@ -195,10 +192,7 @@ pub fn start_runtime(
             );
         })
         .map_err(|error| {
-            logging::error(
-                None,
-                format!("启动运行时后台循环线程失败：{error}"),
-            );
+            logging::error(None, format!("启动运行时后台循环线程失败：{error}"));
             error.to_string()
         })?;
 
@@ -233,6 +227,21 @@ fn runtime_loop(
     loop {
         std::thread::sleep(Duration::from_millis(TICK_INTERVAL_MS));
         let mut now_ms = system_now_ms();
+
+        let license = app
+            .try_state::<crate::license::LicenseStore>()
+            .and_then(|license| license.require_active().ok());
+        if license.is_none() {
+            if let Ok(mut manager) = runtime.lock()
+                && manager.status().master_switch
+            {
+                let _ = manager.set_master_switch(false, now_ms);
+            }
+            continue;
+        }
+        if let Ok(mut manager) = runtime.lock() {
+            manager.set_window_limit(usize::from(license.unwrap().windows));
+        }
 
         let mut current_state = runtime
             .lock()
@@ -308,10 +317,7 @@ fn runtime_loop(
                         InterventionReason::EmergencyHotkey => "全局急停热键",
                         InterventionReason::UserInput => "检测到用户操作",
                     };
-                    logging::warn(
-                        None,
-                        format!("人为干预暂停运行时：{label} now={now_ms}"),
-                    );
+                    logging::warn(None, format!("人为干预暂停运行时：{label} now={now_ms}"));
                     manager.notify(now_ms, EventLevel::Warn, format!("已暂停：{label}"));
                     emit_now = true;
                 }

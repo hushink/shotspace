@@ -3052,6 +3052,7 @@ name = "keygen"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "hex",
  "license-core",
  "sea-orm",
  "serde",
@@ -3277,10 +3278,13 @@ dependencies = [
 name = "license-core"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "hex",
  "hmac",
+ "ring",
  "serde",
+ "serde_json",
  "sha2",
  "thiserror 2.0.21",
 ]
@@ -5507,9 +5511,11 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "enigo",
+ "hex",
  "image",
  "imageproc",
  "legend-coords",
+ "license-core",
  "log",
  "playact",
  "regex",
@@ -5517,6 +5523,7 @@ dependencies = [
  "sea-orm",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",

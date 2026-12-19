@@ -10,13 +10,15 @@ import {
   useParams,
   useRouterState,
 } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ScenarioSelect } from '../components/layout/ScenarioSelect';
 import { TopBar } from '../components/layout/TopBar';
 import { AuthorizationPage } from '../features/authorization/AuthorizationPage';
+import { RealAuthorizationPage } from '../features/authorization/RealAuthorizationPage';
 import { BrandPage } from '../features/brand/BrandPage';
 import { FeedbackPage } from '../features/feedback/FeedbackPage';
 import { LicensePage } from '../features/license/LicensePage';
+import { RealLicensePage } from '../features/license/RealLicensePage';
 import { PlanPage } from '../features/plans/PlanPage';
 import { GlobalTemplatesPage } from '../features/templates/TemplatesPage';
 import {
@@ -28,27 +30,48 @@ import { useAppState } from './appState';
 import { scenarioPath } from './scenarios';
 import { TrayBridge } from './TrayBridge';
 import type { PlanSection, Scenario, WorkbenchMode } from './types';
+import { isTauriWindow } from './windowControls';
 
 const planSections: PlanSection[] = ['binding', 'routes', 'rules'];
 
 function RootLayout() {
-  const { activated, serviceRunning, toggleService, scenario, setScenario } =
-    useAppState();
+  const {
+    activated,
+    authorizationReady,
+    licenseStatus,
+    serviceRunning,
+    toggleService,
+    scenario,
+    setScenario,
+  } = useAppState();
   const pathname = useRouterState({
     select: (state) => state.location.pathname,
   });
   const navigate = useNavigate();
+  useEffect(() => {
+    if (
+      isTauriWindow() &&
+      authorizationReady &&
+      !activated &&
+      !pathname.startsWith('/license') &&
+      pathname !== '/' &&
+      pathname !== '/brand'
+    ) {
+      void navigate({ to: '/license/lock', replace: true });
+    }
+  }, [activated, authorizationReady, navigate, pathname]);
   const licenseShell =
-    pathname.startsWith('/license') || (pathname === '/' && !activated);
+    pathname.startsWith('/license') ||
+    (pathname === '/' && (!activated || licenseStatus?.mode === 'grace'));
   const standalone =
     pathname === '/feedback' || pathname === '/tray' || pathname === '/brand';
   const activeView = pathname.startsWith('/plans')
     ? 'plans'
     : pathname.startsWith('/templates')
       ? 'templates'
-    : pathname.startsWith('/authorization')
-      ? 'authorization'
-      : 'workbench';
+      : pathname.startsWith('/authorization')
+        ? 'authorization'
+        : 'workbench';
 
   const openScenario = (next: Scenario) => {
     setScenario(next);
@@ -78,13 +101,17 @@ function RootLayout() {
                   ? '/plans/01/binding'
                   : view === 'templates'
                     ? '/templates'
-                  : view === 'authorization'
-                    ? '/authorization'
-                    : '/workbench',
+                    : view === 'authorization'
+                      ? '/authorization'
+                      : '/workbench',
             });
           }}
           serviceRunning={serviceRunning}
           onToggleService={() => {
+            if (licenseStatus?.mode === 'grace') {
+              void navigate({ to: '/license/grace' });
+              return;
+            }
             toggleService();
             if (!serviceRunning) {
               setScenario('app');
@@ -113,13 +140,31 @@ function RootLayout() {
 }
 
 function LicenseRoute({ variant }: { variant: 'lock' | 'grace' | 'change' }) {
-  const { activate } = useAppState();
+  const { activate, activated, licenseStatus } = useAppState();
   const navigate = useNavigate();
+  if (isTauriWindow()) {
+    return (
+      <RealLicensePage
+        status={licenseStatus}
+        onActivate={async (serial) => {
+          await activate(serial);
+          await navigate({ to: '/workbench', replace: true });
+        }}
+        onBack={
+          activated
+            ? () => {
+                void navigate({ to: '/workbench' });
+              }
+            : undefined
+        }
+      />
+    );
+  }
   return (
     <LicensePage
       variant={variant}
       onActivate={() => {
-        activate();
+        void activate();
         navigate({ to: '/workbench', replace: true });
       }}
     />
@@ -127,7 +172,13 @@ function LicenseRoute({ variant }: { variant: 'lock' | 'grace' | 'change' }) {
 }
 
 function IndexRoute() {
-  const { activated } = useAppState();
+  const { activated, authorizationReady, licenseStatus } = useAppState();
+  if (isTauriWindow() && !authorizationReady) {
+    return <Flex width="full" align="center" justify="center" color="textSub">正在读取授权状态…</Flex>;
+  }
+  if (isTauriWindow() && licenseStatus?.mode === 'grace') {
+    return <LicenseRoute variant="grace" />;
+  }
   if (activated) {
     return <Navigate to="/workbench" replace />;
   }
@@ -160,7 +211,16 @@ function PlanRoute() {
 }
 
 function AuthorizationRoute() {
+  const { licenseStatus } = useAppState();
   const navigate = useNavigate();
+  if (isTauriWindow()) {
+    return (
+      <RealAuthorizationPage
+        status={licenseStatus}
+        onChangeKey={() => void navigate({ to: '/license/change' })}
+      />
+    );
+  }
   return (
     <AuthorizationPage
       onChangeKey={() => navigate({ to: '/license/change' })}

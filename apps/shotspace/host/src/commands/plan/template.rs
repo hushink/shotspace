@@ -7,6 +7,7 @@ use serde::Deserialize;
 use tauri::State;
 
 use crate::db::Database;
+use crate::license::LicenseStore;
 use crate::ocr::OcrPool;
 use crate::plan::{
     BooleanRecognition, BooleanRecognitionMethod, MapTemplate, Plan, RecognitionConfig,
@@ -22,40 +23,56 @@ use crate::window_scan;
 
 #[tauri::command]
 pub async fn load_global_templates(db: State<'_, Database>) -> Result<Vec<MapTemplate>, String> {
-    db.load_global_templates().await.map_err(|error| error.to_string())
+    db.load_global_templates()
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
 pub async fn save_global_template(
     db: State<'_, Database>,
+    license: State<'_, LicenseStore>,
     template: MapTemplate,
 ) -> Result<(), String> {
-    db.save_global_template(&template).await.map_err(|error| error.to_string())
+    license.require_active()?;
+    db.save_global_template(&template)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
 pub async fn delete_global_template(
     db: State<'_, Database>,
+    license: State<'_, LicenseStore>,
     template_id: String,
 ) -> Result<(), String> {
-    db.delete_global_template(&template_id).await.map_err(|error| error.to_string())
+    license.require_active()?;
+    db.delete_global_template(&template_id)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
 pub async fn set_plan_templates(
     db: State<'_, Database>,
+    license: State<'_, LicenseStore>,
     id: String,
     template_ids: Vec<String>,
 ) -> Result<(), String> {
-    db.set_plan_templates(&id, &template_ids).await.map_err(|error| error.to_string())
+    license.require_active()?;
+    db.set_plan_templates(&id, &template_ids)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
 pub async fn save_template(
     db: State<'_, Database>,
+    license: State<'_, LicenseStore>,
     id: String,
     template: MapTemplate,
 ) -> Result<(), String> {
+    license.require_active()?;
     db.save_template(&id, &template)
         .await
         .map_err(|error| error.to_string())
@@ -64,9 +81,11 @@ pub async fn save_template(
 #[tauri::command]
 pub async fn delete_template(
     db: State<'_, Database>,
+    license: State<'_, LicenseStore>,
     id: String,
     template_id: String,
 ) -> Result<(), String> {
+    license.require_active()?;
     db.delete_template(&id, &template_id)
         .await
         .map_err(|error| error.to_string())
@@ -240,7 +259,9 @@ fn template_match_specs(
 #[tauri::command]
 pub async fn choose_template_image(
     app: tauri::AppHandle,
+    license: State<'_, LicenseStore>,
 ) -> Result<Option<TemplateImageInfo>, String> {
+    license.require_active()?;
     let dialog_app = app.clone();
     let selected = tauri::async_runtime::spawn_blocking(move || {
         use tauri_plugin_dialog::DialogExt;
@@ -332,7 +353,10 @@ pub async fn recognize_template_rois(
         .await
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "方案不存在".to_string())?;
-    plan.map_templates = db.load_global_templates().await.map_err(|error| error.to_string())?;
+    plan.map_templates = db
+        .load_global_templates()
+        .await
+        .map_err(|error| error.to_string())?;
     let match_items = items_without_overrides(&items, rois.as_deref().unwrap_or(&[]));
     let ocr_rois = match rois {
         Some(overrides) => override_roi_specs(overrides)?,

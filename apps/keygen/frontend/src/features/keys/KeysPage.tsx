@@ -1,6 +1,12 @@
-import { Box, Flex, Text } from '@chakra-ui/react';
+import { Box, chakra, Flex, Text } from '@chakra-ui/react';
+import { useState } from 'react';
 import { useApp } from '../../app/AppContext';
-import { keyMatchesFilter, keyMatchesSearch } from '../../app/appState';
+import {
+  type KeySortOrder,
+  keyMatchesFilter,
+  keyMatchesSearch,
+  sortKeys,
+} from '../../app/appState';
 import { copyText } from '../../app/clipboard';
 import {
   downloadText,
@@ -35,18 +41,24 @@ function shortMachine(machine: string) {
 }
 
 function soldLabel(soldAt: string) {
-  return soldAt.length > 10 ? soldAt.slice(5) : soldAt;
+  return soldAt.length > 10 ? soldAt.slice(5, 16) : soldAt;
 }
 
 export function KeysPage() {
   const { state, dispatch } = useApp();
-  const filtered = state.keys.filter((key) => {
-    const customer = state.customers.find((item) => item.id === key.customerId);
-    return (
-      keyMatchesFilter(key, state.keyFilter) &&
-      keyMatchesSearch(key, customer?.name ?? '', state.search)
-    );
-  });
+  const [sortOrder, setSortOrder] = useState<KeySortOrder>('sold-new');
+  const filtered = sortKeys(
+    state.keys.filter((key) => {
+      const customer = state.customers.find(
+        (item) => item.id === key.customerId,
+      );
+      return (
+        keyMatchesFilter(key, state.keyFilter) &&
+        keyMatchesSearch(key, customer?.name ?? '', state.search)
+      );
+    }),
+    sortOrder,
+  );
 
   const filterCount = (filter: KeyFilter) => {
     if (filter === 'active') return state.stats.activeKeys;
@@ -74,7 +86,7 @@ export function KeysPage() {
   };
 
   return (
-    <Flex direction="column" gap="20px" height="full">
+    <Flex direction="column" gap="14px" minH="full">
       <PageHeader
         eyebrow="密钥管理 / KEYS"
         title="密钥管理"
@@ -107,7 +119,7 @@ export function KeysPage() {
           <TextInput
             type="search"
             aria-label="搜索密钥"
-            placeholder="搜索密钥 / 机器码 / 客户"
+            placeholder="搜索设备码 / 授权码 / 客户 / 日期"
             value={state.search}
             onChange={(event) =>
               dispatch({ type: 'SET_KEY_SEARCH', search: event.target.value })
@@ -159,14 +171,23 @@ export function KeysPage() {
           })}
         </Flex>
         <Box flex="1" minW="0" />
-        <Text
-          fontFamily="mono"
-          fontSize="8.5px"
-          color="textFaint"
-          whiteSpace="nowrap"
+        <chakra.select
+          aria-label="密钥排序"
+          value={sortOrder}
+          onChange={(event) => setSortOrder(event.target.value as KeySortOrder)}
+          height="34px"
+          px="10px"
+          bg="ink"
+          color="textMain"
+          borderWidth="1px"
+          borderColor="line"
+          fontSize="12px"
         >
-          按生成时间倒序
-        </Text>
+          <option value="sold-new">签发时间：最新在前</option>
+          <option value="sold-old">签发时间：最早在前</option>
+          <option value="expires-old">到期时间：最近在前</option>
+          <option value="expires-new">到期时间：最远在前</option>
+        </chakra.select>
         <KButton
           variant="secondary"
           size="sm"
@@ -181,24 +202,24 @@ export function KeysPage() {
 
       <Panel flex="1" display="flex" flexDirection="column" overflow="hidden">
         <Box overflowX="auto" flex="1">
-          <Box role="table" minW="1060px">
+          <Box role="table" minW="940px">
             <Flex
               role="row"
-              gap="12px"
-              px="18px"
+              gap="8px"
+              px="12px"
               py="9px"
               borderBottomWidth="1px"
               borderColor="lineSoft"
             >
               {[
-                ['密钥', '190px'],
-                ['套餐', '100px'],
-                ['绑定机器码', '150px'],
-                ['客户', '120px'],
-                ['售出时间', '110px'],
-                ['到期', '100px'],
-                ['窗口', '60px'],
-                ['状态', '74px'],
+                ['密钥', '160px'],
+                ['套餐', '85px'],
+                ['绑定机器码', '110px'],
+                ['客户', '70px'],
+                ['售出时间', '95px'],
+                ['到期', '92px'],
+                ['窗口', '40px'],
+                ['状态', '52px'],
                 ['操作', '1'],
               ].map(([label, width]) => (
                 <Flex
@@ -223,8 +244,8 @@ export function KeysPage() {
                 <Flex
                   key={key.id}
                   role="row"
-                  gap="12px"
-                  px="18px"
+                  gap="8px"
+                  px="12px"
                   py="10px"
                   borderBottomWidth="1px"
                   borderColor="lineSoft"
@@ -233,7 +254,7 @@ export function KeysPage() {
                 >
                   <Flex
                     role="cell"
-                    width="190px"
+                    width="160px"
                     flexShrink={0}
                     align="center"
                     gap="8px"
@@ -254,12 +275,12 @@ export function KeysPage() {
                       {key.serial}
                     </Text>
                   </Flex>
-                  <Flex role="cell" width="100px" flexShrink={0}>
+                  <Flex role="cell" width="85px" flexShrink={0}>
                     <Text fontSize="10px" color="textSub" truncate>
                       {key.plan}
                     </Text>
                   </Flex>
-                  <Flex role="cell" width="150px" flexShrink={0}>
+                  <Flex role="cell" width="110px" flexShrink={0}>
                     <Text
                       fontFamily="mono"
                       fontSize="9px"
@@ -269,27 +290,27 @@ export function KeysPage() {
                       {shortMachine(key.machine)}
                     </Text>
                   </Flex>
-                  <Flex role="cell" width="120px" flexShrink={0}>
+                  <Flex role="cell" width="70px" flexShrink={0}>
                     <Text fontSize="10px" color="textSub" truncate>
                       {customer?.name ?? '—'}
                     </Text>
                   </Flex>
-                  <Flex role="cell" width="110px" flexShrink={0}>
+                  <Flex role="cell" width="95px" flexShrink={0}>
                     <Text fontFamily="mono" fontSize="8.5px" color="textFaint">
                       {soldLabel(key.soldAt)}
                     </Text>
                   </Flex>
-                  <Flex role="cell" width="100px" flexShrink={0}>
+                  <Flex role="cell" width="92px" flexShrink={0}>
                     <Text fontFamily="mono" fontSize="8.5px" color="textSub">
                       {key.expires}
                     </Text>
                   </Flex>
-                  <Flex role="cell" width="60px" flexShrink={0}>
+                  <Flex role="cell" width="40px" flexShrink={0}>
                     <Text fontFamily="mono" fontSize="9px" color="textSub">
                       {key.windows}
                     </Text>
                   </Flex>
-                  <Flex role="cell" width="74px" flexShrink={0}>
+                  <Flex role="cell" width="52px" flexShrink={0}>
                     <Text fontSize="9.5px" color={statusColor(key.status)}>
                       {key.status}
                     </Text>
@@ -363,30 +384,9 @@ export function KeysPage() {
           borderColor="lineSoft"
           flexWrap="wrap"
         >
-          <Text fontFamily="mono" fontSize="8.5px" color="textFaint">
-            共 {state.stats.totalKeys} 枚 · 当前筛选 {filtered.length} 枚 · 已选
-            0
+          <Text fontSize="11px" color="textFaint">
+            共 {state.stats.totalKeys} 枚 · 当前显示 {filtered.length} 枚
           </Text>
-          <Flex gap="6px" align="center">
-            {['‹', '1', '2', '3', '…', '13', '›'].map((page, index) => (
-              <Flex
-                as="button"
-                key={`${page}-${index}`}
-                boxSize="22px"
-                align="center"
-                justify="center"
-                borderWidth="1px"
-                borderColor={page === '1' ? 'line' : 'transparent'}
-                color={page === '1' ? 'gold' : 'textFaint'}
-                fontFamily="mono"
-                fontSize="9px"
-                _hover={{ borderColor: 'line', color: 'textSub' }}
-                aria-label={`第 ${page} 页`}
-              >
-                {page}
-              </Flex>
-            ))}
-          </Flex>
         </Flex>
       </Panel>
     </Flex>

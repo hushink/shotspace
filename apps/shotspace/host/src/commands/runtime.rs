@@ -1,5 +1,6 @@
 //! 运行时命令：状态查询、总开关、暂停/恢复与实例控制。
 
+use crate::license::LicenseStore;
 use tauri::State;
 
 use crate::runtime::{InstanceId, RuntimeEvent, RuntimeStatus, SharedRuntime, system_now_ms};
@@ -35,7 +36,11 @@ pub fn runtime_snapshot(
 }
 
 #[tauri::command]
-pub fn runtime_rescan(runtime: State<'_, SharedRuntime>) -> Result<RuntimeStatus, String> {
+pub fn runtime_rescan(
+    runtime: State<'_, SharedRuntime>,
+    license: State<'_, LicenseStore>,
+) -> Result<RuntimeStatus, String> {
+    license.require_active()?;
     let mut manager = lock_runtime(&runtime)?;
     manager.rescan_windows(system_now_ms());
     Ok(manager.status())
@@ -44,8 +49,12 @@ pub fn runtime_rescan(runtime: State<'_, SharedRuntime>) -> Result<RuntimeStatus
 #[tauri::command]
 pub fn runtime_set_master_switch(
     runtime: State<'_, SharedRuntime>,
+    license: State<'_, LicenseStore>,
     on: bool,
 ) -> Result<RuntimeStatus, String> {
+    if on {
+        license.require_active()?;
+    }
     let mut manager = lock_runtime(&runtime)?;
     manager
         .set_master_switch(on, system_now_ms())
@@ -63,7 +72,11 @@ pub fn runtime_pause(runtime: State<'_, SharedRuntime>) -> Result<RuntimeStatus,
 }
 
 #[tauri::command]
-pub fn runtime_resume(runtime: State<'_, SharedRuntime>) -> Result<RuntimeStatus, String> {
+pub fn runtime_resume(
+    runtime: State<'_, SharedRuntime>,
+    license: State<'_, LicenseStore>,
+) -> Result<RuntimeStatus, String> {
+    license.require_active()?;
     let mut manager = lock_runtime(&runtime)?;
     manager
         .resume_runtime(system_now_ms())
@@ -74,8 +87,10 @@ pub fn runtime_resume(runtime: State<'_, SharedRuntime>) -> Result<RuntimeStatus
 #[tauri::command]
 pub fn runtime_start_instance(
     runtime: State<'_, SharedRuntime>,
+    license: State<'_, LicenseStore>,
     id: String,
 ) -> Result<RuntimeStatus, String> {
+    license.require_active()?;
     let mut manager = lock_runtime(&runtime)?;
     manager
         .start_instance(&InstanceId::from(id), system_now_ms())
@@ -98,8 +113,10 @@ pub fn runtime_freeze_instance(
 #[tauri::command]
 pub fn runtime_unfreeze_instance(
     runtime: State<'_, SharedRuntime>,
+    license: State<'_, LicenseStore>,
     id: String,
 ) -> Result<RuntimeStatus, String> {
+    license.require_active()?;
     let mut manager = lock_runtime(&runtime)?;
     manager
         .unfreeze_instance(&InstanceId::from(id), system_now_ms())
@@ -122,8 +139,10 @@ pub fn runtime_stop_instance(
 #[tauri::command]
 pub fn runtime_restart_instance(
     runtime: State<'_, SharedRuntime>,
+    license: State<'_, LicenseStore>,
     id: String,
 ) -> Result<RuntimeStatus, String> {
+    license.require_active()?;
     let mut manager = lock_runtime(&runtime)?;
     manager
         .restart_instance(&InstanceId::from(id), system_now_ms())

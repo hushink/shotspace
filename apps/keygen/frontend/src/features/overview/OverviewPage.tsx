@@ -1,5 +1,6 @@
 import { Box, Flex, Text } from '@chakra-ui/react';
 import { useApp } from '../../app/AppContext';
+import { sortKeys } from '../../app/appState';
 import { exportStore, isDesktop } from '../../app/backend';
 import {
   downloadText,
@@ -19,12 +20,12 @@ import {
 } from '../../components/ui/Primitives';
 
 function soldLabel(soldAt: string) {
-  return soldAt.length > 10 ? soldAt.slice(5) : soldAt;
+  return soldAt.length > 10 ? soldAt.slice(5, 16) : soldAt;
 }
 
 export function OverviewPage() {
   const { state, dispatch } = useApp();
-  const recent = state.keys.slice(0, 6);
+  const recent = sortKeys(state.keys, 'sold-new').slice(0, 6);
 
   const exportKeys = () => {
     const exported = downloadText(
@@ -68,7 +69,7 @@ export function OverviewPage() {
   };
 
   return (
-    <Flex direction="column" gap="20px" height="full">
+    <Flex direction="column" gap="14px" minH="full">
       <PageHeader
         eyebrow="密钥中心 / OVERVIEW"
         title="概览"
@@ -133,7 +134,7 @@ export function OverviewPage() {
         </SectionHeader>
 
         <Box overflowX="auto">
-          <Box role="table" minW="980px">
+          <Box role="table" minW="900px">
             <Flex
               role="row"
               gap="12px"
@@ -184,6 +185,11 @@ export function OverviewPage() {
                   <Flex role="cell" flex="1" minW="0" align="center">
                     <Box
                       as="button"
+                      maxW="full"
+                      overflow="hidden"
+                      textOverflow="ellipsis"
+                      whiteSpace="nowrap"
+                      title={key.serial}
                       fontFamily="mono"
                       fontSize="9.5px"
                       color="textMain"

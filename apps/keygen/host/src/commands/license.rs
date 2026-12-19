@@ -23,6 +23,6 @@ pub fn verify_license(
     db: State<'_, Database>,
     serial: String,
     machine_id: String,
-) -> Result<license_core::LicenseClaims, String> {
+) -> Result<license_core::signed::Claims, String> {
     db.verify_serial(&serial, &machine_id)
 }

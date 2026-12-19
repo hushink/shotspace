@@ -4,6 +4,7 @@ pub mod db;
 pub mod entity;
 #[cfg(windows)]
 mod gdi_capture;
+pub mod license;
 pub mod ocr;
 #[cfg(windows)]
 pub mod persistent_capture;
@@ -46,20 +47,25 @@ pub fn run() {
         )
         .setup(|app| {
             let install_dir = storage::install_dir(app.handle()).map_err(std::io::Error::other)?;
-            if let Ok(legacy_dir) = app.path().app_data_dir() {
+            let shared_dir = app.path().app_data_dir().ok();
+            if let Some(legacy_dir) = shared_dir.as_deref() {
                 storage::migrate_legacy_data(&legacy_dir, &install_dir)
                     .map_err(std::io::Error::other)?;
             }
             let resources_dir = storage::resources_dir(&install_dir);
+            let license = if let Some(shared_dir) = shared_dir.as_deref() {
+                license::LicenseStore::with_shared(&install_dir, shared_dir)
+            } else {
+                license::LicenseStore::new(&install_dir)
+            };
+            app.manage(license);
             std::fs::create_dir_all(&resources_dir)?;
             let template_dir = storage::template_images_dir(&install_dir);
             std::fs::create_dir_all(&template_dir)?;
-            let live_database = storage::prepare_live_database(&install_dir)
+            let live_database =
+                storage::prepare_live_database(&install_dir).map_err(std::io::Error::other)?;
+            let database = tauri::async_runtime::block_on(db::Database::open(&live_database))
                 .map_err(std::io::Error::other)?;
-            let database = tauri::async_runtime::block_on(db::Database::open(
-                &live_database,
-            ))
-            .map_err(std::io::Error::other)?;
             app.manage(database.clone());
             let manifest_ocr = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("resources")
@@ -71,12 +77,8 @@ pub fn run() {
                 manifest_ocr
             };
             let (det_model, rec_model, dict_model) = ocr::select_model_paths(&ocr_dir);
-            let ocr_pool = ocr::OcrPool::new(
-                det_model,
-                rec_model,
-                dict_model,
-                ocr::DEFAULT_POOL_SIZE,
-            );
+            let ocr_pool =
+                ocr::OcrPool::new(det_model, rec_model, dict_model, ocr::DEFAULT_POOL_SIZE);
             app.manage(ocr_pool.clone());
             let cache = recognition_cache::RecognitionCache::default();
             app.manage(cache.clone());
@@ -109,6 +111,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             greet,
+            license::license_status,
+            license::license_activate,
             tray::sync_tray_state,
             tray::tray_menu_state,
             tray::tray_menu_action,

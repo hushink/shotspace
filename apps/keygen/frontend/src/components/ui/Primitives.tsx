@@ -75,7 +75,7 @@ export function KButton({
       borderRadius="1px"
       flexShrink={0}
       cursor="pointer"
-      fontSize={size === 'sm' ? '10px' : '11.5px'}
+      fontSize={size === 'sm' ? '11px' : '12.5px'}
       px={size === 'sm' ? '10px' : '16px'}
       py={size === 'sm' ? '5px' : '9px'}
       lineHeight="1.35"
@@ -129,13 +129,13 @@ export function SectionHeader({
       minW="0"
     >
       <Box width="2px" height="12px" bg="gold" flexShrink={0} />
-      <Text fontSize="11.5px" color="textMain" whiteSpace="nowrap">
+      <Text fontSize="13px" color="textMain" whiteSpace="nowrap">
         {title}
       </Text>
       {subtitle ? (
         <Text
           fontFamily="mono"
-          fontSize="9px"
+          fontSize="10px"
           color="textFaint"
           letterSpacing="0.06em"
           truncate
@@ -193,7 +193,7 @@ export function PageHeader({
         >
           {title}
         </Text>
-        <Text mt="9px" fontSize="12px" color="textSub" lineHeight="1.5">
+        <Text mt="7px" fontSize="13px" color="textSub" lineHeight="1.5">
           {description}
         </Text>
       </Box>
@@ -229,7 +229,7 @@ export function StatGrid({ items }: { items: StatItem[] }) {
       width="full"
       templateColumns={{
         base: 'repeat(2, minmax(0, 1fr))',
-        xl: `repeat(${items.length}, minmax(0, 1fr))`,
+        md: `repeat(${items.length}, minmax(0, 1fr))`,
       }}
       gap="1px"
       bg="line"
@@ -291,7 +291,7 @@ export function TextInput({ ...props }: ComponentProps<typeof InputBase>) {
       borderColor="line"
       borderRadius="1px"
       px="11px"
-      fontSize="11px"
+      fontSize="12px"
       color="textMain"
       _placeholder={{ color: 'textFaint' }}
       _hover={{ borderColor: 'goldDim' }}
@@ -316,7 +316,7 @@ export function TextArea({ ...props }: ComponentProps<typeof TextareaBase>) {
       borderRadius="1px"
       px="11px"
       py="9px"
-      fontSize="11px"
+      fontSize="12px"
       lineHeight="1.6"
       color="textMain"
       _placeholder={{ color: 'textFaint' }}
@@ -345,7 +345,7 @@ export function Field({
       <Flex align="center" justify="space-between" gap="8px" mb="7px">
         <LabelBase
           htmlFor={id}
-          fontSize="9.5px"
+          fontSize="11px"
           color="textFaint"
           whiteSpace="nowrap"
         >

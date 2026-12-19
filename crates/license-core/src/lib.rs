@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+pub mod signed;
+
 pub const SERIAL_VERSION: u8 = 1;
 pub const SERIAL_GROUPS: usize = 8;
 pub const SERIAL_HEX_LEN: usize = 32;
@@ -24,6 +26,7 @@ pub enum PlanKind {
     Trial,
     Basic,
     Pro,
+    SuperAdmin,
 }
 
 impl PlanKind {
@@ -32,6 +35,7 @@ impl PlanKind {
             Self::Trial => 1,
             Self::Basic => 2,
             Self::Pro => 3,
+            Self::SuperAdmin => 4,
         }
     }
 
@@ -40,6 +44,7 @@ impl PlanKind {
             1 => Some(Self::Trial),
             2 => Some(Self::Basic),
             3 => Some(Self::Pro),
+            4 => Some(Self::SuperAdmin),
             _ => None,
         }
     }

@@ -23,7 +23,7 @@ import { Dot, KButton, MonoText, Tag } from '../../components/ui/Primitives';
 const goldBorder = '#8B724340';
 const redBorder = '#5A2A22';
 
-function LicenseTitleBar({ caption }: { caption: string }) {
+export function LicenseTitleBar({ caption }: { caption: string }) {
   const controls = [
     ['最小化', 'minimize', <Minus key="minus" size={12} />],
     ['最大化或还原', 'toggle-maximize', <Maximize2 key="maximize" size={11} />],
