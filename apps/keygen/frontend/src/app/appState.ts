@@ -299,11 +299,13 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       if (!customer || !state.generation.machine.trim()) {
         return withToast(state, '请填写客户与机器码后生成', 'red');
       }
-      const start = new Date(`${state.generation.start}T00:00:00`);
-      const end = new Date(`${state.generation.end}T00:00:00`);
-      const days = Math.round((end.getTime() - start.getTime()) / 86400000) + 1;
-      if (!Number.isFinite(days) || days < 1 || days > 3650) {
-        return withToast(state, '请填写有效的开始、结束日期（最多 3650 天）', 'red');
+      const start = new Date(state.generation.start);
+      const end = new Date(state.generation.end);
+      const startDay = Date.parse(`${state.generation.start.slice(0, 10)}T00:00:00Z`);
+      const endDay = Date.parse(`${state.generation.end.slice(0, 10)}T00:00:00Z`);
+      const days = Math.round((endDay - startDay) / 86400000) + 1;
+      if (!Number.isFinite(days) || days < 1 || days > 3650 || end < start) {
+        return withToast(state, '请填写有效的开始、截止时间（最多 3650 天）', 'red');
       }
       const soldAt = formatDateTime(new Date());
       const serial = createSerial();
@@ -383,12 +385,8 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       };
     case 'SAVE_CUSTOMER': {
       const form = state.customerForm;
-      if (
-        !form.name.trim() ||
-        !form.gameAccount.trim() ||
-        !form.contact.trim()
-      ) {
-        return withToast(state, '请填写客户名、游戏账号与联系方式', 'red');
+      if (!form.name.trim() || !form.contact.trim()) {
+        return withToast(state, '请填写客户名与联系方式', 'red');
       }
 
       if (form.id) {

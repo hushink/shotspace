@@ -5,6 +5,7 @@ export interface LicenseStatus {
   plan: 'trial' | 'basic' | 'pro' | 'superadmin' | null;
   windows: number;
   expiresOn: string | null;
+  expiresAt?: string | null;
   daysLeft: number;
   machineCode: string | null;
 }

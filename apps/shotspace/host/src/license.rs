@@ -1,7 +1,7 @@
 //! Offline authorization state. Every privileged call rechecks the signed file.
 use std::path::{Path, PathBuf};
 
-use chrono::{Duration, Local, NaiveDate};
+use chrono::{Duration, Local, NaiveDate, NaiveDateTime};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tauri::State;
@@ -20,6 +20,8 @@ pub struct LicenseStatus {
     pub plan: Option<license_core::PlanKind>,
     pub windows: u8,
     pub expires_on: Option<NaiveDate>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<NaiveDateTime>,
     pub days_left: i64,
     pub machine_code: Option<String>,
 }
@@ -42,14 +44,14 @@ impl LicenseStore {
         store
     }
 
-    fn valid_bound_serial(&self, path: &Path, today: NaiveDate) -> Option<(String, NaiveDate)> {
+    fn valid_bound_serial(&self, path: &Path, now: NaiveDateTime) -> Option<(String, NaiveDateTime)> {
         let serial = std::fs::read_to_string(path).ok()?;
         if serial.len() > 1024 {
             return None;
         }
         let claims = license_core::signed::inspect(serial.trim()).ok()?;
         if claims.device.is_empty()
-            || claims.expires_on < today
+            || license_core::signed::effective_end(&claims) < now
             || !license_core::signed::license_matches_device(
                 &claims,
                 self.device_code.as_deref().unwrap_or_default(),
@@ -57,11 +59,11 @@ impl LicenseStore {
         {
             return None;
         }
-        Some((serial.trim().to_owned(), claims.expires_on))
+        Some((serial.trim().to_owned(), license_core::signed::effective_end(&claims)))
     }
 
     fn migrate_valid_license(&self, install_dir: &Path) {
-        let today = Local::now().date_naive();
+        let now = Local::now().naive_local();
         let mut candidates = vec![self.path.clone()];
         if let Some(shared) = &self.shared_path {
             candidates.push(shared.clone());
@@ -82,18 +84,18 @@ impl LicenseStore {
         }
         let best = candidates
             .iter()
-            .filter_map(|path| self.valid_bound_serial(path, today))
+            .filter_map(|path| self.valid_bound_serial(path, now))
             .max_by_key(|(_, expiry)| *expiry);
         if let Some((serial, expiry)) = best {
             if self
-                .valid_bound_serial(&self.path, today)
+                .valid_bound_serial(&self.path, now)
                 .is_none_or(|(_, current_expiry)| current_expiry < expiry)
             {
                 let _ = Self::write_serial(&self.path, &serial);
             }
             if let Some(shared) = &self.shared_path {
                 if self
-                    .valid_bound_serial(shared, today)
+                    .valid_bound_serial(shared, now)
                     .is_none_or(|(_, current_expiry)| current_expiry < expiry)
                 {
                     let _ = Self::write_serial(shared, &serial);
@@ -108,7 +110,7 @@ impl LicenseStore {
         std::fs::write(path, serial).map_err(|error| error.to_string())
     }
 
-    fn at(&self, today: NaiveDate) -> LicenseStatus {
+    fn at(&self, now: NaiveDateTime) -> LicenseStatus {
         let serial = match std::fs::read_to_string(&self.path) {
             Ok(value) if value.len() <= 1024 => value,
             _ => return LicenseStatus::locked(self.device_code.clone()),
@@ -123,16 +125,17 @@ impl LicenseStore {
         ) {
             return LicenseStatus::locked(self.device_code.clone());
         }
-        self.classify(&claims, today)
+        self.classify(&claims, now)
     }
 
-    fn classify(&self, claims: &license_core::signed::Claims, today: NaiveDate) -> LicenseStatus {
-        let days_left = claims.expires_on.signed_duration_since(today).num_days();
-        let mode = if claims.starts_on.is_some_and(|start| today < start) {
+    fn classify(&self, claims: &license_core::signed::Claims, now: NaiveDateTime) -> LicenseStatus {
+        let days_left = claims.expires_on.signed_duration_since(now.date()).num_days();
+        let end = license_core::signed::effective_end(claims);
+        let mode = if license_core::signed::effective_start(claims).is_some_and(|start| now < start) {
             "locked"
-        } else if days_left >= 0 {
+        } else if now <= end {
             "active"
-        } else if today <= claims.expires_on + Duration::days(7) {
+        } else if now <= end + Duration::days(7) {
             "grace"
         } else {
             "locked"
@@ -142,13 +145,14 @@ impl LicenseStore {
             plan: Some(claims.plan),
             windows: claims.windows,
             expires_on: Some(claims.expires_on),
+            expires_at: claims.expires_at,
             days_left,
             machine_code: self.device_code.clone(),
         }
     }
 
     pub fn status(&self) -> LicenseStatus {
-        self.at(Local::now().date_naive())
+        self.at(Local::now().naive_local())
     }
 
     pub fn require_active(&self) -> Result<LicenseStatus, String> {
@@ -163,7 +167,7 @@ impl LicenseStore {
     pub fn activate(&self, serial: &str) -> Result<LicenseStatus, String> {
         let serial = serial.trim();
         let device = self.device_code.as_deref().unwrap_or_default();
-        license_core::signed::verify_for_device(serial, device, Local::now().date_naive())
+        license_core::signed::verify_for_device_at(serial, device, Local::now().naive_local())
             .map_err(|error| error.to_string())?;
         Self::write_serial(&self.path, serial)?;
         if let Some(shared) = &self.shared_path {
@@ -180,6 +184,7 @@ impl LicenseStatus {
             plan: None,
             windows: 0,
             expires_on: None,
+            expires_at: None,
             days_left: 0,
             machine_code,
         }
@@ -338,27 +343,35 @@ mod tests {
             plan: license_core::PlanKind::Pro,
             windows: 5,
             starts_on: None,
+            starts_at: None,
             expires_on: expiry,
+            expires_at: None,
             nonce: 1,
             device: "SS-TEST".into(),
         };
-        assert_eq!(store.classify(&claims, expiry).mode, "active");
+        assert_eq!(store.classify(&claims, expiry.and_hms_opt(23, 59, 59).unwrap()).mode, "active");
         assert_eq!(
-            store.classify(&claims, expiry + Duration::days(7)).mode,
+            store.classify(&claims, (expiry + Duration::days(7)).and_hms_opt(23, 59, 59).unwrap()).mode,
             "grace"
         );
         assert_eq!(
-            store.classify(&claims, expiry + Duration::days(8)).mode,
+            store.classify(&claims, (expiry + Duration::days(8)).and_hms_opt(0, 0, 0).unwrap()).mode,
             "locked"
         );
         claims.starts_on = Some(expiry - Duration::days(2));
         assert_eq!(
-            store.classify(&claims, expiry - Duration::days(3)).mode,
+            store.classify(&claims, (expiry - Duration::days(3)).and_hms_opt(0, 0, 0).unwrap()).mode,
             "locked"
         );
         assert_eq!(
-            store.classify(&claims, expiry - Duration::days(2)).mode,
+            store.classify(&claims, (expiry - Duration::days(2)).and_hms_opt(0, 0, 0).unwrap()).mode,
             "active"
         );
+        claims.starts_on = Some(expiry);
+        claims.starts_at = Some(expiry.and_hms_opt(8, 30, 15).unwrap());
+        claims.expires_at = Some(expiry.and_hms_opt(23, 59, 59).unwrap());
+        assert_eq!(store.classify(&claims, expiry.and_hms_opt(8, 30, 14).unwrap()).mode, "locked");
+        assert_eq!(store.classify(&claims, expiry.and_hms_opt(8, 30, 15).unwrap()).mode, "active");
+        assert_eq!(store.classify(&claims, (expiry + Duration::days(1)).and_hms_opt(0, 0, 0).unwrap()).mode, "grace");
     }
 }

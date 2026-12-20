@@ -7,7 +7,7 @@ import {
   keyMatchesSearch,
   sortKeys,
 } from '../../app/appState';
-import { copyText } from '../../app/clipboard';
+import { copyWithToast } from '../../app/clipboard';
 import {
   downloadText,
   keysToCsv,
@@ -68,8 +68,7 @@ export function KeysPage() {
   };
 
   const handleCopy = (serial: string) => {
-    dispatch({ type: 'SHOW_TOAST', message: '密钥已复制', tone: 'jade' });
-    void copyText(serial);
+    void copyWithToast(serial, dispatch);
   };
 
   const exportFiltered = () => {
@@ -301,7 +300,7 @@ export function KeysPage() {
                   </Flex>
                   <Flex role="cell" width="92px" flexShrink={0}>
                     <Text fontFamily="mono" fontSize="8.5px" color="textSub">
-                      {key.expires}
+                      {key.expires.slice(0, 10)}
                     </Text>
                   </Flex>
                   <Flex role="cell" width="52px" flexShrink={0}>

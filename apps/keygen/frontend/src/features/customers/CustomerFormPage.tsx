@@ -1,6 +1,6 @@
-import { Box, Flex, Grid, Text } from '@chakra-ui/react';
+import { Box, Flex, Text } from '@chakra-ui/react';
 import { useApp } from '../../app/AppContext';
-import type { ContactType, Gender } from '../../app/types';
+import type { ContactType } from '../../app/types';
 import { icons } from '../../components/ui/Icons';
 import {
   Field,
@@ -9,14 +9,11 @@ import {
   Panel,
   SectionHeader,
   Segmented,
-  Tag,
   TextArea,
   TextInput,
 } from '../../components/ui/Primitives';
 
-const genders: readonly Gender[] = ['男', '女', '保密'];
 const contactTypes: readonly ContactType[] = ['微信', 'QQ', '淘宝', '电话'];
-const tagOptions = ['售后', '渠道 A', '渠道 B', '老客户'];
 
 export function CustomerFormPage({ editing }: { editing: boolean }) {
   const { state, dispatch } = useApp();
@@ -70,104 +67,19 @@ export function CustomerFormPage({ editing }: { editing: boolean }) {
         <Panel flex="1" display="flex" flexDirection="column" overflowY="auto">
           <SectionHeader title="基本信息" subtitle="PROFILE">
             <Text fontFamily="mono" fontSize="8.5px" color="gold">
-              3 项必填
+              2 项必填
             </Text>
           </SectionHeader>
 
           <Flex direction="column" gap="18px" px="18px" py="18px">
-            <Grid
-              templateColumns={{
-                base: '1fr',
-                lg: 'minmax(0, 1.6fr) minmax(150px, 0.6fr) minmax(100px, 0.4fr) minmax(0, 1.4fr)',
-              }}
-              gap="14px"
-            >
-              <Field id="name" label="客户名（必填）" hint="用于密钥追溯">
-                <TextInput
-                  id="name"
-                  value={form.name}
-                  placeholder="例如 老张"
-                  onChange={(event) => set('name')(event.target.value)}
-                />
-              </Field>
-
-              <Field id="gender" label="性别" hint="可选">
-                <Segmented
-                  ariaLabel="性别"
-                  options={genders}
-                  value={form.gender}
-                  onChange={(value) => set('gender')(value)}
-                />
-              </Field>
-
-              <Field id="age" label="年龄" hint="可选">
-                <TextInput
-                  id="age"
-                  type="number"
-                  value={form.age}
-                  placeholder="32"
-                  onChange={(event) => set('age')(event.target.value)}
-                />
-              </Field>
-
-              <Field
-                id="region"
-                label="地区 / 时区（可选）"
-                hint="便于提醒发货"
-              >
-                <TextInput
-                  id="region"
-                  value={form.region}
-                  placeholder="浙江 · 杭州 · GMT+8"
-                  onChange={(event) => set('region')(event.target.value)}
-                />
-              </Field>
-            </Grid>
-
-            <Grid
-              templateColumns={{
-                base: '1fr',
-                lg: 'minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 1fr)',
-              }}
-              gap="14px"
-            >
-              <Field
-                id="gameAccount"
-                label="游戏账号（必填）"
-                hint="传奇客户端登录号"
-              >
-                <TextInput
-                  id="gameAccount"
-                  value={form.gameAccount}
-                  placeholder="例如 zhang_1988"
-                  onChange={(event) => set('gameAccount')(event.target.value)}
-                />
-              </Field>
-              <Field id="server" label="区服" hint="如 43 区 · 怀旧">
-                <TextInput
-                  id="server"
-                  value={form.server}
-                  placeholder="43 区 · 怀旧"
-                  onChange={(event) => set('server')(event.target.value)}
-                />
-              </Field>
-              <Field id="role" label="角色名" hint="游戏内名称">
-                <TextInput
-                  id="role"
-                  value={form.role}
-                  placeholder="战天"
-                  onChange={(event) => set('role')(event.target.value)}
-                />
-              </Field>
-              <Field id="backup" label="备用联系方式" hint="可选 · 防失联">
-                <TextInput
-                  id="backup"
-                  value={form.backup}
-                  placeholder="QQ / 电话"
-                  onChange={(event) => set('backup')(event.target.value)}
-                />
-              </Field>
-            </Grid>
+            <Field id="name" label="客户名（必填）" hint="用于密钥追溯">
+              <TextInput
+                id="name"
+                value={form.name}
+                placeholder="例如 老张"
+                onChange={(event) => set('name')(event.target.value)}
+              />
+            </Field>
 
             <Field
               id="contact"
@@ -207,50 +119,6 @@ export function CustomerFormPage({ editing }: { editing: boolean }) {
                 onChange={(event) => set('note')(event.target.value)}
               />
             </Field>
-
-            <Box>
-              <Flex align="center" justify="space-between" gap="10px" mb="8px">
-                <Text fontSize="9.5px" color="textFaint">
-                  内部标签
-                </Text>
-                <Text fontFamily="mono" fontSize="8px" color="textFaint">
-                  便于筛选
-                </Text>
-              </Flex>
-              <Flex gap="6px" flexWrap="wrap">
-                {tagOptions.map((tag) => {
-                  const active = form.tags.includes(tag);
-                  return (
-                    <Box
-                      as="button"
-                      key={tag}
-                      px="10px"
-                      py="4px"
-                      borderWidth="1px"
-                      borderColor={active ? 'goldDim' : 'line'}
-                      bg={active ? 'goldWash' : 'transparent'}
-                      onClick={() =>
-                        dispatch({
-                          type: 'SET_CUSTOMER_FIELD',
-                          field: 'tags',
-                          value: active
-                            ? form.tags.filter((item) => item !== tag)
-                            : [...form.tags, tag],
-                        })
-                      }
-                    >
-                      <Text
-                        fontSize="9.5px"
-                        color={active ? 'gold' : 'textSub'}
-                      >
-                        {tag}
-                      </Text>
-                    </Box>
-                  );
-                })}
-                <Tag tone="faint">+ 添加</Tag>
-              </Flex>
-            </Box>
 
             <Flex
               align="center"

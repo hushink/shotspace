@@ -285,8 +285,8 @@ export const initialKeys: LicenseKey[] = demoKeys.filter(
 );
 
 export const initialGeneration: GenerationForm = {
-  start: '2026-03-01',
-  end: '2027-02-28',
+  start: '2026-03-01T00:00:00',
+  end: '2027-02-28T23:59:59',
   machine: '4F2A-91C7-BD30-8E55',
   customerId: 'c1',
   note: '2026-03 客诉补发',

@@ -19,6 +19,7 @@ import type { LicenseMode } from '../../app/types';
 import { runWindowAction } from '../../app/windowControls';
 import { Brand } from '../../components/layout/Brand';
 import { Dot, KButton, MonoText, Tag } from '../../components/ui/Primitives';
+import { useMachineCodeCopy } from './useMachineCodeCopy';
 
 const goldBorder = '#8B724340';
 const redBorder = '#5A2A22';
@@ -289,9 +290,7 @@ function ActivationBadge({
 }
 
 function MachineCodePanel() {
-  const copy = () => {
-    void navigator.clipboard?.writeText(MACHINE_CODE).catch(() => undefined);
-  };
+  const { copyMachineCode, copyLabel } = useMachineCodeCopy();
   return (
     <Box
       width="full"
@@ -315,9 +314,9 @@ function MachineCodePanel() {
           color="gold"
           cursor="pointer"
           lineHeight="17px"
-          onClick={copy}
+          onClick={() => void copyMachineCode(MACHINE_CODE)}
         >
-          复制
+          {copyLabel}
         </chakra.button>
       </Flex>
       <MonoText

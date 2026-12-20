@@ -1,6 +1,8 @@
 import { Box, Flex, Text } from '@chakra-ui/react';
 import { Copy, KeyRound } from 'lucide-react';
 import { MACHINE_CODE } from '../../app/mockData';
+import { useToast } from '../../components/ui/Toast';
+import { useMachineCodeCopy } from '../license/useMachineCodeCopy';
 import {
   KButton,
   MonoText,
@@ -70,8 +72,15 @@ export function AuthorizationPage({
 }: {
   onChangeKey: () => void;
 }) {
-  const copy = (text: string) => {
-    void navigator.clipboard?.writeText(text).catch(() => undefined);
+  const { copyMachineCode, copyLabel } = useMachineCodeCopy();
+  const { pushToast } = useToast();
+  const copyLicense = async () => {
+    try {
+      await navigator.clipboard.writeText('LA4F-9C2D-7E1B-30AA');
+      pushToast('已复制', { description: '授权码已写入剪贴板' });
+    } catch {
+      pushToast('复制失败，请手动复制授权码', { tone: 'red' });
+    }
   };
 
   return (
@@ -94,10 +103,10 @@ export function AuthorizationPage({
             fontSize="16px"
             fontWeight="bold"
             px="20px"
-            onClick={() => copy(MACHINE_CODE)}
+            onClick={() => void copyMachineCode(MACHINE_CODE)}
           >
             <Copy size={12} />
-            复制机器码
+            {copyLabel}
           </KButton>
         }
       />
@@ -160,7 +169,7 @@ export function AuthorizationPage({
             size="md"
             borderColor="goldDim"
             color="gold"
-            onClick={() => copy('LA4F-9C2D-7E1B-30AA')}
+            onClick={() => void copyLicense()}
           >
             <Copy size={12} />
             复制密钥

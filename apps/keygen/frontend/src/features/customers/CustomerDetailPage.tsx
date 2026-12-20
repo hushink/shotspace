@@ -1,6 +1,6 @@
 import { Box, Flex, Text } from '@chakra-ui/react';
 import { useApp } from '../../app/AppContext';
-import { copyText } from '../../app/clipboard';
+import { copyWithToast } from '../../app/clipboard';
 import {
   downloadText,
   keysToCsv,
@@ -14,7 +14,6 @@ import {
   SectionHeader,
   StatGrid,
   statusColor,
-  Tag,
 } from '../../components/ui/Primitives';
 
 function shortMachine(machine: string) {
@@ -56,12 +55,6 @@ export function CustomerDetailPage() {
   };
   const profile: [string, string][] = [
     ['联系方式', contactValue],
-    ['备用联系方式', customer.backup || '—'],
-    ['性别 / 年龄', `${customer.gender} · ${customer.age || '—'}`],
-    ['游戏账号', customer.gameAccount],
-    ['区服', customer.server || '—'],
-    ['角色名', customer.role || '—'],
-    ['地区 / 时区', customer.region || '—'],
     ['客户编号', customer.code],
     ['首次购买', customer.firstPurchase],
     ['最近售出', customer.lastSold],
@@ -73,9 +66,7 @@ export function CustomerDetailPage() {
         compact
         eyebrow="客户管理 / 客户详情"
         title={customer.name}
-        description={`${contactValue} · ${customer.gender} · ${customer.age || '—'} · ${
-          customer.server
-        } ${customer.role} · ${customer.code} · ${customer.status}`}
+        description={`${contactValue} · ${customer.code} · ${customer.status}`}
         actions={
           <>
             <KButton
@@ -220,7 +211,7 @@ export function CustomerDetailPage() {
                   </Flex>
                   <Flex role="cell" width="110px" flexShrink={0}>
                     <Text fontFamily="mono" fontSize="9px" color="textSub">
-                      {key.expires}
+                      {key.expires.slice(0, 10)}
                     </Text>
                   </Flex>
                   <Flex role="cell" width="80px" flexShrink={0}>
@@ -253,14 +244,7 @@ export function CustomerDetailPage() {
                       fontSize="9.5px"
                       color="gold"
                       _hover={{ color: 'textMain' }}
-                      onClick={() => {
-                        dispatch({
-                          type: 'SHOW_TOAST',
-                          message: '密钥已复制',
-                          tone: 'jade',
-                        });
-                        void copyText(key.serial);
-                      }}
+                      onClick={() => void copyWithToast(key.serial, dispatch)}
                     >
                       复制
                     </Box>
@@ -364,13 +348,6 @@ export function CustomerDetailPage() {
                 {customer.note || '—'}
               </Text>
             </Box>
-            <Flex gap="6px" flexWrap="wrap" mt="4px">
-              {customer.tags.map((tag) => (
-                <Tag key={tag} tone="faint">
-                  {tag}
-                </Tag>
-              ))}
-            </Flex>
           </Flex>
 
           <Box flex="1" />

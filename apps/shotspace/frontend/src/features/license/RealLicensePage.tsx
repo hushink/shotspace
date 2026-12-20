@@ -5,6 +5,7 @@ import type { LicenseStatus } from '../../app/licenseApi';
 import { Brand } from '../../components/layout/Brand';
 import { KButton, MonoText } from '../../components/ui/Primitives';
 import { LicenseTitleBar } from './LicensePage';
+import { useMachineCodeCopy } from './useMachineCodeCopy';
 
 const planNames: Record<NonNullable<LicenseStatus['plan']>, string> = {
   trial: '体验版',
@@ -27,6 +28,7 @@ export function RealLicensePage({
   const [busy, setBusy] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const grace = status?.mode === 'grace';
+  const { copyMachineCode, copyLabel } = useMachineCodeCopy();
 
   const submit = async (value: string) => {
     if (!value.trim()) {
@@ -162,13 +164,11 @@ export function RealLicensePage({
                   px="16px"
                   disabled={!status?.machineCode}
                   onClick={() =>
-                    void navigator.clipboard.writeText(
-                      status?.machineCode ?? '',
-                    )
+                    void copyMachineCode(status?.machineCode ?? '')
                   }
                 >
                   <Copy size={16} />
-                  复制机器码
+                  {copyLabel}
                 </KButton>
               </Flex>
               <MonoText
@@ -307,7 +307,7 @@ export function RealLicensePage({
           <Text fontSize="11px" color="textFaint">
             有效期{' '}
             <Text as="span" color="textSub">
-              {status?.expiresOn ?? '—'}
+              {status?.expiresAt?.replace('T', ' ') ?? status?.expiresOn ?? '—'}
             </Text>
           </Text>
         </Flex>

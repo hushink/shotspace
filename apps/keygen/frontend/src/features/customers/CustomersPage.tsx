@@ -78,9 +78,6 @@ function CustomerDetailPanel({ customer }: { customer: Customer }) {
           </Text>
         </Box>
         <Flex gap="6px" flexWrap="wrap">
-          {customer.tags.map((tag) => (
-            <Tag key={tag}>{tag}</Tag>
-          ))}
           <Tag tone="faint">首次 {customer.firstPurchase.slice(0, 10)}</Tag>
         </Flex>
       </Flex>

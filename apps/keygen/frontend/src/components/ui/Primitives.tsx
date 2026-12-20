@@ -594,7 +594,7 @@ export function ToastStack() {
         bg={toast.tone === 'red' ? 'red' : 'jade'}
         flexShrink={0}
       />
-      <Text fontSize="11px" color="textMain">
+      <Text fontSize="14px" fontWeight="bold" color="textMain">
         {toast.message}
       </Text>
     </Flex>

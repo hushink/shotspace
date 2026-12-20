@@ -1,6 +1,6 @@
 //! Version 2 offline licenses. Only the issuer reads the private seed.
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use chrono::NaiveDate;
+use chrono::{NaiveDate, NaiveDateTime};
 use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
 
@@ -17,7 +17,11 @@ pub struct Claims {
     pub windows: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starts_on: Option<NaiveDate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starts_at: Option<NaiveDateTime>,
     pub expires_on: NaiveDate,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<NaiveDateTime>,
     pub nonce: u64,
     pub device: String,
 }
@@ -48,7 +52,7 @@ pub fn issue(seed: &[u8], claims: &Claims) -> Result<String, LicenseError> {
     if claims.device == UNBOUND_DEVICE {
         return Err(LicenseError::MachineMismatch);
     }
-    if claims.starts_on.is_some_and(|start| start > claims.expires_on) {
+    if !valid_interval(claims) {
         return Err(LicenseError::InvalidExpiry);
     }
     let pair =
@@ -62,7 +66,24 @@ pub fn issue(seed: &[u8], claims: &Claims) -> Result<String, LicenseError> {
     ))
 }
 
-pub fn verify_with_key(serial: &str, key: &[u8], today: NaiveDate) -> Result<Claims, LicenseError> {
+pub fn effective_start(claims: &Claims) -> Option<NaiveDateTime> {
+    claims.starts_at.or_else(|| claims.starts_on.and_then(|date| date.and_hms_opt(0, 0, 0)))
+}
+
+pub fn effective_end(claims: &Claims) -> NaiveDateTime {
+    claims.expires_at.unwrap_or_else(|| claims.expires_on.and_hms_opt(23, 59, 59).unwrap())
+}
+
+fn valid_interval(claims: &Claims) -> bool {
+    if claims.starts_at.is_some_and(|value| Some(value.date()) != claims.starts_on)
+        || claims.expires_at.is_some_and(|value| value.date() != claims.expires_on)
+    {
+        return false;
+    }
+    effective_start(claims).is_none_or(|start| start <= effective_end(claims))
+}
+
+pub fn verify_with_key_at(serial: &str, key: &[u8], now: NaiveDateTime) -> Result<Claims, LicenseError> {
     if serial.len() > 1024 {
         return Err(LicenseError::InvalidFormat);
     }
@@ -93,16 +114,20 @@ pub fn verify_with_key(serial: &str, key: &[u8], today: NaiveDate) -> Result<Cla
     if claims.device == UNBOUND_DEVICE {
         return Err(LicenseError::MachineMismatch);
     }
-    if claims.starts_on.is_some_and(|start| start > claims.expires_on) {
+    if !valid_interval(&claims) {
         return Err(LicenseError::InvalidExpiry);
     }
-    if today != NaiveDate::MIN && claims.starts_on.is_some_and(|start| today < start) {
+    if now != NaiveDateTime::MIN && effective_start(&claims).is_some_and(|start| now < start) {
         return Err(LicenseError::NotYetValid);
     }
-    if claims.expires_on < today {
+    if now != NaiveDateTime::MIN && effective_end(&claims) < now {
         return Err(LicenseError::Expired);
     }
     Ok(claims)
+}
+
+pub fn verify_with_key(serial: &str, key: &[u8], today: NaiveDate) -> Result<Claims, LicenseError> {
+    verify_with_key_at(serial, key, today.and_hms_opt(0, 0, 0).unwrap())
 }
 
 pub fn verify(serial: &str, today: NaiveDate) -> Result<Claims, LicenseError> {
@@ -110,7 +135,11 @@ pub fn verify(serial: &str, today: NaiveDate) -> Result<Claims, LicenseError> {
 }
 
 pub fn inspect(serial: &str) -> Result<Claims, LicenseError> {
-    verify(serial, NaiveDate::MIN)
+    verify_with_key_at(serial, &public_key(), NaiveDateTime::MIN)
+}
+
+pub fn verify_at(serial: &str, now: NaiveDateTime) -> Result<Claims, LicenseError> {
+    verify_with_key_at(serial, &public_key(), now)
 }
 
 pub fn verify_for_device(
@@ -119,6 +148,19 @@ pub fn verify_for_device(
     today: NaiveDate,
 ) -> Result<Claims, LicenseError> {
     let claims = verify(serial, today)?;
+    if license_matches_device(&claims, device) {
+        Ok(claims)
+    } else {
+        Err(LicenseError::MachineMismatch)
+    }
+}
+
+pub fn verify_for_device_at(
+    serial: &str,
+    device: &str,
+    now: NaiveDateTime,
+) -> Result<Claims, LicenseError> {
+    let claims = verify_at(serial, now)?;
     if license_matches_device(&claims, device) {
         Ok(claims)
     } else {
@@ -163,7 +205,9 @@ mod tests {
             plan: PlanKind::Pro,
             windows: 5,
             starts_on: None,
+            starts_at: None,
             expires_on: expiry,
+            expires_at: None,
             nonce: 42,
             device: "SS-0123".into(),
         };
@@ -193,7 +237,9 @@ mod tests {
             plan: PlanKind::SuperAdmin,
             windows: 5,
             starts_on: None,
+            starts_at: None,
             expires_on: today + chrono::Duration::days(29),
+            expires_at: None,
             nonce: 1,
             device: UNBOUND_DEVICE.into(),
         };
@@ -225,7 +271,9 @@ mod tests {
             plan: PlanKind::Pro,
             windows: 1,
             starts_on: Some(start),
+            starts_at: None,
             expires_on: start + chrono::Duration::days(2),
+            expires_at: None,
             nonce: 2,
             device: "SS-0123".into(),
         };
@@ -240,5 +288,30 @@ mod tests {
         assert!(verify_with_key(&old_serial, &key, start.pred_opt().unwrap()).is_ok());
         claims.starts_on = Some(claims.expires_on.succ_opt().unwrap());
         assert_eq!(issue(&seed, &claims), Err(LicenseError::InvalidExpiry));
+    }
+
+    #[test]
+    fn exact_start_and_end_seconds_are_enforced() {
+        let seed = [7u8; 32];
+        let key = public_key_from_seed(&seed).unwrap();
+        let date = NaiveDate::from_ymd_opt(2027, 1, 10).unwrap();
+        let start = date.and_hms_opt(8, 30, 15).unwrap();
+        let end = date.and_hms_opt(23, 59, 59).unwrap();
+        let claims = Claims {
+            version: 2,
+            plan: PlanKind::Pro,
+            windows: 1,
+            starts_on: Some(date),
+            starts_at: Some(start),
+            expires_on: date,
+            expires_at: Some(end),
+            nonce: 3,
+            device: "SS-0123".into(),
+        };
+        let serial = issue(&seed, &claims).unwrap();
+        assert_eq!(verify_with_key_at(&serial, &key, start - chrono::Duration::seconds(1)), Err(LicenseError::NotYetValid));
+        assert!(verify_with_key_at(&serial, &key, start).is_ok());
+        assert!(verify_with_key_at(&serial, &key, end).is_ok());
+        assert_eq!(verify_with_key_at(&serial, &key, end + chrono::Duration::seconds(1)), Err(LicenseError::Expired));
     }
 }

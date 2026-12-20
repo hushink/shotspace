@@ -2,7 +2,7 @@ import { Box, Flex, Grid, Text } from '@chakra-ui/react';
 import { type ChangeEvent, type RefObject, useRef, useState } from 'react';
 import { useApp } from '../../app/AppContext';
 import { isDesktop, issueLicense } from '../../app/backend';
-import { copyText } from '../../app/clipboard';
+import { copyWithToast } from '../../app/clipboard';
 import {
   downloadText,
   keysToCsv,
@@ -17,6 +17,34 @@ import {
   SectionHeader,
   TextInput,
 } from '../../components/ui/Primitives';
+
+const DAY_MS = 86_400_000;
+
+function datePart(value: string): string {
+  return value.slice(0, 10);
+}
+
+function timePart(value: string, isEnd: boolean): string {
+  return value.length >= 19 ? value.slice(11, 19) : isEnd ? '23:59:59' : '00:00:00';
+}
+
+function dateTime(date: string, time: string): string {
+  return date ? `${date}T${time.length === 5 ? `${time}:00` : time}` : '';
+}
+
+function inclusiveDays(start: string, end: string): string {
+  if (!start || !end) return '';
+  const first = Date.parse(`${datePart(start)}T00:00:00Z`);
+  const last = Date.parse(`${datePart(end)}T00:00:00Z`);
+  if (!Number.isFinite(first) || !Number.isFinite(last) || last < first) return '';
+  return String(Math.round((last - first) / DAY_MS) + 1);
+}
+
+function endDateForDays(start: string, days: number): string {
+  const date = new Date(`${datePart(start)}T00:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days - 1);
+  return date.toISOString().slice(0, 10);
+}
 
 export function GeneratePage() {
   const { state, dispatch } = useApp();
@@ -42,8 +70,7 @@ export function GeneratePage() {
       )
     : undefined;
   const handleCopy = (text: string) => {
-    dispatch({ type: 'SHOW_TOAST', message: '密钥已复制', tone: 'jade' });
-    void copyText(text);
+    void copyWithToast(text, dispatch);
   };
 
   const handleGenerate = async (exported: boolean) => {
@@ -160,21 +187,36 @@ export function GeneratePage() {
             >
               <Field
                 id="start"
-                label="生效开始日期（必填）"
+                label="生效开始时间（必填）"
               >
                 <Box position="relative">
                   <TextInput
                     id="start"
                     ref={startDateRef}
                     type="date"
-                    max={state.generation.end || undefined}
+                    lang="en-CA"
+                    data-empty={state.generation.start ? undefined : 'true'}
+                    max={datePart(state.generation.end) || undefined}
                     pr="50px"
                     height="42px"
                     fontSize="13px"
-                    css={{ '&::-webkit-calendar-picker-indicator': { display: 'none' } }}
+                    css={{
+                      '&::-webkit-calendar-picker-indicator': { display: 'none' },
+                      '&[data-empty="true"]::-webkit-datetime-edit': { opacity: 0 },
+                    }}
                     onClick={() => openDatePicker(startDateRef)}
-                    {...field('start')}
+                    value={datePart(state.generation.start)}
+                    onChange={(event) => dispatch({
+                      type: 'SET_GENERATION_FIELD',
+                      field: 'start',
+                      value: dateTime(event.target.value, timePart(state.generation.start, false)),
+                    })}
                   />
+                  {!state.generation.start ? (
+                    <Text position="absolute" left="12px" top="11px" fontSize="13px" color="textFaint" pointerEvents="none">
+                      yyyy-mm-dd
+                    </Text>
+                  ) : null}
                   <Box
                     as="button"
                     aria-label="选择生效开始日期"
@@ -197,24 +239,54 @@ export function GeneratePage() {
                     <icons.calendar size={17} />
                   </Box>
                 </Box>
+                <TextInput
+                  aria-label="生效开始时分秒"
+                  type="time"
+                  lang="en-GB"
+                  step={1}
+                  mt="6px"
+                  height="38px"
+                  value={timePart(state.generation.start, false)}
+                  disabled={!state.generation.start}
+                  onChange={(event) => dispatch({
+                    type: 'SET_GENERATION_FIELD',
+                    field: 'start',
+                    value: dateTime(datePart(state.generation.start), event.target.value),
+                  })}
+                />
               </Field>
               <Field
                 id="end"
-                label="生效结束日期（必填）"
+                label="生效截止时间（必填）"
               >
                 <Box position="relative">
                   <TextInput
                     id="end"
                     ref={endDateRef}
                     type="date"
-                    min={state.generation.start || undefined}
+                    lang="en-CA"
+                    data-empty={state.generation.end ? undefined : 'true'}
+                    min={datePart(state.generation.start) || undefined}
                     pr="50px"
                     height="42px"
                     fontSize="13px"
-                    css={{ '&::-webkit-calendar-picker-indicator': { display: 'none' } }}
+                    css={{
+                      '&::-webkit-calendar-picker-indicator': { display: 'none' },
+                      '&[data-empty="true"]::-webkit-datetime-edit': { opacity: 0 },
+                    }}
                     onClick={() => openDatePicker(endDateRef)}
-                    {...field('end')}
+                    value={datePart(state.generation.end)}
+                    onChange={(event) => dispatch({
+                      type: 'SET_GENERATION_FIELD',
+                      field: 'end',
+                      value: dateTime(event.target.value, timePart(state.generation.end, true)),
+                    })}
                   />
+                  {!state.generation.end ? (
+                    <Text position="absolute" left="12px" top="11px" fontSize="13px" color="textFaint" pointerEvents="none">
+                      yyyy-mm-dd
+                    </Text>
+                  ) : null}
                   <Box
                     as="button"
                     aria-label="选择生效结束日期"
@@ -237,6 +309,51 @@ export function GeneratePage() {
                     <icons.calendar size={17} />
                   </Box>
                 </Box>
+                <TextInput
+                  aria-label="生效截止时分秒"
+                  type="time"
+                  lang="en-GB"
+                  step={1}
+                  mt="6px"
+                  height="38px"
+                  value={timePart(state.generation.end, true)}
+                  disabled={!state.generation.end}
+                  onChange={(event) => dispatch({
+                    type: 'SET_GENERATION_FIELD',
+                    field: 'end',
+                    value: dateTime(datePart(state.generation.end), event.target.value),
+                  })}
+                />
+                <Text mt="5px" fontSize="11px" color="textFaint">
+                  默认 23:59:59，即到期日结束前的最后一秒
+                </Text>
+              </Field>
+              <Field
+                id="durationDays"
+                label="授权天数（自动计算结束日期）"
+                hint="含开始当天 · 最多 3650 天"
+              >
+                <TextInput
+                  id="durationDays"
+                  type="number"
+                  min={1}
+                  max={3650}
+                  step={1}
+                  height="42px"
+                  value={inclusiveDays(state.generation.start, state.generation.end)}
+                  disabled={!state.generation.start}
+                  placeholder={state.generation.start ? '输入天数' : '请先选择开始日期'}
+                  onChange={(event) => {
+                    const raw = event.target.value;
+                    const days = Number(raw);
+                    if (raw && (!Number.isInteger(days) || days < 1 || days > 3650)) return;
+                    dispatch({
+                      type: 'SET_GENERATION_FIELD',
+                      field: 'end',
+                      value: raw ? dateTime(endDateForDays(state.generation.start, days), timePart(state.generation.end, true)) : '',
+                    });
+                  }}
+                />
               </Field>
             </Grid>
 
@@ -424,7 +541,7 @@ export function GeneratePage() {
             flexWrap="wrap"
           >
             <Text fontFamily="mono" fontSize="11px" color="textFaint">
-              客户、机器码及生效日期必填，生成即售出并锁定授权区间与机器码
+              客户、机器码及生效起止时间必填，生成即售出并锁定授权区间与机器码
             </Text>
             <KButton
               variant="primary"

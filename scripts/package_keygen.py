@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 
 ROOT = Path(__file__).resolve().parent.parent
-NAME = "keygen-0.1.0-windows-x64-portable-20261219-r12-device-INTERNAL"
+NAME = "keygen-0.1.0-windows-x64-portable-20261220-r13-time-license-INTERNAL"
 DEST = ROOT / "dist" / NAME
 ARCHIVE = ROOT / "dist" / f"{NAME}.zip"
 EXE = ROOT / "target" / "release" / "keygen.exe"
@@ -43,7 +43,7 @@ def main() -> None:
         raise SystemExit("Release executable, issuer seed, or production frontend is missing")
     asset = re.search(r"/static/js/index\.[A-Za-z0-9]+\.js", INDEX.read_text(encoding="utf-8"))
     if asset is None or asset.group().encode() not in EXE.read_bytes():
-        raise SystemExit("Keygen executable does not embed the current frontend")
+        raise SystemExit("Keygen executable does not embed the current frontend; build with --features custom-protocol")
     seed_bytes = bytes.fromhex(SEED.read_text(encoding="ascii").strip())
     if len(seed_bytes) != 32:
         raise SystemExit("Issuer seed must contain 32 bytes")

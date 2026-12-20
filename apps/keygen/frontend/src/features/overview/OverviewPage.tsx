@@ -224,7 +224,7 @@ export function OverviewPage() {
                   </Flex>
                   <Flex role="cell" width="110px" flexShrink={0}>
                     <Text fontFamily="mono" fontSize="9px" color="textSub">
-                      {key.expires}
+                      {key.expires.slice(0, 10)}
                     </Text>
                   </Flex>
                   <Flex role="cell" width="90px" flexShrink={0}>

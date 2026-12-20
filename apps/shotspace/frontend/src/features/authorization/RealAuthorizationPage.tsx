@@ -7,6 +7,7 @@ import {
   Panel,
   SectionHeader,
 } from '../../components/ui/Primitives';
+import { useMachineCodeCopy } from '../license/useMachineCodeCopy';
 
 const planNames: Record<NonNullable<LicenseStatus['plan']>, string> = {
   trial: '体验版',
@@ -38,6 +39,7 @@ export function RealAuthorizationPage({
   const isActive = status?.mode === 'active';
   const plan = status?.plan ? planNames[status.plan] : '未授权';
   const machine = status?.machineCode ?? '无法读取设备标识';
+  const { copyMachineCode, copyLabel } = useMachineCodeCopy();
 
   return (
     <Flex
@@ -58,10 +60,10 @@ export function RealAuthorizationPage({
             fontWeight="bold"
             px="18px"
             disabled={!status?.machineCode}
-            onClick={() => void navigator.clipboard.writeText(machine)}
+            onClick={() => void copyMachineCode(status?.machineCode ?? '')}
           >
             <Copy size={16} />
-            复制机器码
+            {copyLabel}
           </KButton>
         }
       />
@@ -93,7 +95,7 @@ export function RealAuthorizationPage({
                 : '未激活'}
           </Text>
         </Box>
-        <Detail label="到期日期" value={status?.expiresOn ?? '—'} />
+        <Detail label="截止时间" value={status?.expiresAt?.replace('T', ' ') ?? status?.expiresOn ?? '—'} />
         <Detail
           label="剩余天数"
           value={`${Math.max(0, status?.daysLeft ?? 0)} 天`}

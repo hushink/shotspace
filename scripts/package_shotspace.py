@@ -13,7 +13,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
-NAME = "shotspace-1.4.0-windows-x64-portable-20261219-r12-device-authorized"
+NAME = "shotspace-1.4.0-windows-x64-portable-20261220-r13-time-license"
 DEST = DIST / NAME
 ARCHIVE = DIST / f"{NAME}.zip"
 PREVIOUS_RESOURCES = sorted(

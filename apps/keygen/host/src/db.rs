@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use chrono::{Local, NaiveDate};
+use chrono::{Local, NaiveDate, NaiveDateTime};
 use sea_orm::{
     ActiveModelTrait, ConnectOptions, ConnectionTrait, Database as SeaDatabase, DatabaseConnection,
     DbErr, EntityTrait, QueryFilter, QueryOrder, Set, SqlErr, TransactionTrait,
@@ -79,7 +79,7 @@ fn customer_from_model(model: customer::Model) -> Customer {
     }
 }
 
-fn license_from_model(model: license::Model, current: NaiveDate) -> LicenseKey {
+fn license_from_model(model: license::Model, current: NaiveDateTime) -> LicenseKey {
     LicenseKey {
         id: model.id,
         serial: model.serial,
@@ -95,10 +95,6 @@ fn license_from_model(model: license::Model, current: NaiveDate) -> LicenseKey {
     }
 }
 
-fn today() -> NaiveDate {
-    Local::now().date_naive()
-}
-
 fn now_string() -> String {
     Local::now()
         .format("%Y-%m-%d %H:%M:%S%.3f")
@@ -106,13 +102,31 @@ fn now_string() -> String {
 }
 
 fn parse_date(value: &str) -> Result<NaiveDate, String> {
-    NaiveDate::parse_from_str(value, "%Y-%m-%d").map_err(|_| format!("日期格式无效：{value}"))
+    NaiveDate::parse_from_str(value.get(..10).unwrap_or(value), "%Y-%m-%d")
+        .map_err(|_| format!("日期格式无效：{value}"))
 }
 
-fn status_for(expires: &str, current: NaiveDate) -> String {
-    let expires_on = parse_date(expires).unwrap_or(NaiveDate::MIN);
-    let remaining = (expires_on - current).num_days();
-    if remaining < 0 {
+fn parse_datetime(value: &str, is_end: bool) -> Result<NaiveDateTime, String> {
+    for format in ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S"] {
+        if let Ok(date_time) = NaiveDateTime::parse_from_str(value, format) {
+            return Ok(date_time);
+        }
+    }
+    let date = parse_date(value)?;
+    if value.len() != 10 {
+        return Err(format!("时间格式无效：{value}"));
+    }
+    Ok(if is_end {
+        date.and_hms_opt(23, 59, 59).unwrap()
+    } else {
+        date.and_hms_opt(0, 0, 0).unwrap()
+    })
+}
+
+fn status_for(expires: &str, current: NaiveDateTime) -> String {
+    let expires_at = parse_datetime(expires, true).unwrap_or(NaiveDateTime::MIN);
+    let remaining = (expires_at.date() - current.date()).num_days();
+    if expires_at < current {
         "已过期".into()
     } else if remaining <= 7 {
         "即将到期".into()
@@ -149,10 +163,10 @@ fn issue_serial(
     expires: &str,
     machine: &str,
     nonce: u16,
-    starts_on: Option<NaiveDate>,
+    starts_at: Option<NaiveDateTime>,
 ) -> Result<String, String> {
     let expires_on = parse_date(expires)?;
-    let plan_kind = if starts_on.is_some() {
+    let plan_kind = if starts_at.is_some() {
         license_core::PlanKind::Pro
     } else {
         license_core::plan_for_days(days.min(u32::from(u16::MAX)) as u16)
@@ -164,8 +178,10 @@ fn issue_serial(
             version: 2,
             plan: plan_kind,
             windows: windows as u8,
-            starts_on,
+            starts_on: starts_at.map(|value| value.date()),
+            starts_at,
             expires_on,
+            expires_at: starts_at.map(|_| parse_datetime(expires, true)).transpose()?,
             nonce: u64::from(nonce),
             device: if machine.trim().is_empty() {
                 "DEMO-UNBOUND".into()
@@ -627,7 +643,7 @@ impl Database {
     }
 
     pub async fn snapshot(&self) -> Result<Snapshot, String> {
-        let current = today();
+        let current = Local::now().naive_local();
         let month_prefix = current.format("%Y-%m").to_string();
 
         let customer_rows = customer::Entity::find()
@@ -766,17 +782,17 @@ impl Database {
         if !license_core::signed::valid_device_code(machine) {
             return Err("机器码格式无效，请从客户端授权页复制".into());
         }
-        let start = parse_date(input.start.trim())?;
-        let expires_on = parse_date(input.end.trim())?;
-        let days = expires_on.signed_duration_since(start).num_days() + 1;
-        if !(1..=3650).contains(&days) {
-            return Err("结束日期不得早于开始日期，且有效期需在 1 到 3650 天之间".into());
+        let start = parse_datetime(input.start.trim(), false)?;
+        let expires_at = parse_datetime(input.end.trim(), true)?;
+        let days = expires_at.date().signed_duration_since(start.date()).num_days() + 1;
+        if expires_at < start || !(1..=3650).contains(&days) {
+            return Err("结束时间不得早于开始时间，且有效期需在 1 到 3650 天之间".into());
         }
-        if expires_on < today() {
-            return Err("结束日期不能早于今天".into());
+        if expires_at < Local::now().naive_local() {
+            return Err("结束时间不能早于当前时间".into());
         }
         let days = days as u32;
-        let expires = expires_on.format("%Y-%m-%d").to_string();
+        let expires = expires_at.format("%Y-%m-%d %H:%M:%S").to_string();
         let sold_at = now_string();
         let plan = "日期授权".to_string();
         let note = input.note.trim().to_string();
@@ -892,11 +908,11 @@ impl Database {
         machine_id: &str,
     ) -> Result<license_core::signed::Claims, String> {
         #[cfg(test)]
-        let result = license_core::signed::verify_with_key(
+        let result = license_core::signed::verify_with_key_at(
             serial,
             &license_core::signed::public_key_from_seed(&issuer_seed()?)
                 .map_err(|e| e.to_string())?,
-            today(),
+            Local::now().naive_local(),
         )
         .and_then(|claims| {
             if license_core::signed::device_matches(&claims.device, machine_id) {
@@ -906,7 +922,9 @@ impl Database {
             }
         });
         #[cfg(not(test))]
-        let result = license_core::signed::verify_for_device(serial, machine_id, today());
+        let result = license_core::signed::verify_for_device_at(
+            serial, machine_id, Local::now().naive_local()
+        );
         result.map_err(|error| error.to_string())
     }
 }
@@ -976,6 +994,28 @@ mod tests {
                 .iter()
                 .any(|key| key.serial == result.key.serial)
         );
+    }
+
+    #[tokio::test]
+    async fn signs_exact_start_and_end_times() {
+        let db = open().await;
+        let result = db.issue_license(&IssueLicenseInput {
+            customer_id: "c1".into(),
+            start: "2030-02-03T04:05:06".into(),
+            end: "2030-02-04T23:59:59".into(),
+            machine: "SS-AAAA-BBBB-CCCC-DDDD-1111-2222-3333-4444".into(),
+            note: String::new(),
+        }).await.unwrap();
+        assert_eq!(result.key.days, 2);
+        assert_eq!(result.key.expires, "2030-02-04 23:59:59");
+        let key = license_core::signed::public_key_from_seed(&issuer_seed().unwrap()).unwrap();
+        let claims = license_core::signed::verify_with_key_at(
+            &result.key.serial,
+            &key,
+            NaiveDate::from_ymd_opt(2030, 2, 3).unwrap().and_hms_opt(4, 5, 6).unwrap(),
+        ).unwrap();
+        assert_eq!(claims.starts_at.unwrap().format("%Y-%m-%d %H:%M:%S").to_string(), "2030-02-03 04:05:06");
+        assert_eq!(claims.expires_at.unwrap().format("%Y-%m-%d %H:%M:%S").to_string(), "2030-02-04 23:59:59");
     }
 
     #[tokio::test]
