@@ -286,7 +286,6 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         generation: {
           start: '',
           end: '',
-          windows: '1',
           machine: '',
           customerId: '',
           note: '',
@@ -306,7 +305,6 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       if (!Number.isFinite(days) || days < 1 || days > 3650) {
         return withToast(state, '请填写有效的开始、结束日期（最多 3650 天）', 'red');
       }
-      const windows = Number.parseInt(state.generation.windows, 10) || 1;
       const soldAt = formatDateTime(new Date());
       const serial = createSerial();
       const key: LicenseKey = {
@@ -314,7 +312,7 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         serial,
         plan: '日期授权',
         days,
-        windows,
+        windows: 5,
         machine: state.generation.machine.trim(),
         customerId: customer.id,
         soldAt,

@@ -202,7 +202,7 @@ export function KeysPage() {
 
       <Panel flex="1" display="flex" flexDirection="column" overflow="hidden">
         <Box overflowX="auto" flex="1">
-          <Box role="table" minW="940px">
+          <Box role="table" minW="890px">
             <Flex
               role="row"
               gap="8px"
@@ -218,7 +218,6 @@ export function KeysPage() {
                 ['客户', '70px'],
                 ['售出时间', '95px'],
                 ['到期', '92px'],
-                ['窗口', '40px'],
                 ['状态', '52px'],
                 ['操作', '1'],
               ].map(([label, width]) => (
@@ -303,11 +302,6 @@ export function KeysPage() {
                   <Flex role="cell" width="92px" flexShrink={0}>
                     <Text fontFamily="mono" fontSize="8.5px" color="textSub">
                       {key.expires}
-                    </Text>
-                  </Flex>
-                  <Flex role="cell" width="40px" flexShrink={0}>
-                    <Text fontFamily="mono" fontSize="9px" color="textSub">
-                      {key.windows}
                     </Text>
                   </Flex>
                   <Flex role="cell" width="52px" flexShrink={0}>

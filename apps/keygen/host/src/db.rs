@@ -776,9 +776,6 @@ impl Database {
             return Err("结束日期不能早于今天".into());
         }
         let days = days as u32;
-        if input.windows == 0 || input.windows > 5 {
-            return Err("窗口额度需在 1 到 5 之间".into());
-        }
         let expires = expires_on.format("%Y-%m-%d").to_string();
         let sold_at = now_string();
         let plan = "日期授权".to_string();
@@ -797,7 +794,7 @@ impl Database {
         for attempt in 0..16u16 {
             let serial = issue_serial(
                 days,
-                input.windows,
+                5,
                 &expires,
                 machine,
                 nonce_for(customer_id, attempt),
@@ -808,7 +805,7 @@ impl Database {
                 serial,
                 plan: plan.clone(),
                 days,
-                windows: input.windows,
+                windows: 5,
                 machine: machine.to_string(),
                 customer_id: customer_id.to_string(),
                 sold_at: sold_at.clone(),
@@ -946,7 +943,6 @@ mod tests {
                 customer_id: "c1".into(),
                 start: "2026-12-01".into(),
                 end: "2027-11-30".into(),
-                windows: 5,
                 machine: "SS-AAAA-BBBB-CCCC-DDDD-1111-2222-3333-4444".into(),
                 note: "unit test".into(),
             })
@@ -989,7 +985,6 @@ mod tests {
             customer_id: "missing".into(),
             start: "2026-12-01".into(),
             end: "2027-11-30".into(),
-            windows: 5,
             machine: "SS-AAAA-BBBB-CCCC-DDDD-1111-2222-3333-4444".into(),
             note: String::new(),
         };
@@ -1123,7 +1118,6 @@ mod tests {
                 customer_id: "c1".into(),
                 start: "2026-12-01".into(),
                 end: "2026-12-30".into(),
-                windows: 1,
                 machine: "SS-AAAA-BBBB-CCCC-DDDD-1111-2222-3333-4444".into(),
                 note: String::new(),
             })
@@ -1135,7 +1129,7 @@ mod tests {
                 "SS-AAAA-BBBB-CCCC-DDDD-1111-2222-3333-4444",
             )
             .unwrap();
-        assert_eq!(claims.windows, 1);
+        assert_eq!(claims.windows, 5);
         assert!(
             db.verify_serial(&result.key.serial, "OTHER-MACHINE")
                 .is_err()
@@ -1149,7 +1143,6 @@ mod tests {
             customer_id: "c1".into(),
             start: "2026-12-19".into(),
             end: "2026-12-25".into(),
-            windows: 1,
             machine: "SS-0000-1111-2222-3333-4444-5555-6666-7777".into(),
             note: String::new(),
         };

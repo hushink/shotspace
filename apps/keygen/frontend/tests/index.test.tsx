@@ -74,7 +74,8 @@ describe('generate key', () => {
     render(<App />);
     navigate('生成密钥');
 
-    expect(screen.getByText('最多同时运行的游戏窗口（实例）数量')).toBeInTheDocument();
+    expect(screen.getByText('一个授权码仅限绑定的一台设备使用')).toBeInTheDocument();
+    expect(screen.queryByLabelText('窗口额度')).not.toBeInTheDocument();
 
     for (const label of ['生效开始日期', '生效结束日期']) {
       const input = screen.getByLabelText(`${label}（必填）`);

@@ -88,7 +88,7 @@ describe('design fidelity', () => {
     ).toBeInTheDocument();
     expect(screen.getByText('激活记录')).toBeInTheDocument();
     expect(screen.getByText('激活策略')).toBeInTheDocument();
-    expect(screen.getByText('窗口额度')).toBeInTheDocument();
+    expect(screen.getByText('仅限当前设备')).toBeInTheDocument();
   });
 
   test('template detail exposes the parse test footer', async () => {

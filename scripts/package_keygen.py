@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 
 ROOT = Path(__file__).resolve().parent.parent
-NAME = "keygen-0.1.0-windows-x64-portable-20261219-r11-polish-INTERNAL"
+NAME = "keygen-0.1.0-windows-x64-portable-20261219-r12-device-INTERNAL"
 DEST = ROOT / "dist" / NAME
 ARCHIVE = ROOT / "dist" / f"{NAME}.zip"
 EXE = ROOT / "target" / "release" / "keygen.exe"
@@ -29,23 +29,11 @@ def digest(path: Path) -> str:
 
 
 def is_legacy_demo(path: Path) -> bool:
-    """Discard only the untouched eight-record demo, never an edited store."""
-    with sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True) as db:
-        customers = db.execute("SELECT id, name FROM customers ORDER BY id").fetchall()
-        machines = db.execute("SELECT machine FROM licenses ORDER BY machine").fetchall()
-    if customers == [("c1", "老张"), ("c2", "阿凯")] and machines == [
-        ("4F2A-91C7-BD30-8E55",), ("9C71-77B4-2C09-21D0",),
-    ]:
-        return True
-    return customers == [
-        ("c1", "老张"), ("c2", "阿凯"), ("c3", "夜风"), ("c4", "小七"),
-        ("c5", "老李"), ("c6", "半城"), ("c7", "云中"), ("c8", "无名"),
-    ] and machines == sorted([
-        ("4F2A-91C7-BD30-8E55",), ("C2B7-41F0-9A3D-4E10",),
-        ("9C71-77B4-2C09-21D0",), ("8B31-2D6C-88B1-04FA",),
-        ("",), ("2B6E-19AA-3B82-77A1",),
-        ("9C71-5D31-9E44-21D0",), ("5D31-80C1-4D77-9E44",),
-    ])
+    """Replace only a known, byte-for-byte demo database."""
+    return digest(path) in {
+        "cf7f74757d4eed8e99f727c3d3b92fd77218b2fc27ddb1d23121262a9006a923",
+        "d2315fce80f43e364f746608757a6b3bf22022cc18e7961e4075903d4ff98a71",
+    }
 
 
 def main() -> None:

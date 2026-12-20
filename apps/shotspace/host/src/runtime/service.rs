@@ -228,10 +228,10 @@ fn runtime_loop(
         std::thread::sleep(Duration::from_millis(TICK_INTERVAL_MS));
         let mut now_ms = system_now_ms();
 
-        let license = app
+        let licensed = app
             .try_state::<crate::license::LicenseStore>()
-            .and_then(|license| license.require_active().ok());
-        if license.is_none() {
+            .is_some_and(|license| license.require_active().is_ok());
+        if !licensed {
             if let Ok(mut manager) = runtime.lock()
                 && manager.status().master_switch
             {
@@ -239,10 +239,6 @@ fn runtime_loop(
             }
             continue;
         }
-        if let Ok(mut manager) = runtime.lock() {
-            manager.set_window_limit(usize::from(license.unwrap().windows));
-        }
-
         let mut current_state = runtime
             .lock()
             .map(|manager| manager.status().state)

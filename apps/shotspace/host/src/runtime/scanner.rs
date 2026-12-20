@@ -2,7 +2,7 @@
 //!
 //! 复用临时扫描的规则匹配（规则组、排除名单、二次确认的尺寸 / 响应 /
 //! 标题排除），并在运行时补充确认窗口可见且未最小化。
-//! 分配以方案库顺序优先：同一窗口只归第一个命中的启用方案，受全局窗口额度约束。
+//! 分配以方案库顺序优先：同一窗口只归第一个命中的启用方案。
 
 use crate::plan::{Plan, PlanId, SecondaryCheck};
 use crate::window_scan::{self, ScannedWindow};
@@ -47,7 +47,7 @@ pub struct WindowAssignment {
 /// 按方案库顺序把运行时窗口分配给启用方案。
 ///
 /// 逐窗口按方案库顺序找第一个命中的启用方案；同一窗口只分配一次，
-/// 命中额度上限后停止分配。
+/// 达到内部扫描上限后停止分配。
 pub fn assign_windows(
     plans: &[Plan],
     windows: &[RuntimeWindow],
@@ -174,6 +174,28 @@ mod tests {
         assert_eq!(assignments[0].plan_id, "p1".into());
         assert_eq!(assignments[1].fingerprint, "B");
         assert_eq!(assignments[1].plan_id, "p1".into());
+    }
+
+    #[test]
+    fn default_runtime_assigns_more_than_five_matching_windows() {
+        let plans = vec![plan("p1", "方案一", binding_for("Mir2"))];
+        let windows: Vec<_> = (0..6)
+            .map(|index| {
+                window(
+                    &format!("W{index}"),
+                    "Mir2.exe",
+                    &format!("0x{:X}", index + 1),
+                )
+            })
+            .collect();
+
+        let assignments = assign_windows(
+            &plans,
+            &windows,
+            crate::runtime::manager::RuntimeManagerConfig::default().window_limit,
+        );
+
+        assert_eq!(assignments.len(), 6);
     }
 
     #[test]

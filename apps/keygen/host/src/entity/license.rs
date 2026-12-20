@@ -16,7 +16,7 @@ pub struct Model {
     pub plan: String,
     /// 有效期天数。
     pub days: i64,
-    /// 窗口额度。
+    /// 旧授权格式的兼容字段；不作为运行额度。
     pub windows: i64,
     /// 机器码。
     pub machine: String,

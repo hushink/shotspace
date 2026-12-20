@@ -1635,7 +1635,7 @@ function UnboundWorkbench() {
           flexWrap={{ base: 'wrap', lg: 'nowrap' }}
         >
           {[
-            ['授权额度', 'QUOTA', '0 / 5 实例', 'PRO · 365 天'],
+            ['当前实例', 'INSTANCES', '0 个实例', '仅限当前设备使用'],
             ['环境状态', 'ENV', '已内置 · 免安装', '运行库与识别模型随包加载'],
           ].map(([title, en, value, note]) => (
             <Panel key={title} flex="1" px="16px" py="12px">
@@ -2285,9 +2285,9 @@ function RuntimeUnboundWorkbench({ data }: { data: RuntimeWorkbenchData }) {
         >
           {[
             [
-              '授权额度',
-              'QUOTA',
-              `${data.status.instances.length} / ${licenseStatus?.windows ?? 0} 实例`,
+              '当前实例',
+              'INSTANCES',
+              `${data.status.instances.length} 个实例`,
               `${planName} · 有效至 ${licenseStatus?.expiresOn ?? '—'}`,
             ],
             [

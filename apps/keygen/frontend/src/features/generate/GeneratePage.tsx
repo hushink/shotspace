@@ -57,7 +57,6 @@ export function GeneratePage() {
         customerId: state.generation.customerId,
         start: state.generation.start,
         end: state.generation.end,
-        windows: Number.parseInt(state.generation.windows, 10) || 0,
         machine: state.generation.machine,
         note: state.generation.note,
       });
@@ -240,23 +239,6 @@ export function GeneratePage() {
                 </Box>
               </Field>
             </Grid>
-
-            <Flex align="end" gap="12px" flexWrap="wrap">
-              <Box width="138px" flexShrink={0}>
-                <Field id="windows" label="窗口额度" hint="1–5 个">
-                  <TextInput
-                    id="windows"
-                    type="number"
-                    min={1}
-                    max={5}
-                    {...field('windows')}
-                  />
-                </Field>
-              </Box>
-              <Text fontSize="11px" color="textSub" lineHeight="38px">
-                最多同时运行的游戏窗口（实例）数量
-              </Text>
-            </Flex>
 
             <Field
               id="machine"
@@ -516,7 +498,7 @@ export function GeneratePage() {
                 ['格式', 'SS2 签名授权码'],
                 ['绑定', '必填绑定机器码，一码一机'],
                 ['有效期', '开始日期至结束日期 · 结束日当天有效'],
-                ['窗口额度', '最多同时运行的游戏窗口数（1–5）'],
+                ['使用设备', '一个授权码仅限绑定的一台设备使用'],
                 ['售出', '生成即售出 · 参数锁定不可修改'],
               ].map(([name, value]) => (
                 <Flex key={name} justify="space-between" gap="12px" minW="0">

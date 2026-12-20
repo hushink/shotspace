@@ -16,7 +16,6 @@ export interface IssueLicensePayload {
   customerId: string;
   start: string;
   end: string;
-  windows: number;
   machine: string;
   note: string;
 }

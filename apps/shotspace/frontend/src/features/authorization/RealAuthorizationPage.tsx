@@ -118,7 +118,7 @@ export function RealAuthorizationPage({
             m="1px"
           >
             <Detail label="授权套餐" value={plan} />
-            <Detail label="窗口额度" value={`${status?.windows ?? 0} 个窗口`} />
+            <Detail label="使用设备" value="仅限当前设备" />
             <Detail label="本机机器码" value={machine} />
             <Detail label="验签方式" value="Ed25519 公钥 · 离线验证" />
           </Box>

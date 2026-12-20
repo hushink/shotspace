@@ -24,7 +24,7 @@ use super::state::{InstanceState, RuntimeState};
 /// 运行时管理器配置。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeManagerConfig {
-    /// 全局绑定窗口额度上限。
+    /// 内部扫描上限；正式运行默认不限制实例数量。
     pub window_limit: usize,
     /// 没有可用绑定间隔时的默认扫描周期（毫秒）。
     pub default_scan_interval_ms: i64,
@@ -39,7 +39,7 @@ pub struct RuntimeManagerConfig {
 impl Default for RuntimeManagerConfig {
     fn default() -> Self {
         Self {
-            window_limit: 5,
+            window_limit: usize::MAX,
             default_scan_interval_ms: 60_000,
             random_seed: 0x5EED,
             instance_restart_backoff_ms: 3_000,
@@ -80,12 +80,6 @@ struct InstanceFailure {
 }
 
 impl RuntimeManager {
-    pub fn set_window_limit(&mut self, limit: usize) {
-        if self.config.window_limit != limit {
-            self.config.window_limit = limit;
-            self.last_scan_ms = None;
-        }
-    }
     /// 构造运行时管理器；`master_switch` 为持久化的总开关状态。
     pub fn new(
         config: RuntimeManagerConfig,

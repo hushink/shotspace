@@ -10,7 +10,6 @@ pub struct IssueLicenseInput {
     pub customer_id: String,
     pub start: String,
     pub end: String,
-    pub windows: u32,
     pub machine: String,
     pub note: String,
 }

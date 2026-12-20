@@ -6,7 +6,6 @@ import {
   MonoText,
   PageHeader,
   Panel,
-  ProgressBar,
   SectionHeader,
 } from '../../components/ui/Primitives';
 
@@ -87,7 +86,7 @@ export function AuthorizationPage({
       <PageHeader
         path="设置 / 授权 · LICENSE"
         title="授权与设备"
-        subtitle="PRO · 剩余 365 天 · 5 个窗口额度 · 本地验签，无需联网"
+        subtitle="设备绑定 · 仅限本机使用 · 本地验签，无需联网"
         actions={
           <KButton
             variant="primary"
@@ -318,10 +317,10 @@ export function AuthorizationPage({
 
             <Panel height="129px" flexShrink={0}>
               <SectionHeader
-                title="窗口额度"
+                title="设备绑定"
                 action={
                   <MonoText fontSize="9px" color="textFaint">
-                    QUOTA
+                    DEVICE
                   </MonoText>
                 }
               />
@@ -333,15 +332,14 @@ export function AuthorizationPage({
                     color="gold"
                     lineHeight="1"
                   >
-                    1 / 5
+                    1 台设备
                   </Text>
                   <Text fontSize="9.5px" color="textFaint">
-                    已绑定 1 个窗口
+                    已绑定本机
                   </Text>
                 </Flex>
-                <ProgressBar value={1} max={5} height="4px" />
                 <Text fontSize="9.5px" color="textFaint">
-                  额度按已绑定窗口计算，释放窗口不会删除配置。
+                  迁移到其他设备后，需要为新设备重新签发授权码。
                 </Text>
               </Flex>
             </Panel>

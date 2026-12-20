@@ -37,7 +37,7 @@ export function KeyDetailPage() {
   );
 
   const metadata = [
-    ['套餐', `${key.plan} · ${key.windows} 窗口`],
+    ['授权类型', key.plan],
     ['生效', shiftDate(key.expires, 1 - key.days)],
     ['到期', key.expires],
     ['剩余天数', `${key.days} 天`],

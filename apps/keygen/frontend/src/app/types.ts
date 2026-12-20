@@ -57,7 +57,6 @@ export interface LicenseKey {
 export interface GenerationForm {
   start: string;
   end: string;
-  windows: string;
   machine: string;
   customerId: string;
   note: string;
