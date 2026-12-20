@@ -87,6 +87,14 @@ pub const MAX_CAPTURE_RECOVERIES: u8 = 3;
 ///
 /// 真实实现由平台输入注入提供；测试使用记录型 mock。
 pub trait InputDriver: Send + Sync {
+    /// 绑定本次输入的目标窗口；消息后端据此定向投递。
+    fn set_target_window(&self, _window_handle: &str) -> Result<(), String> {
+        Ok(())
+    }
+    /// 硬件与 SendInput 输入要求目标窗口在前台；消息后端可跳过激活。
+    fn requires_foreground(&self) -> bool {
+        true
+    }
     /// 在桌面屏幕坐标处左键单击。
     fn click(&self, point: ScreenPoint) -> Result<(), String>;
     /// 把鼠标移动到桌面屏幕坐标（不点击），用于坐标 + 已录制键鼠的步骤。
@@ -1369,8 +1377,14 @@ impl ExecutionDriver {
         let foreground = self.services.foreground.as_ref().map_or(Ok(()), |guard| {
             guard
                 .ensure_input_allowed(&world.window_handle)
-                .and_then(|()| guard.ensure_foreground(&world.window_handle))
-        });
+                .and_then(|()| {
+                    if self.services.input.requires_foreground() {
+                        guard.ensure_foreground(&world.window_handle)
+                    } else {
+                        Ok(())
+                    }
+                })
+        }).and_then(|()| self.services.input.set_target_window(&world.window_handle));
         let result = match foreground {
             Ok(()) => match &action {
                 PendingAction::RightClick {

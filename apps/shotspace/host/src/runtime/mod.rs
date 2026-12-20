@@ -27,6 +27,8 @@ mod scheduler;
 mod service;
 mod state;
 mod world;
+#[cfg(target_os = "windows")]
+mod windows_input;
 
 pub use adapters::*;
 pub use behavior::*;

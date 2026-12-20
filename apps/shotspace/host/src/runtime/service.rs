@@ -11,9 +11,10 @@ use crate::db::Database;
 use crate::ocr::OcrPool;
 use crate::recognition_cache::RecognitionCache;
 
+#[cfg(not(target_os = "windows"))]
+use super::adapters::EnigoInputDriver;
 use super::adapters::{
-    CaptureFrameSource, DesktopWindowSource, DirectoryTemplateSource, EnigoInputDriver,
-    WindowsForegroundGuard,
+    CaptureFrameSource, DesktopWindowSource, DirectoryTemplateSource, WindowsForegroundGuard,
 };
 use super::checkpoint::{CheckpointOp, SyncedCheckpointStore};
 use super::clock::{local_time_of_day, system_now_ms};
@@ -140,6 +141,9 @@ pub fn start_runtime(
         ),
     );
 
+    #[cfg(target_os = "windows")]
+    let input = super::windows_input::WindowsInputDriver::from_environment()?;
+    #[cfg(not(target_os = "windows"))]
     let input = EnigoInputDriver::new()?;
     let warmup_ocr = ocr.clone();
     let recognizer = RuntimeRecognizer::new(
