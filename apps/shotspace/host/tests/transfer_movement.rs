@@ -26,6 +26,7 @@ enum InputCall {
 #[derive(Clone)]
 struct RecordingInput {
     calls: Arc<Mutex<Vec<InputCall>>>,
+    transfer_clicks: Arc<Mutex<Vec<ScreenPoint>>>,
     targets: Arc<Mutex<Vec<ScreenPoint>>>,
 }
 
@@ -33,6 +34,7 @@ impl RecordingInput {
     fn new() -> Self {
         Self {
             calls: Arc::new(Mutex::new(Vec::new())),
+            transfer_clicks: Arc::new(Mutex::new(Vec::new())),
             targets: Arc::new(Mutex::new(Vec::new())),
         }
     }
@@ -45,6 +47,10 @@ impl RecordingInput {
         self.targets.lock().expect("锁可用").clone()
     }
 
+    fn transfer_clicks(&self) -> Vec<ScreenPoint> {
+        self.transfer_clicks.lock().expect("锁可用").clone()
+    }
+
     fn push(&self, call: InputCall) -> Result<(), String> {
         self.calls.lock().expect("锁可用").push(call);
         Ok(())
@@ -54,6 +60,11 @@ impl RecordingInput {
 impl InputDriver for RecordingInput {
     fn click(&self, point: ScreenPoint) -> Result<(), String> {
         self.push(InputCall::Left(point))
+    }
+
+    fn transfer_click(&self, point: ScreenPoint) -> Result<(), String> {
+        self.transfer_clicks.lock().expect("锁可用").push(point);
+        self.click(point)
     }
 
     fn move_pointer(&self, point: ScreenPoint) -> Result<(), String> {
@@ -1002,6 +1013,32 @@ fn ui_operation_step_in_transfer_stage_clicks_directly_without_pathfinding() {
             MapPoint::new(108, 100)
         ))],
         "UI 操作步骤应直接换算屏幕坐标并左键，不因环节类型是传送而寻路"
+    );
+    assert_eq!(
+        input.transfer_clicks(),
+        vec![screen_for(MapPoint::new(100, 100), MapPoint::new(108, 100))],
+        "进图弹窗按钮必须走实体点击通道"
+    );
+}
+
+#[test]
+fn transfer_stage_map_entry_uses_physical_click_channel() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![Some((100, 100))]);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 102, 100)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+    let _ = executor.tick(0, noexcept());
+    assert_eq!(
+        input.transfer_clicks(),
+        vec![screen_for(MapPoint::new(100, 100), MapPoint::new(102, 100))],
+        "地图入口点击必须走实体点击通道"
     );
 }
 

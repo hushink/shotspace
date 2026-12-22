@@ -103,8 +103,19 @@ pub trait InputDriver: Send + Sync {
     fn requires_foreground(&self) -> bool {
         true
     }
+    /// 寻路移动可使用与普通 UI 操作不同的输入后端。
+    fn requires_foreground_for_transfer_move(&self) -> bool {
+        self.requires_foreground()
+    }
+    /// 进图环节的点击也可使用实体输入，确保地图入口与弹窗按钮生效。
+    fn requires_foreground_for_transfer_click(&self) -> bool {
+        self.requires_foreground()
+    }
     /// 在桌面屏幕坐标处左键单击。
     fn click(&self, point: ScreenPoint) -> Result<(), String>;
+    fn transfer_click(&self, point: ScreenPoint) -> Result<(), String> {
+        self.click(point)
+    }
     /// 把鼠标移动到桌面屏幕坐标（不点击），用于坐标 + 已录制键鼠的步骤。
     fn move_pointer(&self, point: ScreenPoint) -> Result<(), String> {
         let _ = point;
@@ -246,6 +257,7 @@ struct PendingInput {
     last_click_kind: Option<MoveKind>,
     last_click_predicted: Option<MapPoint>,
     detour_side: i8,
+    detour_anchor: Option<MapPoint>,
     detour_heading: Option<(i64, i64)>,
     detour_forward: Option<(i64, i64)>,
     detour_forward_moves: u8,
@@ -582,6 +594,7 @@ impl ExecutionDriver {
                         last_click_kind: None,
                         last_click_predicted: None,
                         detour_side: 0,
+                        detour_anchor: None,
                         detour_heading: None,
                         detour_forward: None,
                         detour_forward_moves: 0,
@@ -1470,11 +1483,23 @@ impl ExecutionDriver {
             }
         }
 
+        let movement_action = matches!(action, PendingAction::RightClick { .. } | PendingAction::RandomMove { .. });
+        let transfer_click = matches!(action, PendingAction::Standard { click: Some(_), .. })
+            && world.progress.as_ref().and_then(|progress| {
+                world.route.stages.iter().find(|stage| stage.id == progress.stage_id)
+            }).is_some_and(|stage| stage.kind == crate::plan::StageKind::Transfer);
         let foreground = self.services.foreground.as_ref().map_or(Ok(()), |guard| {
             guard
                 .ensure_input_allowed(&world.window_handle)
                 .and_then(|()| {
-                    if self.services.input.requires_foreground() {
+                    let required = if movement_action {
+                        self.services.input.requires_foreground_for_transfer_move()
+                    } else if transfer_click {
+                        self.services.input.requires_foreground_for_transfer_click()
+                    } else {
+                        self.services.input.requires_foreground()
+                    };
+                    if required {
                         guard.ensure_foreground(&world.window_handle)
                     } else {
                         Ok(())
@@ -1539,6 +1564,7 @@ impl ExecutionDriver {
                         &world.instance_id,
                         *click,
                         &pending.events,
+                        transfer_click,
                     )
                 }
             },
@@ -1598,6 +1624,7 @@ impl ExecutionDriver {
                     pending.stuck_anchors.clear();
                     pending.visited_positions.clear();
                     pending.detour_side = 0;
+                    pending.detour_anchor = None;
                     pending.detour_heading = None;
                     pending.detour_forward = None;
                     pending.detour_forward_moves = 0;
@@ -2012,6 +2039,7 @@ impl ExecutionDriver {
                                 pending.visited_positions.clear();
                                 pending.loop_moves = 0;
                                 pending.detour_side = 0;
+                                pending.detour_anchor = None;
                                 pending.detour_heading = None;
                                 pending.detour_forward = None;
                                 pending.detour_forward_moves = 0;
@@ -2913,6 +2941,14 @@ fn resolve_obstacle(
     let predicted_landing = pending.last_click_predicted.take();
     let moved = map_distance(from, actual) > 0.5;
     if moved {
+        let bounced_back = kind == MoveKind::Direct
+            && predicted_landing.is_some_and(|predicted| {
+                let expected_x = i64::from(predicted.x) - i64::from(from.x);
+                let expected_y = i64::from(predicted.y) - i64::from(from.y);
+                let actual_x = i64::from(actual.x) - i64::from(from.x);
+                let actual_y = i64::from(actual.y) - i64::from(from.y);
+                actual_x * expected_x + actual_y * expected_y <= 0
+            });
         let before = map_distance(from, target);
         if after > before + 0.5 {
             pending.moves_away_from_target = pending.moves_away_from_target.saturating_add(1);
@@ -2926,6 +2962,16 @@ fn resolve_obstacle(
             ));
         }
         pending.stuck_moves = 0;
+        if bounced_back {
+            // 实际被障碍弹向反方向；沿障碍边缘走一段再重试直线。
+            pending.detour_anchor = Some(from);
+            pending.detour_heading = Some(perpendicular_detour_heading(from, actual, target));
+            pending.detour_side = 1;
+            if let Some(predicted) = predicted_landing {
+                push_unique_point(&mut pending.blocked_landings, predicted);
+            }
+            return Ok(());
+        }
         if improved_best {
             pending.tried_waypoints.clear();
             pending.loop_moves = 0;
@@ -2948,6 +2994,7 @@ fn resolve_obstacle(
                 if after <= before - 0.5 {
                     // 直行成功接近目标，说明已绕过当前障碍，清除绕障状态。
                     pending.detour_side = 0;
+                    pending.detour_anchor = None;
                     pending.detour_heading = None;
                     pending.detour_forward = None;
                     pending.detour_forward_moves = 0;
@@ -2993,6 +3040,18 @@ fn push_unique_point(points: &mut Vec<(u32, u32)>, point: MapPoint) {
     let key = (point.x, point.y);
     if !points.contains(&key) {
         points.push(key);
+    }
+}
+
+fn perpendicular_detour_heading(from: MapPoint, actual: MapPoint, target: MapPoint) -> (i64, i64) {
+    let dx = i64::from(target.x) - i64::from(from.x);
+    let dy = i64::from(target.y) - i64::from(from.y);
+    if dx.abs() >= dy.abs() {
+        let bounced_y = i64::from(actual.y) - i64::from(from.y);
+        (0, if bounced_y != 0 { -bounced_y.signum() } else { 1 })
+    } else {
+        let bounced_x = i64::from(actual.x) - i64::from(from.x);
+        (if bounced_x != 0 { -bounced_x.signum() } else { 1 }, 0)
     }
 }
 
@@ -3063,6 +3122,24 @@ fn next_move_waypoint(
     anchor: MapPoint,
     target: MapPoint,
 ) -> Result<(MapPoint, MoveKind), String> {
+    if let (Some(detour_anchor), Some(heading)) =
+        (pending.detour_anchor, pending.detour_heading)
+    {
+        let side_distance = (i64::from(anchor.x) - i64::from(detour_anchor.x)) * heading.0
+            + (i64::from(anchor.y) - i64::from(detour_anchor.y)) * heading.1;
+        if side_distance < 10 {
+            let waypoint = directional_waypoint(anchor, heading);
+            let landing = predicted_after_move(anchor, waypoint);
+            if waypoint != anchor
+                && !pending.tried_waypoints.contains(&(waypoint.x, waypoint.y))
+                && !is_blocked_landing(pending, landing, target, anchor)
+                && !pending.visited_positions.contains(&(landing.x, landing.y))
+            {
+                return Ok((waypoint, MoveKind::DetourForward));
+            }
+        }
+        pending.detour_anchor = None;
+    }
     if pending.detour_side != 0
         && pending.moves_without_progress >= 8
         && pending.detour_forward_moves < 3
@@ -3315,6 +3392,7 @@ mod navigation_tests {
             last_click_kind: None,
             last_click_predicted: None,
             detour_side: 0,
+            detour_anchor: None,
             detour_heading: None,
             detour_forward: None,
             detour_forward_moves: 0,
@@ -3333,6 +3411,65 @@ mod navigation_tests {
             rejected_away_position: None,
             rejected_away_moves: 0,
         }
+    }
+
+    #[test]
+    fn bounced_direct_click_follows_wall_before_retrying_target() {
+        let mut pending = pending_navigation();
+        let target = MapPoint::new(207, 161);
+        let from = MapPoint::new(128, 148);
+        let initial_waypoint = MapPoint::new(133, 149);
+        pending.last_click_from = Some(from);
+        pending.last_click_kind = Some(MoveKind::Direct);
+        pending.last_click_predicted = Some(predicted_after_move(from, initial_waypoint));
+        push_unique_point(&mut pending.tried_waypoints, initial_waypoint);
+
+        let mut actual = MapPoint::new(127, 149);
+        resolve_obstacle(&mut pending, actual, target).unwrap();
+        for _ in 0..6 {
+            let (waypoint, kind) = next_move_waypoint(&mut pending, actual, target).unwrap();
+            assert_eq!(kind, MoveKind::DetourForward);
+            assert_eq!(waypoint.x, actual.x);
+            assert!(waypoint.y < actual.y, "被弹向南侧后应沿北侧绕障");
+            let next = predicted_after_move(actual, waypoint);
+            pending.last_click_from = Some(actual);
+            pending.last_click_kind = Some(kind);
+            pending.last_click_predicted = Some(next);
+            push_unique_point(&mut pending.tried_waypoints, waypoint);
+            actual = next;
+            resolve_obstacle(&mut pending, actual, target).unwrap();
+        }
+        let (_, kind) = next_move_waypoint(&mut pending, actual, target).unwrap();
+        assert_eq!(kind, MoveKind::Direct, "绕过障碍后才重试朝目标直行");
+    }
+
+    #[test]
+    fn bounced_wall_route_reaches_target_without_repeated_backtracking() {
+        let mut pending = pending_navigation();
+        let target = MapPoint::new(207, 161);
+        let mut position = MapPoint::new(119, 150);
+        for _ in 0..80 {
+            if map_distance(position, target) <= TRANSFER_APPROACH_DISTANCE {
+                return;
+            }
+            let (waypoint, kind) = next_move_waypoint(&mut pending, position, target).unwrap();
+            let predicted = predicted_after_move(position, waypoint);
+            let bounced = (130..=150).contains(&predicted.x)
+                && (135..=155).contains(&predicted.y);
+            let actual = if bounced {
+                MapPoint::new(position.x.saturating_sub(1), position.y + 1)
+            } else {
+                predicted
+            };
+            pending.last_click_from = Some(position);
+            pending.last_click_kind = Some(kind);
+            pending.last_click_predicted = Some(predicted);
+            push_unique_point(&mut pending.tried_waypoints, waypoint);
+            pending.move_clicks += 1;
+            position = actual;
+            resolve_obstacle(&mut pending, position, target).unwrap();
+        }
+        panic!("failed to cross bouncing wall: ({}, {})", position.x, position.y);
     }
 
     #[test]
@@ -3560,6 +3697,7 @@ fn inject_input(
     instance_id: &InstanceId,
     click: Option<ScreenPoint>,
     events: &[InputEvent],
+    transfer_click: bool,
 ) -> Result<(), String> {
     if let Some(point) = click {
         if events.is_empty() {
@@ -3567,7 +3705,11 @@ fn inject_input(
                 Some(instance_id),
                 format!("执行左键点击：point={point:?}"),
             );
-            input.click(point)?;
+            if transfer_click {
+                input.transfer_click(point)?;
+            } else {
+                input.click(point)?;
+            }
         } else {
             logging::debug(
                 Some(instance_id),

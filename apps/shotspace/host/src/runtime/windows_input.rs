@@ -1,4 +1,4 @@
-//! Windows 输入后端。设计参考 winput 的消息 / HID 分层；默认使用可定向到后台窗口的消息输入。
+//! Windows 输入后端。设计参考 winput 的消息 / HID 分层；默认使用 SendInput。
 //! 消息后端只向指定窗口投递消息；HID 后端依赖已安装的 Interception 驱动。
 
 mod interception;
@@ -29,6 +29,7 @@ use super::logging;
 /// `SHOTSPACE_INPUT_BACKEND=message|auto|sendinput|hid`；默认 SendInput，自动模式优先尝试 HID。
 pub struct WindowsInputDriver {
     inner: Box<dyn InputDriver>,
+    movement: Option<EnigoInputDriver>,
     foreground_required: bool,
 }
 
@@ -38,19 +39,24 @@ impl WindowsInputDriver {
             .unwrap_or_else(|_| "sendinput".to_string())
             .trim()
             .to_ascii_lowercase();
-        let (inner, foreground_required, active): (Box<dyn InputDriver>, bool, &str) =
-            match selected.as_str() {
+        Self::from_selected(&selected)
+    }
+
+    fn from_selected(selected: &str) -> Result<Self, String> {
+        let (inner, movement, foreground_required, active): (Box<dyn InputDriver>, Option<EnigoInputDriver>, bool, &str) =
+            match selected {
                 "auto" => match interception::InterceptionInputDriver::new() {
-                    Ok(driver) => (Box::new(driver), true, "hid"),
+                    Ok(driver) => (Box::new(driver), None, true, "hid"),
                     Err(reason) => {
                         logging::info(None, format!("HID 后端不可用，使用 SendInput：{reason}"));
-                        (Box::new(EnigoInputDriver::new()?), true, "sendinput")
+                        (Box::new(EnigoInputDriver::new()?), None, true, "sendinput")
                     }
                 },
-                "" | "sendinput" => (Box::new(EnigoInputDriver::new()?), true, "sendinput"),
-                "message" => (Box::new(MessageInputDriver::default()), false, "message"),
+                "" | "sendinput" => (Box::new(EnigoInputDriver::new()?), None, true, "sendinput"),
+                "message" => (Box::new(MessageInputDriver::default()), Some(EnigoInputDriver::new()?), false, "message + SendInput 寻路"),
                 "hid" => (
                     Box::new(interception::InterceptionInputDriver::new()?),
+                    None,
                     true,
                     "hid",
                 ),
@@ -66,6 +72,7 @@ impl WindowsInputDriver {
         );
         Ok(Self {
             inner,
+            movement,
             foreground_required,
         })
     }
@@ -78,8 +85,20 @@ impl InputDriver for WindowsInputDriver {
     fn requires_foreground(&self) -> bool {
         self.foreground_required
     }
+    fn requires_foreground_for_transfer_move(&self) -> bool {
+        self.movement.is_some() || self.foreground_required
+    }
+    fn requires_foreground_for_transfer_click(&self) -> bool {
+        self.movement.is_some() || self.foreground_required
+    }
     fn click(&self, point: ScreenPoint) -> Result<(), String> {
         self.inner.click(point)
+    }
+    fn transfer_click(&self, point: ScreenPoint) -> Result<(), String> {
+        match &self.movement {
+            Some(driver) => driver.click(point),
+            None => self.inner.click(point),
+        }
     }
     fn move_pointer(&self, point: ScreenPoint) -> Result<(), String> {
         self.inner.move_pointer(point)
@@ -88,10 +107,16 @@ impl InputDriver for WindowsInputDriver {
         self.inner.right_click(point)
     }
     fn transfer_move_click(&self, point: ScreenPoint) -> Result<(), String> {
-        self.inner.transfer_move_click(point)
+        match &self.movement {
+            Some(driver) => driver.transfer_move_click(point),
+            None => self.inner.transfer_move_click(point),
+        }
     }
     fn mark_target(&self, point: ScreenPoint) {
-        self.inner.mark_target(point);
+        match &self.movement {
+            Some(driver) => driver.mark_target(point),
+            None => self.inner.mark_target(point),
+        }
     }
     fn key(&self, key: &str, pressed: bool) -> Result<(), String> {
         self.inner.key(key, pressed)
@@ -100,7 +125,9 @@ impl InputDriver for WindowsInputDriver {
         self.inner.mouse_button(button, pressed)
     }
     fn release_all(&self) -> Result<(), String> {
-        self.inner.release_all()
+        let regular = self.inner.release_all();
+        let movement = self.movement.as_ref().map(EnigoInputDriver::release_all);
+        regular.and(movement.unwrap_or(Ok(())))
     }
 }
 
@@ -387,6 +414,15 @@ mod tests {
         assert!(!driver.requires_foreground());
         assert!(driver.set_target_window("not-a-handle").is_err());
         assert!(driver.click(ScreenPoint { x: 1, y: 1 }).is_err());
+    }
+
+    #[test]
+    fn message_mode_uses_foreground_sendinput_for_transfer_movement() {
+        let driver = WindowsInputDriver::from_selected("message").unwrap();
+        assert!(!driver.requires_foreground());
+        assert!(driver.requires_foreground_for_transfer_move());
+        assert!(driver.requires_foreground_for_transfer_click());
+        assert!(driver.movement.is_some());
     }
 
     #[test]
