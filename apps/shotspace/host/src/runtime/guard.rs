@@ -2,8 +2,8 @@
 //!
 //! 自动化会竞争全局鼠标，因此必须提供不依赖窗口焦点的退出通道：
 //! - 全局急停热键（Ctrl + Alt + F12）：无论焦点在哪都能立即暂停运行时；
-//! - 低级键鼠钩子：检测到真实用户输入（忽略程序注入的带 INJECTED 标记
-//!   事件）时立即暂停，把鼠标 / 键盘控制权还给用户。
+//! - 低级键盘钩子：检测到真实用户键盘输入（忽略程序注入的带 INJECTED 标记
+//!   事件）时暂停；普通鼠标操作不影响服务运行。
 //!
 //! 监听线程只做轻量通知（向有界通道 try_send）；真正的暂停动作由运行时
 //! 循环串行执行，避免在系统钩子回调里做重活。
@@ -23,7 +23,7 @@ pub const EMERGENCY_HOTKEY_LABEL: &str = "Ctrl+Alt+F12";
 pub enum InterventionReason {
     /// 按下全局急停热键。
     EmergencyHotkey,
-    /// 检测到真实用户键鼠输入。
+    /// 检测到真实用户键盘输入。
     UserInput,
 }
 
@@ -99,24 +99,12 @@ pub fn mouse_event_is_injected(flags: u32) -> bool {
     flags & MOUSE_INJECTED_FLAG != 0
 }
 
-/// 鼠标移动不代表用户要接管操作；只有按键和滚轮才暂停自动化。
+/// 鼠标移动、点击和滚轮都不暂停服务；键盘操作和急停热键仍可接管。
 #[cfg(target_os = "windows")]
-fn mouse_event_is_intervention(message: u32, flags: u32) -> bool {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_MOUSEHWHEEL, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
-        WM_XBUTTONDOWN,
-    };
-
-    !mouse_event_is_injected(flags)
-        && matches!(
-            message,
-            WM_LBUTTONDOWN
-                | WM_RBUTTONDOWN
-                | WM_MBUTTONDOWN
-                | WM_XBUTTONDOWN
-                | WM_MOUSEWHEEL
-                | WM_MOUSEHWHEEL
-        )
+fn mouse_event_is_intervention(_message: u32, _flags: u32) -> bool {
+    // Mouse input is allowed while the service runs. The explicit emergency hotkey
+    // remains available when the user wants to stop automation immediately.
+    false
 }
 
 fn notify(reason: InterventionReason) {
@@ -125,7 +113,7 @@ fn notify(reason: InterventionReason) {
     }
 }
 
-/// 启动全局急停热键与真实用户输入监听；回调通过通道投递。
+/// 启动全局急停热键与真实用户键盘输入监听；回调通过通道投递。
 pub fn spawn_intervention_watcher(tx: SyncSender<InterventionReason>) -> Result<(), String> {
     if INTERVENTION_TX.set(tx).is_err() {
         return Err("人为干预监听已启动".to_string());
@@ -298,15 +286,15 @@ mod tests {
 
     #[cfg(target_os = "windows")]
     #[test]
-    fn moving_the_mouse_does_not_pause_the_runtime() {
+    fn mouse_input_does_not_pause_the_runtime() {
         use windows::Win32::UI::WindowsAndMessaging::{
             WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
         };
 
         assert!(!mouse_event_is_intervention(WM_MOUSEMOVE, 0));
-        assert!(mouse_event_is_intervention(WM_LBUTTONDOWN, 0));
-        assert!(mouse_event_is_intervention(WM_RBUTTONDOWN, 0));
-        assert!(mouse_event_is_intervention(WM_MOUSEWHEEL, 0));
+        assert!(!mouse_event_is_intervention(WM_LBUTTONDOWN, 0));
+        assert!(!mouse_event_is_intervention(WM_RBUTTONDOWN, 0));
+        assert!(!mouse_event_is_intervention(WM_MOUSEWHEEL, 0));
         assert!(!mouse_event_is_intervention(
             WM_LBUTTONDOWN,
             MOUSE_INJECTED_FLAG

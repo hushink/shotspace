@@ -29,22 +29,25 @@ fn greet(name: &str) -> String {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let log_builder = tauri_plugin_log::Builder::new()
+        .clear_targets()
+        .target(Target::new(TargetKind::LogDir { file_name: None }))
+        .level(log::LevelFilter::Info)
+        .level_for("shotspace::runtime", log::LevelFilter::Debug)
+        .max_file_size(20_000_000)
+        .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(5));
+    #[cfg(debug_assertions)]
+    let log_builder = log_builder.target(
+        Target::new(TargetKind::Stdout).filter(|metadata| metadata.level() <= log::Level::Info),
+    );
+
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_store::Builder::default().build())
-        .plugin(
-            tauri_plugin_log::Builder::new()
-                .clear_targets()
-                .target(Target::new(TargetKind::LogDir { file_name: None }))
-                .level(log::LevelFilter::Info)
-                .level_for("shotspace::runtime", log::LevelFilter::Debug)
-                .max_file_size(20_000_000)
-                .rotation_strategy(tauri_plugin_log::RotationStrategy::KeepSome(5))
-                .build(),
-        )
+        .plugin(log_builder.build())
         .setup(|app| {
             let install_dir = storage::install_dir(app.handle()).map_err(std::io::Error::other)?;
             let shared_dir = app.path().app_data_dir().ok();

@@ -9,6 +9,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+from datetime import datetime
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -16,7 +17,13 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 
 ROOT = Path(__file__).resolve().parent.parent
-NAME = "keygen-0.1.0-windows-x64-portable-20261220-r13-time-license-INTERNAL"
+DIST = ROOT / "dist"
+VERSION = json.loads((ROOT / "apps" / "keygen" / "host" / "tauri.conf.json").read_text(encoding="utf-8"))["version"]
+DATE = datetime.now().strftime("%Y%m%d")
+REVISION = 1
+while (DIST / f"keygen-{VERSION}-{DATE}-r{REVISION}").exists() or (DIST / f"keygen-{VERSION}-{DATE}-r{REVISION}.zip").exists():
+    REVISION += 1
+NAME = f"keygen-{VERSION}-{DATE}-r{REVISION}"
 DEST = ROOT / "dist" / NAME
 ARCHIVE = ROOT / "dist" / f"{NAME}.zip"
 EXE = ROOT / "target" / "release" / "keygen.exe"
@@ -61,7 +68,7 @@ def main() -> None:
     previous = sorted(
         (
             path
-            for path in (ROOT / "dist").glob("keygen-*-portable-*/resources/data/keygen.sqlite3")
+            for path in DIST.glob("keygen-*/resources/data/keygen.sqlite3")
             if path.is_file() and path != database
         ),
         key=lambda path: path.stat().st_mtime_ns,

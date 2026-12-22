@@ -11,7 +11,7 @@ use crate::license::LicenseStore;
 use crate::ocr::OcrPool;
 use crate::plan::{
     BooleanRecognition, BooleanRecognitionMethod, MapTemplate, Plan, RecognitionConfig,
-    RecognitionItemId, Rect, TemplateId, TemplateMatch,
+    RecognitionItemId, Rect, TemplateId, TemplateMatch, WindowBinding,
 };
 use crate::recognition::{ConfiguredItemProcessor, RecognitionOutcome};
 use crate::recognition_cache::RecognitionCache;
@@ -98,6 +98,7 @@ pub async fn ocr_region(
     cache: State<'_, RecognitionCache>,
     id: String,
     roi: Rect,
+    window_binding: Option<WindowBinding>,
 ) -> Result<String, String> {
     if roi.width == 0 || roi.height == 0 {
         return Err("ROI 不能为空".to_string());
@@ -107,7 +108,9 @@ pub async fn ocr_region(
         .await
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "方案不存在".to_string())?;
-    let window = window_scan::first_matched_window(&plan.window_binding)
+    let binding = window_binding.as_ref().unwrap_or(&plan.window_binding);
+    binding.validate().map_err(|error| error.to_string())?;
+    let window = window_scan::first_matched_window(binding)
         .ok_or_else(|| "未找到匹配窗口，请先启动游戏并检查匹配规则".to_string())?;
     let pool = (*ocr).clone();
     let cache = (*cache).clone();
@@ -309,6 +312,7 @@ pub async fn test_template_match(
     id: String,
     roi: Rect,
     method: TemplateMatch,
+    window_binding: Option<WindowBinding>,
 ) -> Result<TemplateMatchTestResult, String> {
     if roi.width == 0 || roi.height == 0 {
         return Err("请先在实例窗口圈选 ROI".to_string());
@@ -318,7 +322,9 @@ pub async fn test_template_match(
         .await
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "方案不存在".to_string())?;
-    let window = window_scan::first_matched_window(&plan.window_binding)
+    let binding = window_binding.as_ref().unwrap_or(&plan.window_binding);
+    binding.validate().map_err(|error| error.to_string())?;
+    let window = window_scan::first_matched_window(binding)
         .ok_or_else(|| "未找到匹配窗口，请先启动游戏并检查匹配规则".to_string())?;
     let template = template_store::load(&app, &method.template_image)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -347,6 +353,7 @@ pub async fn recognize_template_rois(
     template_id: String,
     items: Vec<RecognitionItemId>,
     rois: Option<Vec<RecognitionRoiOverride>>,
+    window_binding: Option<WindowBinding>,
 ) -> Result<Recognitions, String> {
     let mut plan = db
         .load_plan(&id)
@@ -366,7 +373,9 @@ pub async fn recognize_template_rois(
     if ocr_rois.is_empty() && match_specs.is_empty() {
         return Ok(Recognitions::new());
     }
-    let window = window_scan::first_matched_window(&plan.window_binding)
+    let binding = window_binding.as_ref().unwrap_or(&plan.window_binding);
+    binding.validate().map_err(|error| error.to_string())?;
+    let window = window_scan::first_matched_window(binding)
         .ok_or_else(|| "未找到匹配窗口，请先启动游戏并检查匹配规则".to_string())?;
     let pool = (*ocr).clone();
     let cache = (*cache).clone();
@@ -490,6 +499,7 @@ mod tests {
             id: TemplateId::from("other"),
             name: "其他模板".into(),
             is_default: false,
+            inherit_default: true,
             recognition_items: Vec::new(),
             disabled_items: vec![RecognitionItemId::Hp],
         });

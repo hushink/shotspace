@@ -37,9 +37,10 @@ const TICK_INTERVAL_MS: u64 = 50;
 /// 状态推送间隔（毫秒）。
 const STATUS_EMIT_INTERVAL_MS: u64 = 200;
 /// HUD 低频刷新间隔（毫秒，1–2 Hz）。
-const HUD_REFRESH_INTERVAL_MS: u64 = 500;
+const HUD_REFRESH_INTERVAL_MS: u64 = 1_000;
 /// 识别执行工作线程数：截图与 OCR 在独立线程完成，避免阻塞运行时 tick 循环。
-const RECOGNITION_WORKERS: usize = 2;
+// 多窗口同时进图时，HUD 与步骤识别会并发；至少为两个窗口各留一个识别槽。
+const RECOGNITION_WORKERS: usize = 4;
 /// 识别作业有界队列容量；满载时调用方非阻塞重试而不是阻塞 tick。
 const RECOGNITION_QUEUE_CAPACITY: usize = 32;
 /// 方案自动刷新间隔（秒）。
@@ -309,9 +310,9 @@ fn runtime_loop(
             gate.observe_state(current_state, now_ms);
             if let Some(reason) = intervention {
                 let was_running = current_state == RuntimeState::Running;
-                if gate.allows(reason, now_ms)
+                if was_running
+                    && gate.allows(reason, now_ms)
                     && manager.pause_runtime(now_ms).is_ok()
-                    && was_running
                 {
                     let label = match reason {
                         InterventionReason::EmergencyHotkey => "全局急停热键",

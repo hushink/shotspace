@@ -165,7 +165,7 @@ export function ocrBatchRequests(
   });
 }
 
-/** 取模板对某个识别项生效的配置；本模板覆盖优先，否则继承默认模板。 */
+/** 取指定地图模板自身保存的识别配置。 */
 export function resolveTemplateConfig(
   templates: MapTemplate[] | undefined,
   templateId: string,
@@ -174,10 +174,22 @@ export function resolveTemplateConfig(
   const template = templates?.find((item) => item.id === templateId);
   if (template?.disabledItems.includes(itemId)) return undefined;
   const own = template?.recognitionItems.find((item) => item.item === itemId);
-  if (own) return own.config;
-  const defaultTemplate = templates?.find((item) => item.isDefault);
-  return defaultTemplate?.recognitionItems.find((item) => item.item === itemId)
-    ?.config;
+  return own?.config;
+}
+
+/** 复制来源地图模板的识别规则，生成独立模板。 */
+export function snapshotTemplateRecognitionItems(
+  templates: MapTemplate[],
+  source: MapTemplate,
+): MapTemplate['recognitionItems'] {
+  void templates;
+  const items = new Map<
+    RecognitionItemId,
+    MapTemplate['recognitionItems'][number]
+  >();
+  for (const item of source.recognitionItems) items.set(item.item, item);
+  for (const itemId of source.disabledItems) items.delete(itemId);
+  return Array.from(items.values(), (item) => structuredClone(item));
 }
 
 export type DraftConfigResult =

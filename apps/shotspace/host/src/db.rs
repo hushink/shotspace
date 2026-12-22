@@ -80,6 +80,14 @@ pub struct Database {
 
 async fn ensure_schema(db: &DatabaseConnection) -> Result<(), DbErr> {
     let _ = db
+        .execute_unprepared(
+            "ALTER TABLE global_map_templates ADD COLUMN inherit_default boolean NOT NULL DEFAULT 1",
+        )
+        .await;
+    let _ = db
+        .execute_unprepared("ALTER TABLE map_templates ADD COLUMN inherit_default boolean NOT NULL DEFAULT 1")
+        .await;
+    let _ = db
         .execute_unprepared("ALTER TABLE routes ADD COLUMN template_id text")
         .await;
     // 旧库升级：普通 ALTER 不会给既有行补充非空列，需要先以默认值建列。
@@ -107,19 +115,96 @@ async fn ensure_schema(db: &DatabaseConnection) -> Result<(), DbErr> {
         .await?;
     remove_retired_schema(db).await?;
     migrate_legacy_templates(db).await?;
-    if global_map_template::Entity::find().one(db).await?.is_none() {
-        global_map_template::ActiveModel {
-            template_id: Set("default".to_owned()),
-            name: Set("默认模板".to_owned()),
-            is_default: Set(true),
-            position: Set(0),
-            recognition_items_json: Set("[]".to_owned()),
-            disabled_items_json: Set("[]".to_owned()),
-            ..Default::default()
+    flatten_legacy_template_inheritance(db).await?;
+    Ok(())
+}
+
+/// 旧版本以默认模板隐式继承识别项；升级时固化到每个模板，之后全部平级。
+async fn flatten_legacy_template_inheritance(db: &DatabaseConnection) -> Result<(), DbErr> {
+    let transaction = db.begin().await?;
+    let globals = global_map_template::Entity::find().all(&transaction).await?;
+    let global_default = globals.iter().find(|row| row.is_default);
+    let global_default_items = global_default
+        .map(|row| serde_json::from_str::<Vec<RecognitionItemConfig>>(&row.recognition_items_json))
+        .transpose()
+        .map_err(|error| DbErr::Custom(error.to_string()))?
+        .unwrap_or_default();
+    for row in globals {
+        if !row.is_default && !row.inherit_default {
+            continue;
         }
-        .insert(db)
-        .await?;
+        let mut items = serde_json::from_str::<Vec<RecognitionItemConfig>>(&row.recognition_items_json)
+            .map_err(|error| DbErr::Custom(error.to_string()))?;
+        let disabled = serde_json::from_str::<Vec<RecognitionItemId>>(&row.disabled_items_json)
+            .map_err(|error| DbErr::Custom(error.to_string()))?;
+        if row.inherit_default && !row.is_default {
+            for inherited in &global_default_items {
+                if !disabled.contains(&inherited.item)
+                    && !items.iter().any(|item| item.item == inherited.item)
+                {
+                    items.push(inherited.clone());
+                }
+            }
+        }
+        let rename_seed = row.is_default && row.name == "默认模板";
+        let mut active: global_map_template::ActiveModel = row.into();
+        if rename_seed {
+            active.name = Set("地图模板 01".to_owned());
+        }
+        active.is_default = Set(false);
+        active.inherit_default = Set(false);
+        active.recognition_items_json = Set(serde_json::to_string(&items)
+            .map_err(|error| DbErr::Custom(error.to_string()))?);
+        active.update(&transaction).await?;
     }
+
+    let plan_templates = map_template::Entity::find().all(&transaction).await?;
+    for row in &plan_templates {
+        if !row.is_default && !row.inherit_default {
+            continue;
+        }
+        let default = plan_templates.iter().find(|candidate|
+            candidate.plan_id == row.plan_id && candidate.is_default);
+        let default_items = default
+            .map(|candidate| serde_json::from_str::<Vec<RecognitionItemConfig>>(&candidate.recognition_items_json))
+            .transpose()
+            .map_err(|error| DbErr::Custom(error.to_string()))?
+            .unwrap_or_default();
+        let mut items = serde_json::from_str::<Vec<RecognitionItemConfig>>(&row.recognition_items_json)
+            .map_err(|error| DbErr::Custom(error.to_string()))?;
+        let disabled = serde_json::from_str::<Vec<RecognitionItemId>>(&row.disabled_items_json)
+            .map_err(|error| DbErr::Custom(error.to_string()))?;
+        if row.inherit_default && !row.is_default {
+            for inherited in default_items {
+                if !disabled.contains(&inherited.item)
+                    && !items.iter().any(|item| item.item == inherited.item)
+                {
+                    items.push(inherited);
+                }
+            }
+        }
+        let mut active: map_template::ActiveModel = row.clone().into();
+        active.is_default = Set(false);
+        active.inherit_default = Set(false);
+        active.recognition_items_json = Set(serde_json::to_string(&items)
+            .map_err(|error| DbErr::Custom(error.to_string()))?);
+        active.update(&transaction).await?;
+    }
+    let routes = route::Entity::find()
+        .filter(route::COLUMN.template_id.is_null())
+        .all(&transaction)
+        .await?;
+    for row in routes {
+        let selected = plan_templates.iter().find(|candidate|
+            candidate.plan_id == row.plan_id && candidate.is_default)
+            .or_else(|| plan_templates.iter().find(|candidate| candidate.plan_id == row.plan_id));
+        if let Some(template) = selected {
+            let mut active: route::ActiveModel = row.into();
+            active.template_id = Set(Some(template.template_id.clone()));
+            active.update(&transaction).await?;
+        }
+    }
+    transaction.commit().await?;
     Ok(())
 }
 
@@ -147,6 +232,7 @@ async fn migrate_legacy_templates(db: &DatabaseConnection) -> Result<(), DbErr> 
             template_id: Set(new_id.clone()),
             name: Set(display_name.clone()),
             is_default: Set(row.is_default && first_default),
+            inherit_default: Set(row.inherit_default),
             position: Set(row.id),
             recognition_items_json: Set(row.recognition_items_json.clone()),
             disabled_items_json: Set(row.disabled_items_json.clone()),
@@ -445,6 +531,7 @@ async fn ensure_template_selected<C: ConnectionTrait>(
         template_id: Set(global.template_id),
         name: Set(global.name),
         is_default: Set(last.is_none()),
+        inherit_default: Set(global.inherit_default),
         position: Set(position),
         recognition_items_json: Set(global.recognition_items_json),
         disabled_items_json: Set(global.disabled_items_json),
@@ -643,6 +730,7 @@ impl Database {
                     id: TemplateId::from(row.template_id),
                     name: row.name,
                     is_default: row.is_default,
+                    inherit_default: row.inherit_default,
                     recognition_items: from_json(&row.recognition_items_json)?,
                     disabled_items: from_json(&row.disabled_items_json)?,
                 })
@@ -666,23 +754,11 @@ impl Database {
                 .await?
                 .map_or(0, |row| row.position + 1)
         };
-        if template.is_default {
-            let defaults = global_map_template::Entity::find()
-                .filter(global_map_template::COLUMN.is_default.eq(true))
-                .all(&transaction)
-                .await?;
-            for row in defaults {
-                if row.template_id != template.id.0 {
-                    let mut active: global_map_template::ActiveModel = row.into();
-                    active.is_default = Set(false);
-                    active.update(&transaction).await?;
-                }
-            }
-        }
         let active = global_map_template::ActiveModel {
             template_id: Set(template.id.0.clone()),
             name: Set(template.name.clone()),
-            is_default: Set(template.is_default),
+            is_default: Set(false),
+            inherit_default: Set(false),
             position: Set(position),
             recognition_items_json: Set(to_json(&template.recognition_items)?),
             disabled_items_json: Set(to_json(&template.disabled_items)?),
@@ -699,13 +775,10 @@ impl Database {
 
     pub async fn delete_global_template(&self, template_id: &str) -> Result<(), StoreError> {
         let transaction = self.db.begin().await?;
-        let row = global_map_template::Entity::find_by_id(template_id.to_owned())
+        global_map_template::Entity::find_by_id(template_id.to_owned())
             .one(&transaction)
             .await?
             .ok_or_else(|| PlanError::TemplateNotFound(template_id.to_owned()))?;
-        if row.is_default {
-            return Err(StoreError::Plan(PlanError::CannotDeleteDefaultTemplate));
-        }
         if map_template::Entity::find()
             .filter(map_template::COLUMN.template_id.eq(template_id))
             .one(&transaction)
@@ -726,7 +799,7 @@ impl Database {
         Ok(())
     }
 
-    /// 更新方案使用的公共模板；首项作为本方案默认模板。
+    /// 更新方案使用的公共模板；所有模板平级。
     pub async fn set_plan_templates(&self, plan_id: &str, template_ids: &[String]) -> Result<(), StoreError> {
         let mut seen = HashSet::new();
         for id in template_ids {
@@ -737,10 +810,11 @@ impl Database {
         let plan = self.load_plan(plan_id).await?
             .ok_or_else(|| StoreError::MissingPlan(plan_id.to_owned()))?;
         let catalog = self.load_global_templates().await?;
-        let selected = template_ids.iter().enumerate().map(|(index, id)| {
+        let selected = template_ids.iter().map(|id| {
             let mut template = catalog.iter().find(|item| item.id.0 == *id)
                 .cloned().ok_or_else(|| PlanError::TemplateNotFound(id.clone()))?;
-            template.is_default = index == 0;
+            template.is_default = false;
+            template.inherit_default = false;
             Ok(template)
         }).collect::<Result<Vec<_>, PlanError>>()?;
         let mut next = plan;
@@ -755,7 +829,8 @@ impl Database {
                 plan_id: Set(plan_id.to_owned()),
                 template_id: Set(template.id.0.clone()),
                 name: Set(template.name.clone()),
-                is_default: Set(template.is_default),
+                is_default: Set(false),
+                inherit_default: Set(false),
                 position: Set(index as i64),
                 recognition_items_json: Set(to_json(&template.recognition_items)?),
                 disabled_items_json: Set(to_json(&template.disabled_items)?),
@@ -809,10 +884,11 @@ impl Database {
             let global = global_map_template::Entity::find_by_id(template.template_id.clone())
                 .one(&self.db)
                 .await?;
-            let (name, recognition_items_json, disabled_items_json) = match global {
-                Some(row) => (row.name, row.recognition_items_json, row.disabled_items_json),
+            let (name, inherit_default, recognition_items_json, disabled_items_json) = match global {
+                Some(row) => (row.name, row.inherit_default, row.recognition_items_json, row.disabled_items_json),
                 None => (
                     template.name,
+                    template.inherit_default,
                     template.recognition_items_json,
                     template.disabled_items_json,
                 ),
@@ -821,6 +897,7 @@ impl Database {
                 id: TemplateId::from(template.template_id),
                 name,
                 is_default: template.is_default,
+                inherit_default,
                 recognition_items: from_json::<Vec<RecognitionItemConfig>>(&recognition_items_json)?,
                 disabled_items: from_json::<Vec<RecognitionItemId>>(&disabled_items_json)?,
             });
@@ -901,16 +978,17 @@ impl Database {
         plan.route_plan.routes.clear();
         let catalog = self.load_global_templates().await?;
         let selected = if template_ids.is_empty() {
-            catalog.iter().find(|item| item.is_default).into_iter().collect::<Vec<_>>()
+            Vec::new()
         } else {
             template_ids.iter().map(|id| {
                 catalog.iter().find(|item| item.id.0 == *id)
                     .ok_or_else(|| PlanError::TemplateNotFound(id.clone()))
             }).collect::<Result<Vec<_>, _>>()?
         };
-        plan.map_templates = selected.into_iter().enumerate().map(|(index, item)| {
+        plan.map_templates = selected.into_iter().map(|item| {
             let mut template = (*item).clone();
-            template.is_default = index == 0;
+            template.is_default = false;
+            template.inherit_default = false;
             template
         }).collect();
         let now = now_ms();
@@ -1004,7 +1082,8 @@ impl Database {
                 plan_id: Set(plan.id.0.clone()),
                 template_id: Set(template.id.0.clone()),
                 name: Set(template.name.clone()),
-                is_default: Set(template.is_default),
+                is_default: Set(false),
+                inherit_default: Set(false),
                 position: Set(index as i64),
                 recognition_items_json: Set(recognition_items),
                 disabled_items_json: Set(disabled_items),
@@ -1147,23 +1226,14 @@ impl Database {
 
         let recognition_items_json = to_json(&template.recognition_items)?;
         let disabled_items_json = to_json(&template.disabled_items)?;
-        if template.is_default {
-            for row in &templates {
-                if row.template_id != template.id.0 && row.is_default {
-                    let mut active: map_template::ActiveModel = row.clone().into();
-                    active.is_default = Set(false);
-                    active.update(&transaction).await?;
-                }
-            }
-        }
-
         if let Some(row) = templates
             .iter()
             .find(|row| row.template_id == template.id.0)
         {
             let mut active: map_template::ActiveModel = row.clone().into();
             active.name = Set(template.name.clone());
-            active.is_default = Set(template.is_default);
+            active.is_default = Set(false);
+            active.inherit_default = Set(false);
             active.recognition_items_json = Set(recognition_items_json);
             active.disabled_items_json = Set(disabled_items_json);
             active.update(&transaction).await?;
@@ -1177,7 +1247,8 @@ impl Database {
                 plan_id: Set(plan_id.to_owned()),
                 template_id: Set(template.id.0.clone()),
                 name: Set(template.name.clone()),
-                is_default: Set(template.is_default),
+                is_default: Set(false),
+                inherit_default: Set(false),
                 position: Set(position),
                 recognition_items_json: Set(recognition_items_json),
                 disabled_items_json: Set(disabled_items_json),
@@ -1210,9 +1281,6 @@ impl Database {
             .one(&transaction)
             .await?
             .ok_or_else(|| PlanError::TemplateNotFound(template_id.to_owned()))?;
-        if template.is_default {
-            return Err(StoreError::Plan(PlanError::CannotDeleteDefaultTemplate));
-        }
 
         let routes = route::Entity::find()
             .filter(route::COLUMN.plan_id.eq(plan_id))
@@ -1731,6 +1799,7 @@ mod tests {
             id: TemplateId::from("shared-map"),
             name: "公共大陆".into(),
             is_default: false,
+            inherit_default: true,
             recognition_items: Vec::new(),
             disabled_items: Vec::new(),
         };
@@ -1745,12 +1814,34 @@ mod tests {
         for id in ["one", "two"] {
             let plan = db.load_plan(id).await.unwrap().unwrap();
             assert_eq!(plan.map_templates[0].name, "公共大陆新名称");
-            assert!(plan.map_templates[0].is_default);
+            assert!(!plan.map_templates[0].is_default);
         }
         assert!(matches!(
             db.delete_global_template("shared-map").await,
             Err(StoreError::TemplateInUse(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn blank_global_template_keeps_inheritance_disabled_after_reload() {
+        let db = open().await;
+        let template = MapTemplate {
+            id: TemplateId::from("blank-map"),
+            name: "空白模板".into(),
+            is_default: false,
+            inherit_default: false,
+            recognition_items: Vec::new(),
+            disabled_items: Vec::new(),
+        };
+        db.save_global_template(&template).await.unwrap();
+        db.create_plan_with_templates("blank-plan", "空白方案", &["blank-map".into()])
+            .await
+            .unwrap();
+
+        let catalog = db.load_global_templates().await.unwrap();
+        assert_eq!(catalog.iter().find(|item| item.id == template.id), Some(&template));
+        let plan = db.load_plan("blank-plan").await.unwrap().unwrap();
+        assert!(!plan.map_templates[0].inherit_default);
     }
 
     #[tokio::test]
@@ -1760,6 +1851,7 @@ mod tests {
             id: TemplateId::from("extra"),
             name: "额外模板".into(),
             is_default: false,
+            inherit_default: true,
             recognition_items: Vec::new(),
             disabled_items: Vec::new(),
         }).await.unwrap();
@@ -1767,7 +1859,7 @@ mod tests {
         db.create_plan("two", "方案二").await.unwrap();
         db.set_plan_templates("one", &["extra".into()]).await.unwrap();
         assert_eq!(db.load_plan("one").await.unwrap().unwrap().map_templates[0].id.0, "extra");
-        assert_eq!(db.load_plan("two").await.unwrap().unwrap().map_templates[0].id.0, "default");
+        assert!(db.load_plan("two").await.unwrap().unwrap().map_templates.is_empty());
     }
 
     #[tokio::test]
@@ -1865,6 +1957,11 @@ mod tests {
 
     fn sample_plan(id: &str, name: &str) -> Plan {
         let mut plan = Plan::new(id, name);
+        for template in &mut plan.map_templates {
+            template.is_default = false;
+            template.inherit_default = false;
+        }
+        plan.route_plan.routes[0].template_id = Some("default".into());
         plan.created_at = 1_000;
         plan.updated_at = 2_000;
         plan.window_binding.scan_interval_seconds = 75;
@@ -1891,7 +1988,7 @@ mod tests {
             name: "地图循环".into(),
             kind: StageKind::Grind,
             map_name: "元素王座".into(),
-            template_id: None,
+            template_id: Some(TemplateId::from("default")),
             steps: vec![
                 Step {
                     id: StepId::from("step-1"),
@@ -1925,8 +2022,7 @@ mod tests {
 
         let plan = db.create_plan("plan-1", "方案一").await.unwrap();
 
-        assert_eq!(plan.map_templates.len(), 1);
-        assert!(plan.map_templates[0].is_default);
+        assert!(plan.map_templates.is_empty());
         assert!(plan.route_plan.routes.is_empty());
         assert_eq!(db.load_plan("plan-1").await.unwrap(), Some(plan));
     }
@@ -2426,7 +2522,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn saves_a_template_and_clears_the_previous_default() {
+    async fn saves_a_template_without_assigning_a_default() {
         let db = open().await;
         let plan = sample_plan("plan-1", "方案一");
         db.save_plan(&plan).await.unwrap();
@@ -2435,6 +2531,7 @@ mod tests {
             id: TemplateId::from("tpl-backup"),
             name: "备用".into(),
             is_default: true,
+            inherit_default: true,
             recognition_items: Vec::new(),
             disabled_items: Vec::new(),
         };
@@ -2443,7 +2540,7 @@ mod tests {
         let loaded = db.load_plan("plan-1").await.unwrap().unwrap();
         assert_eq!(loaded.map_templates.len(), 2);
         assert!(
-            loaded
+            !loaded
                 .map_templates
                 .iter()
                 .find(|item| item.id.as_str() == "tpl-backup")
@@ -2498,6 +2595,7 @@ mod tests {
             id: TemplateId::from("tpl-backup"),
             name: "备用".into(),
             is_default: false,
+            inherit_default: true,
             recognition_items: Vec::new(),
             disabled_items: Vec::new(),
         };

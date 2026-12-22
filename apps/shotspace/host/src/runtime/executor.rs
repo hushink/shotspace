@@ -220,7 +220,7 @@ impl InstanceExecutor {
         if self.death_pending_switch {
             return ExecutorTick::Running;
         }
-        if self.is_auto_grinding_active() {
+        if !self.driver.is_temporary_grind_recovering() && self.is_auto_grinding_active() {
             if !self.auto_grind_suspended {
                 logging::info(
                     Some(&self.world.instance_id),
@@ -247,6 +247,18 @@ impl InstanceExecutor {
             if !self.validate_resume_checkpoint(now_ms, time_of_day) {
                 return ExecutorTick::Running;
             }
+        }
+        if self.active_round.is_none()
+            && !self.switch_next_route
+            && let Some(target_map) = self.completed_terminal_ui_target_map()
+            && self
+                .snapshot()
+                .and_then(snapshot_map_text)
+                .is_none_or(|current| normalize_map_name(&current) == target_map)
+        {
+            // 终点 UI 点击通常是挂机开关。完成后保持当前路线并等待状态变化，
+            // 避免 loop_forever 每轮重新点击，把挂机反复打开/关闭。
+            return ExecutorTick::Running;
         }
         if self.active_round.is_none() {
             let switching = self.switch_next_route;
@@ -577,7 +589,7 @@ impl InstanceExecutor {
     /// 恢复前结合当前地图与方案信息确认检查点；冲突时仍在原路线重定位。
     ///
     /// 返回 `false` 表示地图识别 Ack 尚未返回，调用方应保持运行态等待下一帧。
-    fn validate_resume_checkpoint(&mut self, now_ms: i64, _time_of_day: TimeOfDay) -> bool {
+    fn validate_resume_checkpoint(&mut self, now_ms: i64, time_of_day: TimeOfDay) -> bool {
         self.driver.request_recovery_position_check();
         let Some(checkpoint) = self.pending_resume.clone() else {
             return self.finish_resume_validation();
@@ -662,6 +674,35 @@ impl InstanceExecutor {
         };
         let normalized_current = normalize_map_name(&current_map);
         if normalized_current == normalize_map_name(&stage.map_name) {
+            if route.stages.last().is_some_and(|last| last.id == stage.id)
+                && (checkpoint.step_index as usize) >= stage.steps.len()
+                && stage.steps.last().is_some_and(|step| step.is_ui_operation)
+                && let Some(index) = plan
+                    .route_plan
+                    .routes
+                    .iter()
+                    .position(|item| item.id == route.id)
+                && self.route_eligible(index, time_of_day)
+            {
+                // 检查点已越过终点 UI 动作，重启/继续服务时保留“已点击”状态。
+                self.current_route_index = Some(index);
+                self.world.route = Arc::new(route.clone());
+                self.world.selected_route = Some(route.id.clone());
+                self.world.round = checkpoint.round;
+                self.round = checkpoint.round;
+                self.world.progress = Some(checkpoint.clone());
+                self.pending_resume = None;
+                self.world.emit(
+                    now_ms,
+                    RuntimeEventKind::Log {
+                        level: EventLevel::Info,
+                        message: format!(
+                            "终点地图「{current_map}」的 UI 动作已完成，继续等待，不重复点击"
+                        ),
+                    },
+                );
+                return self.finish_resume_validation();
+            }
             let step_number = checkpoint.step_index + 1;
             let step_name = stage
                 .steps
@@ -870,8 +911,35 @@ impl InstanceExecutor {
 
     /// 最近快照是否确认角色已处于自动挂机状态。
     fn is_auto_grinding_active(&self) -> bool {
-        self.snapshot()
-            .is_some_and(|snapshot| snapshot_auto_grinding(snapshot))
+        self.world.auto_grind_guard_relevant()
+            && self.snapshot().is_some_and(|snapshot| {
+                snapshot_auto_grinding(snapshot)
+                    && snapshot_map_text(snapshot).is_some_and(|map| {
+                        let map = normalize_map_name(&map);
+                        self.active_stage_map().as_deref() == Some(map.as_str())
+                    })
+            })
+    }
+
+    /// 最后一步 UI 动作已成功完成时，返回其目标地图。
+    fn completed_terminal_ui_target_map(&self) -> Option<String> {
+        let checkpoint = self.world.progress.as_ref()?;
+        let route = self
+            .world
+            .plan
+            .route_plan
+            .routes
+            .iter()
+            .find(|route| route.id == checkpoint.route_id)?;
+        let stage = route.stages.last()?;
+        if checkpoint.stage_id != stage.id
+            || (checkpoint.step_index as usize) < stage.steps.len()
+            || !stage.steps.last()?.is_ui_operation
+        {
+            return None;
+        }
+        let map = normalize_map_name(&stage.map_name);
+        (!map.is_empty()).then_some(map)
     }
 
     /// 读取最近快照中的生命状态：(是否死亡, 是否已在安全区回城复活)。
@@ -946,6 +1014,13 @@ impl InstanceExecutor {
             self.last_seen_map = current_map.clone();
             if !self.death_pending_switch {
                 self.death_pending_switch = true;
+                if self.completed_terminal_ui_target_map().is_some() {
+                    if let Some(progress) = self.world.progress.as_mut() {
+                        progress.step_index = 0;
+                        progress.saved_at = now_ms;
+                    }
+                    self.persist_progress();
+                }
                 logging::warn(
                     Some(&self.world.instance_id),
                     format!("检测到角色死亡状态：now={now_ms}，中止当前轮次等待复活可用"),
@@ -1437,19 +1512,19 @@ fn current_map_template(plan: &Plan) -> Option<TemplateId> {
         plan.effective_config(template_id, RecognitionItemId::CurrentMap)
             .is_some()
     };
-    if let Some(template) = plan.default_template()
-        && configured(&template.id)
-    {
-        return Some(template.id.clone());
-    }
     plan.route_plan
         .routes
         .iter()
-        .flat_map(|route| &route.stages)
-        .find_map(|stage| {
-            let template_id = stage_template_id(plan, stage)?;
-            configured(&template_id).then_some(template_id)
+        .find_map(|route| {
+            route.template_id.as_ref()
+                .filter(|id| configured(id))
+                .cloned()
+                .or_else(|| route.stages.iter().find_map(|stage| {
+                    let template_id = stage_template_id(plan, stage)?;
+                    configured(&template_id).then_some(template_id)
+                }))
         })
+        .or_else(|| plan.default_template().filter(|template| configured(&template.id)).map(|template| template.id.clone()))
 }
 
 /// 环节使用的地图模板：环节绑定优先，否则回落到默认模板。
@@ -1457,6 +1532,9 @@ fn stage_template_id(plan: &Plan, stage: &Stage) -> Option<TemplateId> {
     stage
         .template_id
         .clone()
+        .or_else(|| plan.route_plan.routes.iter()
+            .find(|route| route.stages.iter().any(|item| item.id == stage.id))
+            .and_then(|route| route.template_id.clone()))
         .or_else(|| plan.default_template().map(|template| template.id.clone()))
 }
 
@@ -3356,6 +3434,7 @@ mod tests {
             id: "tpl-gom".into(),
             name: "蜈蚣洞".into(),
             is_default: false,
+            inherit_default: true,
             recognition_items: Vec::new(),
             disabled_items: Vec::new(),
         });
@@ -5099,6 +5178,95 @@ mod tests {
             }),
             "保持路线应记录冲突处理结果：{logs:?}"
         );
+    }
+
+    #[test]
+    fn completed_terminal_ui_action_waits_instead_of_clicking_again() {
+        let input = RecordingInput::new();
+        let snapshot = MapSnapshot::new("目标地图");
+        let services = Arc::new(ExecutionServices::new(
+            input.clone(),
+            snapshot,
+            super::super::driver::DEFAULT_LEASE_DURATION_MS,
+        ));
+        let mut grind_step = input_step("grind", key_events("G"), None);
+        grind_step.is_ui_operation = true;
+        let plan = map_aware_plan(plan_with(vec![route(
+            "r1",
+            vec![stage_on_map("s1", "挂机", "目标地图", vec![grind_step])],
+        )]));
+        let mut executor = executor_with(plan, services);
+
+        assert!(matches!(executor.tick(0, noon()), ExecutorTick::RoundCompleted { .. }));
+        assert_eq!(input.calls(), key_input_calls("G"));
+        assert_eq!(executor.tick(100, noon()), ExecutorTick::Running);
+        assert_eq!(executor.tick(2_000, noon()), ExecutorTick::Running);
+        assert_eq!(input.calls(), key_input_calls("G"));
+        assert_eq!(executor.progress().map(|progress| progress.step_index), Some(1));
+    }
+
+    #[test]
+    fn completed_terminal_ui_action_stays_complete_after_restart() {
+        let input = RecordingInput::new();
+        let snapshot = MapSnapshot::new("目标地图");
+        let services = Arc::new(ExecutionServices::new(
+            input.clone(),
+            snapshot,
+            super::super::driver::DEFAULT_LEASE_DURATION_MS,
+        ));
+        let mut grind_step = input_step("grind", key_events("G"), None);
+        grind_step.is_ui_operation = true;
+        let plan = map_aware_plan(plan_with(vec![route(
+            "r1",
+            vec![stage_on_map("s1", "挂机", "目标地图", vec![grind_step])],
+        )]));
+        let checkpoint = RuntimeCheckpoint {
+            plan_id: plan.id.clone(),
+            route_id: "r1".into(),
+            stage_id: "s1".into(),
+            step_index: 1,
+            round: 1,
+            saved_at: 0,
+        };
+        let mut executor = executor_with_checkpoint(plan, services, checkpoint);
+
+        assert_eq!(executor.tick(100, noon()), ExecutorTick::Running);
+        assert_eq!(executor.tick(2_000, noon()), ExecutorTick::Running);
+        assert!(input.calls().is_empty());
+        assert_eq!(executor.progress().map(|progress| progress.step_index), Some(1));
+    }
+
+    #[test]
+    fn death_clears_completed_terminal_ui_action() {
+        let input = RecordingInput::new();
+        let snapshot = MapSnapshot::new("目标地图");
+        let services = Arc::new(ExecutionServices::new(
+            input,
+            snapshot.clone(),
+            super::super::driver::DEFAULT_LEASE_DURATION_MS,
+        ));
+        let mut grind_step = input_step("grind", key_events("G"), None);
+        grind_step.is_ui_operation = true;
+        let plan = map_aware_plan(plan_with(vec![route(
+            "r1",
+            vec![stage_on_map("s1", "挂机", "目标地图", vec![grind_step])],
+        )]));
+        let mut executor = executor_with(plan, services);
+
+        assert!(matches!(executor.tick(0, noon()), ExecutorTick::RoundCompleted { .. }));
+        assert_eq!(executor.progress().map(|progress| progress.step_index), Some(1));
+        snapshot.set_dead(true);
+        executor.world.snapshot = Some(snapshot.snapshot(
+            &executor.world.plan,
+            &executor.world.plan.map_templates[0].id,
+            &[RecognitionItemId::CurrentMap],
+            &executor.world.window_handle,
+            &executor.world.window_fingerprint,
+            &mut RecognitionHistory::default(),
+            100,
+        ));
+        assert_eq!(executor.tick(100, noon()), ExecutorTick::Running);
+        assert_eq!(executor.progress().map(|progress| progress.step_index), Some(0));
     }
 
     #[test]

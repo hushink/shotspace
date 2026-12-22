@@ -7,31 +7,22 @@ import json
 import re
 import shutil
 import sqlite3
+from datetime import datetime
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
-NAME = "shotspace-1.4.0-windows-x64-portable-20261220-r13-time-license"
+VERSION = json.loads((ROOT / "apps" / "shotspace" / "host" / "tauri.conf.json").read_text(encoding="utf-8"))["version"]
+DATE = datetime.now().strftime("%Y%m%d")
+REVISION = 1
+while (DIST / f"shotspace-{VERSION}-{DATE}-r{REVISION}").exists() or (DIST / f"shotspace-{VERSION}-{DATE}-r{REVISION}.zip").exists():
+    REVISION += 1
+NAME = f"shotspace-{VERSION}-{DATE}-r{REVISION}"
 DEST = DIST / NAME
 ARCHIVE = DIST / f"{NAME}.zip"
-PREVIOUS_RESOURCES = sorted(
-    (
-        folder / "resources"
-        for folder in DIST.glob("shotspace-*-portable-*")
-        if folder.is_dir()
-        and folder.name != NAME
-        and (folder / "resources" / "data" / "shotspace.sqlite3").is_file()
-    ),
-    key=lambda path: path.stat().st_mtime_ns,
-    reverse=True,
-)
-SOURCE_RESOURCES = (
-    PREVIOUS_RESOURCES[0]
-    if PREVIOUS_RESOURCES
-    else ROOT / "apps" / "shotspace" / "host" / "resources"
-)
+SOURCE_RESOURCES = ROOT / "apps" / "shotspace" / "host" / "resources"
 SOURCE_DB = SOURCE_RESOURCES / "data" / "shotspace.sqlite3"
 SOURCE_EXE = ROOT / "target" / "release" / "shotspace.exe"
 FRONTEND_INDEX = ROOT / "apps" / "shotspace" / "frontend" / "dist" / "index.html"

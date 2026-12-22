@@ -108,6 +108,10 @@ impl ScriptedSnapshot {
         *self.auto_grind.lock().expect("锁可用") = enabled;
     }
 
+    fn set_players(&self, players: Vec<Option<(u32, u32)>>) {
+        *self.players.lock().expect("锁可用") = players.into();
+    }
+
     fn set_map(&self, map_name: &str) {
         *self.map_name.lock().expect("锁可用") = map_name.to_string();
     }
@@ -512,6 +516,35 @@ fn repeated_implausible_ocr_jump_farther_from_target_is_ignored() {
         rights[1],
         screen_for(MapPoint::new(100, 100), MapPoint::new(104, 104)),
         "连续误读到远离目标的位置时应忽略，不能把估算位置带偏"
+    );
+}
+
+#[test]
+fn repeated_full_coordinate_recovers_from_truncated_ocr_baseline() {
+    let input = RecordingInput::new();
+    let mut players = vec![Some((23, 3))];
+    players.extend(vec![Some((23, 41)); 120]);
+    let snapshot = ScriptedSnapshot::new(players);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 20, 21)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+    for now in (0..=8_000).step_by(50) {
+        executor.tick(now, noexcept());
+    }
+    let rights: Vec<ScreenPoint> = input.calls().into_iter().filter_map(|call| match call {
+        InputCall::Right(point) => Some(point),
+        _ => None,
+    }).collect();
+    assert!(rights.len() >= 2, "稳定识别出完整坐标后应继续寻路");
+    assert!(
+        rights.iter().skip(1).any(|point| point.y < rights[0].y),
+        "从误读的 (23,3) 校正为 (23,41) 后，寻路方向应由向南改为向北：{rights:?}"
     );
 }
 
@@ -2355,6 +2388,227 @@ fn transfer_ignores_implausible_ocr_jump_while_dead_reckoning() {
 }
 
 #[test]
+fn immobilized_on_target_map_temporarily_grinds_then_resumes_pathfinding() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![Some((100, 100)); 100]);
+    let grind_button = ScreenPoint::new(800, 200);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Grind,
+            vec![
+                coordinate_step("walk-to-final-position", 120, 100),
+                Step {
+                    id: "auto-grind".into(),
+                    name: "开启挂机".into(),
+                    is_ui_operation: true,
+                    screen_point: Some(Point { x: 800, y: 200 }),
+                    coordinate: None,
+                    delay_ms: None,
+                    input: None,
+                },
+            ],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot.clone());
+    let mut now = 0;
+    while input.calls().iter().filter(|call| **call == InputCall::Left(grind_button)).count() == 0 {
+        executor.tick(now, noexcept());
+        now += TRANSFER_MOVE_INTERVAL_MS;
+        assert!(now < 15_000, "原地受阻后应临时开启挂机");
+    }
+    assert!(input.calls().iter().any(|call| matches!(call, InputCall::Right(_))));
+    assert_eq!(executor.progress().map(|p| p.step_index), Some(0));
+
+    // 临时挂机期间人物恢复移动：关闭挂机，但仍停留在去终点坐标的步骤。
+    snapshot.set_auto_grind(true);
+    snapshot.set_players(vec![Some((102, 100)); 10]);
+    let right_before = input.calls().iter().filter(|call| matches!(call, InputCall::Right(_))).count();
+    while input.calls().iter().filter(|call| **call == InputCall::Left(grind_button)).count() < 2 {
+        executor.tick(now, noexcept());
+        now += TRANSFER_MOVE_INTERVAL_MS;
+        assert!(now < 20_000, "恢复移动后应关闭临时挂机");
+    }
+    snapshot.set_auto_grind(false);
+    assert_eq!(executor.progress().map(|p| p.step_index), Some(0));
+    while input.calls().iter().filter(|call| matches!(call, InputCall::Right(_))).count() == right_before {
+        executor.tick(now, noexcept());
+        now += TRANSFER_MOVE_INTERVAL_MS;
+        assert!(now < 25_000, "关闭临时挂机后应继续前往终点");
+    }
+}
+
+#[test]
+fn temporary_grind_never_clicks_target_button_on_a_different_map() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![Some((100, 100)); 100]);
+    snapshot.set_map("其他地图");
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Grind,
+            vec![
+                coordinate_step("walk", 120, 100),
+                Step {
+                    id: "auto-grind".into(),
+                    name: "开启挂机".into(),
+                    is_ui_operation: true,
+                    screen_point: Some(Point { x: 800, y: 200 }),
+                    coordinate: None,
+                    delay_ms: None,
+                    input: None,
+                },
+            ],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+    for now in (0..15_000).step_by(TRANSFER_MOVE_INTERVAL_MS as usize) {
+        executor.tick(now, noexcept());
+    }
+    assert!(input.calls().iter().any(|call| matches!(call, InputCall::Right(_))));
+    assert!(!input.calls().contains(&InputCall::Left(ScreenPoint::new(800, 200))));
+}
+
+#[test]
+fn transfer_reanchors_after_repeated_stable_position_farther_from_target() {
+    let input = RecordingInput::new();
+    let mut players = vec![Some((100, 100))];
+    players.extend(vec![Some((112, 100)); 120]);
+    let snapshot = ScriptedSnapshot::new(players);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 106, 100)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+    let corrected_move =
+        InputCall::Right(screen_for(MapPoint::new(112, 100), MapPoint::new(106, 100)));
+
+    for now in (0..=8_000).step_by(50) {
+        let _ = executor.tick(now, noexcept());
+        if input.calls().contains(&corrected_move) {
+            return;
+        }
+    }
+    panic!(
+        "稳定读到新坐标后应从真实位置重新寻路，实际输入：{:?}",
+        input.calls()
+    );
+}
+
+#[test]
+fn transfer_does_not_reanchor_to_repeated_truncated_ocr_coordinate() {
+    let input = RecordingInput::new();
+    let mut players = vec![Some((100, 173))];
+    players.extend(vec![Some((100, 17)); 120]);
+    let snapshot = ScriptedSnapshot::new(players);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 106, 173)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    for now in (0..=8_000).step_by(50) {
+        let _ = executor.tick(now, noexcept());
+    }
+    assert!(
+        !input.calls().contains(&InputCall::Right(screen_for(
+            MapPoint::new(100, 17),
+            MapPoint::new(100, 23),
+        ))),
+        "OCR 漏读百位时不能按错误坐标反向寻路：{:?}",
+        input.calls()
+    );
+}
+
+#[test]
+fn transfer_refuses_blind_interaction_when_coordinate_ocr_stays_unavailable() {
+    let input = RecordingInput::new();
+    let mut players = vec![Some((100, 100))];
+    players.extend(vec![None; 120]);
+    let snapshot = ScriptedSnapshot::new(players);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 108, 100)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    let mut failure = None;
+    for now in (0..=20_000).step_by(50) {
+        let _ = executor.tick(now, noexcept());
+        for event in executor.take_events() {
+            if let RuntimeEventKind::StepFailed { reason, .. } = event.kind
+                && reason.contains("停止盲点")
+            {
+                failure = Some(reason);
+            }
+        }
+        if failure.is_some() {
+            break;
+        }
+    }
+    assert!(
+        failure.is_some(),
+        "坐标 OCR 长期不可用时应停止盲点，实际输入：{:?}",
+        input.calls(),
+    );
+    assert!(!input.calls().iter().any(|call| matches!(call, InputCall::Left(_))));
+}
+
+#[test]
+fn transfer_stops_unverified_movement_before_drifting_far_from_the_player() {
+    let input = RecordingInput::new();
+    let mut players = vec![Some((100, 100))];
+    players.extend(vec![None; 200]);
+    let snapshot = ScriptedSnapshot::new(players);
+    let plan = plan_with(vec![route(
+        "r1",
+        vec![stage(
+            "s1",
+            StageKind::Transfer,
+            vec![coordinate_step("step-1", 130, 100)],
+        )],
+    )]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    let mut failure = None;
+    for now in (0..=20_000).step_by(50) {
+        let _ = executor.tick(now, noexcept());
+        for event in executor.take_events() {
+            if let RuntimeEventKind::StepFailed { reason, .. } = event.kind
+                && reason.contains("停止盲点")
+            {
+                failure = Some(reason);
+            }
+        }
+        if failure.is_some() {
+            break;
+        }
+    }
+
+    assert!(failure.is_some(), "失去坐标确认后应停止推算寻路");
+    let moves = input
+        .calls()
+        .into_iter()
+        .filter(|call| matches!(call, InputCall::Right(_)))
+        .count();
+    assert!(moves <= 3, "停止前最多允许三次未确认的移动，实际 {moves} 次");
+}
+
+#[test]
 fn transfer_dialog_step_clicks_directly_without_pathfinding_or_movement() {
     let input = RecordingInput::new();
     let snapshot = ScriptedSnapshot::new(vec![Some((100, 100)), Some((100, 100))]);
@@ -3240,17 +3494,45 @@ fn interaction_step_before_popup_uses_unified_four_tile_approach_distance() {
 }
 
 #[test]
+fn auto_grind_detection_does_not_block_transfer_to_target_map() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::in_auto_grind(vec![Some((100, 100)); 10]);
+    let mut entry = stage(
+        "entry",
+        StageKind::Transfer,
+        vec![coordinate_step("move", 101, 100)],
+    );
+    entry.map_name = "起点地图".into();
+    let mut final_ui_step = coordinate_step("grind", 102, 100);
+    final_ui_step.is_ui_operation = true;
+    let mut target = stage("target", StageKind::Transfer, vec![final_ui_step]);
+    target.map_name = "目标地图".into();
+    snapshot.set_map("起点地图");
+    let plan = plan_with(vec![route("r1", vec![entry, target])]);
+    let mut executor = executor_with(plan, &input, snapshot);
+
+    let _ = executor.tick(0, noexcept());
+    assert_eq!(
+        input.calls().first(),
+        Some(&InputCall::Left(screen_for(
+            MapPoint::new(100, 100),
+            MapPoint::new(101, 100)
+        ))),
+        "起点地图识别到挂机图标时，仍应执行进图路线第一步"
+    );
+}
+
+#[test]
 fn auto_grinding_skips_all_game_operations_until_disabled() {
     let input = RecordingInput::new();
     let snapshot = ScriptedSnapshot::in_auto_grind(vec![Some((100, 100)); 10]);
-    let plan = plan_with(vec![route(
-        "r1",
-        vec![stage(
-            "s1",
-            StageKind::Transfer,
-            vec![coordinate_step("step-1", 101, 100)],
-        )],
-    )]);
+    let mut grind_stage = stage(
+        "s1",
+        StageKind::Grind,
+        vec![coordinate_step("step-1", 101, 100)],
+    );
+    grind_stage.map_name = "测试地图".into();
+    let plan = plan_with(vec![route("r1", vec![grind_stage])]);
     let mut executor = executor_with(plan, &input, snapshot.clone());
 
     assert_eq!(
@@ -3299,7 +3581,7 @@ fn auto_grinding_confirmed_mid_round_freezes_steps_until_disabled() {
         "r1",
         vec![stage(
             "s1",
-            StageKind::Transfer,
+            StageKind::Grind,
             vec![
                 Step {
                     id: "st1".into(),
@@ -3456,4 +3738,42 @@ fn stage_waits_for_map_transition_after_click_before_pathfinding() {
         ],
         "应等地图真正切换后在新地图上执行步骤目标点击"
     );
+}
+
+#[test]
+fn coordinate_step_does_not_pathfind_on_a_different_map() {
+    let input = RecordingInput::new();
+    let snapshot = ScriptedSnapshot::new(vec![Some((100, 100)); 40]);
+    snapshot.set_map("盟重省");
+    let mut plan = plan_with(vec![route(
+        "r1",
+        vec![stage_on_map_with_steps(
+            "s1",
+            "目标地图",
+            "魔灵大陆",
+            vec![coordinate_step("step-target", 104, 100)],
+        )],
+    )]);
+    plan.map_templates[0].recognition_items.push(RecognitionItemConfig {
+        item: RecognitionItemId::CurrentMap,
+        config: RecognitionConfig::Text(TextRecognition {
+            roi: Rect { x: 0, y: 0, width: 10, height: 10 },
+            parse: TextParseRule::Whole { trim: true, strip_wrapper: None, max_chars: None },
+        }),
+        fallback: FailureFallback::default(),
+    });
+    let mut executor = executor_with(plan, &input, snapshot.clone());
+    for now in (0..1_500).step_by(50) {
+        executor.tick(now, noexcept());
+    }
+    assert!(input.calls().is_empty(), "地图未确认时不得按坐标寻路或点击");
+
+    snapshot.set_map("魔灵大陆");
+    for now in (1_500..4_000).step_by(50) {
+        executor.tick(now, noexcept());
+        if !input.calls().is_empty() {
+            break;
+        }
+    }
+    assert_eq!(input.calls().len(), 1, "切换到目标地图后恢复坐标步骤");
 }

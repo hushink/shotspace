@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use legend_coords::{CoordinateMapper, InternalPoint, MapPoint, ScreenPoint, ViewContext};
 
-use crate::plan::{InputEvent, Point, RECOGNITION_ITEMS, RecognitionItemId, TemplateId};
+use crate::plan::{InputEvent, Point, RECOGNITION_ITEMS, RecognitionItemId, StageId, TemplateId};
 
 use super::command::{ExecutionFeedback, RuntimeCommand};
 use super::instance::InstanceId;
@@ -56,8 +56,14 @@ pub const ACTION_STOP_CONFIRM_MS: i64 = 600;
 pub const ACTION_STOP_TIMEOUT_MS: i64 = 5_000;
 /// 单个传送步骤内最多右键寻路次数，覆盖跨地图长距离（每次仅移动 2 格）。
 pub const MAX_TRANSFER_MOVE_CLICKS: usize = 512;
+/// Limit movement based only on predicted coordinates after OCR stops confirming position.
+pub const MAX_TRANSFER_UNVERIFIED_MOVE_CLICKS: usize = 3;
 /// 人物连续多次未移动（原地不动）后判定寻路被卡住。
 pub const MAX_TRANSFER_STUCK_MOVES: u32 = 10;
+/// 连续真实坐标不变时，先用目标地图的挂机动作清掉围攻角色的怪物。
+const TEMPORARY_GRIND_STUCK_MOVES: u32 = 3;
+const TEMPORARY_GRIND_WAIT_MS: i64 = 5_000;
+const MAX_TEMPORARY_GRIND_CYCLES: u8 = 3;
 /// 绕过大型障碍时允许暂时远离目标；超过此次数仍未刷新最近距离才判定异常。
 pub const MAX_TRANSFER_NO_PROGRESS_MOVES: u32 = 64;
 /// 连续向远离目标方向移动的上限；绕障可以短暂后退，但不能一直走反方向。
@@ -67,9 +73,11 @@ pub const TRANSFER_PROGRESS_LOG_EVERY: usize = 10;
 /// 传送寻路期间单次观测允许的最大坐标跳变（地图格）。
 /// 每次移动最多 2 格，超过该值的 OCR 读数视为误读，继续按推算位置移动。
 pub const TRANSFER_MAX_OBSERVATION_JUMP_TILES: f64 = 4.0;
-/// 连续坐标校正仅在跳变幅度很大（通常为初始坐标严重误读）时启用，
-/// 避免普通 OCR 误读把估算位置带偏。
-pub const TRANSFER_CORRECTION_MIN_JUMP_TILES: f64 = 16.0;
+/// 仅校正小范围累计误差；大幅跳变常是坐标 OCR 漏掉数字，不能作为寻路锚点。
+pub const TRANSFER_CORRECTION_MIN_JUMP_TILES: f64 = 9.0;
+pub const TRANSFER_CORRECTION_MAX_JUMP_TILES: f64 = 12.0;
+/// 远离目标的坐标校正须连续多次读到完全相同的坐标。
+const STABLE_AWAY_JUMP_OBSERVATIONS: u8 = 4;
 /// 点击触发切图后等待新地图识别生效的最长时间（毫秒）。
 pub const STAGE_MAP_WAIT_TIMEOUT_MS: i64 = 5_000;
 /// 等待切图期间重新识别当前地图的轮询间隔（毫秒）。
@@ -231,6 +239,8 @@ struct PendingInput {
     settle_last_position: Option<MapPoint>,
     settle_next_poll_ms: Option<i64>,
     settle_origin_polls: u32,
+    last_verified_position: Option<MapPoint>,
+    last_verified_move_clicks: usize,
     position_recovery: Option<PositionRecovery>,
     last_click_from: Option<MapPoint>,
     last_click_kind: Option<MoveKind>,
@@ -246,11 +256,21 @@ struct PendingInput {
     loop_moves: u32,
     move_clicks: usize,
     stuck_moves: u32,
+    temporary_grind: Option<TemporaryGrind>,
+    temporary_grind_cycles: u8,
     best_target_distance: Option<f64>,
     moves_without_progress: u32,
     moves_away_from_target: u32,
     rejected_away_position: Option<MapPoint>,
     rejected_away_moves: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TemporaryGrind {
+    screen: ScreenPoint,
+    anchor: MapPoint,
+    started_at_ms: i64,
+    next_poll_ms: i64,
 }
 
 /// 人物坐标识别失败时的随机移动恢复状态。
@@ -281,6 +301,11 @@ enum ActionPlan {
 }
 
 enum PendingAction {
+    TemporaryGrindToggle {
+        screen: ScreenPoint,
+        enable: bool,
+        anchor: MapPoint,
+    },
     RightClick {
         screen: ScreenPoint,
         target_marker: Option<ScreenPoint>,
@@ -341,6 +366,7 @@ enum PositionPurpose {
     TransferSettle,
     AwaitStop,
     RecoveryPoll,
+    TemporaryGrind,
 }
 
 /// 等待提交或等待 Ack 的识别作业（每实例单飞）。
@@ -393,6 +419,27 @@ struct PopupWait {
     recovery_attempts: u8,
 }
 
+/// 最近一次确认打开的交互弹窗，供同一环节重试时识别已打开的对话框。
+struct VisiblePopup {
+    stage_id: StageId,
+    map_name: String,
+    signature: FrameSignature,
+    focus: (f64, f64),
+}
+
+impl VisiblePopup {
+    fn matches(&self, stage_id: &StageId, map_name: &str, frame: &FrameSignature) -> bool {
+        self.stage_id == *stage_id
+            && self.map_name == map_name
+            && frame.changed_ratio_near(
+                &self.signature,
+                POPUP_LUMA_DELTA,
+                self.focus.0,
+                self.focus.1,
+            ) < 0.10
+    }
+}
+
 /// 弹窗画面等待轮询结果。
 enum PopupWaitPoll {
     Pending,
@@ -406,6 +453,7 @@ pub struct ExecutionDriver {
     await_stop: Option<StopWait>,
     allow_position_jump: bool,
     position_jump_candidate: Option<MapPoint>,
+    position_jump_candidate_observations: u8,
     retry_position_before_recovery: bool,
     map_transition_pending: bool,
     random_state: u64,
@@ -416,10 +464,17 @@ pub struct ExecutionDriver {
     recognition_epoch: u64,
     popup_baseline: PopupBaselineState,
     popup_wait: Option<PopupWait>,
+    visible_popup: Option<VisiblePopup>,
     current_target: Option<MapPoint>,
 }
 
 impl ExecutionDriver {
+    pub(super) fn is_temporary_grind_recovering(&self) -> bool {
+        self.pending_input.as_ref().is_some_and(|pending| {
+            pending.temporary_grind.is_some() || pending.temporary_grind_cycles > 0
+        })
+    }
+
     /// 绑定共享执行资源。
     pub fn new(services: Arc<ExecutionServices>) -> Self {
         Self::new_with_seed(services, 0x9E37_79B9_7F4A_7C15)
@@ -438,6 +493,7 @@ impl ExecutionDriver {
             await_stop: None,
             allow_position_jump: false,
             position_jump_candidate: None,
+            position_jump_candidate_observations: 0,
             retry_position_before_recovery: false,
             map_transition_pending: false,
             random_state,
@@ -448,6 +504,7 @@ impl ExecutionDriver {
             recognition_epoch: 1,
             popup_baseline: PopupBaselineState::Idle,
             popup_wait: None,
+            visible_popup: None,
             current_target: None,
         }
     }
@@ -514,6 +571,12 @@ impl ExecutionDriver {
                         settle_last_position: None,
                         settle_next_poll_ms: None,
                         settle_origin_polls: 0,
+                        last_verified_position: if world.position_recognized {
+                            world.player_anchor().ok()
+                        } else {
+                            None
+                        },
+                        last_verified_move_clicks: 0,
                         position_recovery: None,
                         last_click_from: None,
                         last_click_kind: None,
@@ -529,6 +592,8 @@ impl ExecutionDriver {
                         loop_moves: 0,
                         move_clicks: 0,
                         stuck_moves: 0,
+                        temporary_grind: None,
+                        temporary_grind_cycles: 0,
                         best_target_distance: None,
                         moves_without_progress: 0,
                         moves_away_from_target: 0,
@@ -553,9 +618,10 @@ impl ExecutionDriver {
         );
         self.pending_input = None;
         self.allow_position_jump = false;
-        self.position_jump_candidate = None;
+        self.clear_position_jump_candidate();
         self.retry_position_before_recovery = false;
         self.map_transition_pending = false;
+        self.visible_popup = None;
         self.invalidate_recognitions();
         if let Ok(mut scheduler) = self.services.scheduler.lock() {
             scheduler.cancel(instance_id, now_ms);
@@ -600,6 +666,7 @@ impl ExecutionDriver {
         }
         self.position_result = None;
         self.refresh_done = None;
+        self.visible_popup = None;
         self.reset_popup_tracking();
     }
 
@@ -1219,6 +1286,20 @@ impl ExecutionDriver {
                         )
                     });
                     if signature.is_popup_visible_from(&wait.baseline, focus) {
+                        if let (Some(progress), Some(focus)) = (world.progress.as_ref(), focus) {
+                            self.visible_popup = Some(VisiblePopup {
+                                stage_id: progress.stage_id.clone(),
+                                map_name: world
+                                    .route
+                                    .stages
+                                    .iter()
+                                    .find(|stage| stage.id == progress.stage_id)
+                                    .map(|stage| stage.map_name.clone())
+                                    .unwrap_or_default(),
+                                signature: signature.clone(),
+                                focus,
+                            });
+                        }
                         dump_popup_debug_frames(&wait.baseline, &signature, waited_ms);
                         logging::info(
                             Some(&world.instance_id),
@@ -1325,7 +1406,10 @@ impl ExecutionDriver {
             }
         };
         // 已确认角色处于自动挂机状态时不再接管键鼠：不移动、不点击、不按键。
-        if world.is_auto_grinding() {
+        if world.is_auto_grinding()
+            && pending.temporary_grind.is_none()
+            && pending.temporary_grind_cycles == 0
+        {
             logging::debug(
                 Some(&world.instance_id),
                 format!("角色处于自动挂机状态，暂缓输入注入 now={now_ms}"),
@@ -1351,15 +1435,27 @@ impl ExecutionDriver {
         } else {
             None
         };
+        if let (Some(baseline), Some(progress), Some(visible)) = (
+            popup_baseline.as_ref().and_then(Option::as_ref),
+            world.progress.as_ref(),
+            self.visible_popup.as_ref(),
+        ) {
+            if visible.matches(&progress.stage_id, &pending.stage_map_name, baseline) {
+                logging::info(
+                    Some(&world.instance_id),
+                    "交互弹窗已打开，跳过重复点击并继续执行弹窗选项",
+                );
+                self.popup_baseline = PopupBaselineState::Idle;
+                self.popup_wait = None;
+                world.set_feedback(ExecutionFeedback::InputDone(Ok(())));
+                return true;
+            }
+        }
 
         let lease = self.acquire_lease(world, now_ms);
         match lease {
             LeaseOutcome::Acquired => {}
             LeaseOutcome::Queued => {
-                logging::debug(
-                    Some(&world.instance_id),
-                    format!("前台租约排队中，等待下一帧 now={now_ms}"),
-                );
                 self.pending_input = Some(pending);
                 return false;
             }
@@ -1387,6 +1483,13 @@ impl ExecutionDriver {
         }).and_then(|()| self.services.input.set_target_window(&world.window_handle));
         let result = match foreground {
             Ok(()) => match &action {
+                PendingAction::TemporaryGrindToggle { screen, enable, .. } => {
+                    logging::info(
+                        Some(&world.instance_id),
+                        format!("寻路受攻击恢复：{}临时挂机，点击 {screen:?}", if *enable { "开启" } else { "关闭" }),
+                    );
+                    self.services.input.click(*screen)
+                }
                 PendingAction::RightClick {
                     screen,
                     target_marker,
@@ -1467,6 +1570,41 @@ impl ExecutionDriver {
 
         let popup_baseline_signature = popup_baseline.flatten();
         match action {
+            PendingAction::TemporaryGrindToggle { screen, enable, anchor } => {
+                if let Err(reason) = result {
+                    world.set_feedback(ExecutionFeedback::InputDone(Err(reason)));
+                    return true;
+                }
+                if enable {
+                    pending.temporary_grind = Some(TemporaryGrind {
+                        screen,
+                        anchor,
+                        started_at_ms: now_ms,
+                        next_poll_ms: now_ms.saturating_add(TRANSFER_SETTLE_POLL_MS),
+                    });
+                    pending.temporary_grind_cycles = pending.temporary_grind_cycles.saturating_add(1);
+                } else {
+                    pending.temporary_grind = None;
+                    pending.last_move_at_ms = None;
+                    pending.settle_last_position = None;
+                    pending.settle_next_poll_ms = None;
+                    pending.settle_origin_polls = 0;
+                    pending.last_click_from = None;
+                    pending.last_click_kind = None;
+                    pending.last_click_predicted = None;
+                    pending.stuck_moves = 0;
+                    pending.tried_waypoints.clear();
+                    pending.blocked_landings.clear();
+                    pending.stuck_anchors.clear();
+                    pending.visited_positions.clear();
+                    pending.detour_side = 0;
+                    pending.detour_heading = None;
+                    pending.detour_forward = None;
+                    pending.detour_forward_moves = 0;
+                }
+                self.pending_input = Some(pending);
+                true
+            }
             PendingAction::RightClick {
                 origin,
                 waypoint,
@@ -1595,7 +1733,7 @@ impl ExecutionDriver {
                     }
                     // 步骤点击可能触发传送/切换地图，允许随后确认到的大坐标跳变。
                     self.allow_position_jump = true;
-                    self.position_jump_candidate = None;
+                    self.clear_position_jump_candidate();
                 } else {
                     self.popup_wait = None;
                 }
@@ -1631,10 +1769,42 @@ impl ExecutionDriver {
         )? {
             return Ok(action);
         }
+        if let Some(recovery) = pending.temporary_grind.as_mut() {
+            if now_ms < recovery.next_poll_ms {
+                return Ok(ActionPlan::Wait);
+            }
+            match self.observe_position_step(world, now_ms, PositionPurpose::TemporaryGrind) {
+                PositionProbe::Pending => return Ok(ActionPlan::Wait),
+                PositionProbe::Ready(observed) => {
+                    recovery.next_poll_ms = now_ms.saturating_add(TRANSFER_SETTLE_POLL_MS);
+                    if let Some(actual) = observed {
+                        pending.last_verified_position = Some(actual);
+                        pending.last_verified_move_clicks = pending.move_clicks;
+                        if map_distance(actual, recovery.anchor) > 0.5 {
+                            world.update_estimated_position(actual);
+                            return Ok(ActionPlan::Execute(PendingAction::TemporaryGrindToggle {
+                                screen: recovery.screen,
+                                enable: false,
+                                anchor: actual,
+                            }));
+                        }
+                    }
+                    if now_ms.saturating_sub(recovery.started_at_ms) >= TEMPORARY_GRIND_WAIT_MS {
+                        // 挂机没有自行挪动时，短暂关闭并尝试新的寻路方向。
+                        return Ok(ActionPlan::Execute(PendingAction::TemporaryGrindToggle {
+                            screen: recovery.screen,
+                            enable: false,
+                            anchor: observed.unwrap_or(recovery.anchor),
+                        }));
+                    }
+                    return Ok(ActionPlan::Wait);
+                }
+            }
+        }
         let uses_fixed_screen_point = pending.is_ui_operation && pending.screen_point.is_some();
         let mut should_recover = !uses_fixed_screen_point
             && pending.click.is_some()
-            && !world.is_auto_grinding()
+            && !world.is_auto_grind_detected()
             && (pending.position_recovery.is_some()
                 || (!world.position_recognized && world.estimated_position.is_none()));
         if should_recover
@@ -1682,7 +1852,7 @@ impl ExecutionDriver {
                 }
                 // 人物停稳判定：至少连续两次识别到相同坐标，再执行下一步操作，
                 // 避免移动中识别模糊导致误判位置或误触发障碍绕行。
-                let observed = match self.observe_position_step(
+                let mut observed = match self.observe_position_step(
                     world,
                     now_ms,
                     PositionPurpose::TransferSettle,
@@ -1690,7 +1860,31 @@ impl ExecutionDriver {
                     PositionProbe::Pending => return Ok(ActionPlan::Wait),
                     PositionProbe::Ready(observed) => observed,
                 };
+                if observed.is_none()
+                    && let Some(candidate) = self.position_jump_candidate
+                    && self.position_jump_candidate_observations >= 3
+                    && pending.last_verified_position.is_some_and(|verified| {
+                        map_distance(verified, candidate) <= 2.0
+                    })
+                {
+                    // A repeated reading near the last verified position means the
+                    // character stayed behind while dead reckoning moved ahead.
+                    logging::info(
+                        Some(&world.instance_id),
+                        format!(
+                            "寻路坐标回到最近确认位置：actual=({},{})，停止按推算位置盲走",
+                            candidate.x, candidate.y
+                        ),
+                    );
+                    self.clear_position_jump_candidate();
+                    world.update_estimated_position(candidate);
+                    world.position_recognized = true;
+                    observed = Some(candidate);
+                }
+                let previous_verified_position = pending.last_verified_position;
                 if observed.is_some() {
+                    pending.last_verified_position = observed;
+                    pending.last_verified_move_clicks = pending.move_clicks;
                     // 目标地图坐标固定；人物移动导致镜头变化时，按最新位置重新投影目标标记。
                     self.mark_transfer_target(world, target);
                 }
@@ -1718,6 +1912,20 @@ impl ExecutionDriver {
                         }
                     }
                     if elapsed >= TRANSFER_SETTLE_TIMEOUT_MS {
+                        if pending.move_clicks.saturating_sub(pending.last_verified_move_clicks)
+                            >= MAX_TRANSFER_UNVERIFIED_MOVE_CLICKS
+                        {
+                            if let Some(verified) = pending.last_verified_position {
+                                world.update_estimated_position(verified);
+                                world.position_recognized = false;
+                            }
+                            return Err(format!(
+                                "传送寻路坐标连续失去确认，停止盲点：最近确认位置 {:?}，目标 ({}, {})",
+                                pending.last_verified_position.map(|point| (point.x, point.y)),
+                                target.x,
+                                target.y
+                            ));
+                        }
                         logging::debug(
                             Some(&world.instance_id),
                             format!(
@@ -1774,7 +1982,23 @@ impl ExecutionDriver {
                                 map_distance(from, actual)
                                     > TRANSFER_MAX_OBSERVATION_JUMP_TILES
                             });
-                            if resynced {
+                            let returned_to_known_area = resynced
+                                && (pending.visited_positions.contains(&(actual.x, actual.y))
+                                    || pending.stuck_anchors.contains(&(actual.x, actual.y))
+                                    || previous_verified_position.is_some_and(|verified| {
+                                        map_distance(verified, actual) <= 2.0
+                                    }));
+                            if returned_to_known_area {
+                                logging::info(
+                                    Some(&world.instance_id),
+                                    format!(
+                                        "人物回到已知受阻区域：actual=({},{})，保留绕障记录并改试其他方向",
+                                        actual.x, actual.y
+                                    ),
+                                );
+                                pending.last_click_from = Some(actual);
+                                resolve_obstacle(pending, actual, target)?;
+                            } else if resynced {
                                 logging::info(
                                     Some(&world.instance_id),
                                     format!(
@@ -1800,6 +2024,13 @@ impl ExecutionDriver {
                                 pending.last_click_predicted = None;
                             } else if pending.last_click_from.is_some() {
                                 resolve_obstacle(pending, actual, target)?;
+                            }
+                            if let Some(screen) = temporary_grind_screen(pending, world, actual, target) {
+                                return Ok(ActionPlan::Execute(PendingAction::TemporaryGrindToggle {
+                                    screen,
+                                    enable: true,
+                                    anchor: actual,
+                                }));
                             }
                             if pending.approach_interaction && pending.move_clicks > 0 {
                                 pending.interaction_action_ready_at_ms = Some(
@@ -1831,7 +2062,25 @@ impl ExecutionDriver {
             let distance = map_distance(anchor, target);
             let approach_distance = TRANSFER_APPROACH_DISTANCE;
             let within_approach = distance.round() <= approach_distance;
-            if !within_approach || !world.position_recognized {
+            // 只有近期真实坐标也在目标附近，才可用推算位置完成最后两格。
+            // 否则 OCR 连续失效时推算位置可能已与人物相差几十格。
+            let near_estimated_target = pending.move_clicks >= 3 && distance <= 2.0;
+            let can_interact_from_estimate = near_estimated_target
+                && pending.last_verified_position.is_some_and(|verified| {
+                    map_distance(verified, target) <= TRANSFER_APPROACH_DISTANCE
+                        && map_distance(verified, anchor) <= TRANSFER_APPROACH_DISTANCE
+                        && pending.move_clicks.saturating_sub(pending.last_verified_move_clicks)
+                            <= 2
+                });
+            if near_estimated_target && !world.position_recognized && !can_interact_from_estimate {
+                return Err(format!(
+                    "推算位置 ({},{}) 已到目标附近，但最近确认坐标 {:?} 过远或过期，停止盲点",
+                    anchor.x,
+                    anchor.y,
+                    pending.last_verified_position.map(|point| (point.x, point.y))
+                ));
+            }
+            if !within_approach || (!world.position_recognized && !can_interact_from_estimate) {
                 if pending.move_clicks >= MAX_TRANSFER_MOVE_CLICKS {
                     return Err(format!(
                         "传送寻路步数过多，已停止：当前位置 ({}, {})，目标 ({}, {})",
@@ -1864,6 +2113,15 @@ impl ExecutionDriver {
                     waypoint,
                     kind,
                 }));
+            }
+            if !world.position_recognized && can_interact_from_estimate {
+                logging::info(
+                    Some(&world.instance_id),
+                    format!(
+                        "传送目标近在两格内，坐标识别暂缺，按推算位置 ({},{}) 尝试交互",
+                        anchor.x, anchor.y
+                    ),
+                );
             }
             if pending.approach_interaction
                 && let Some(ready_at) = pending.interaction_action_ready_at_ms
@@ -1947,11 +2205,11 @@ impl ExecutionDriver {
             return Ok(None);
         }
         let waiting = pending.map_wait_started_at.is_some();
-        let enforce_ui_map = pending.is_ui_operation
+        let enforce_map = (pending.click.is_some() || pending.is_ui_operation)
             && world.plan.map_templates.iter().any(|template| {
                 world.plan.effective_config(&template.id, RecognitionItemId::CurrentMap).is_some()
             });
-        if !awaited_stop && !waiting && !self.map_transition_pending && !enforce_ui_map {
+        if !awaited_stop && !waiting && !self.map_transition_pending && !enforce_map {
             return Ok(None);
         }
         if let Some(next_poll) = pending.map_wait_next_poll_ms
@@ -2018,7 +2276,7 @@ impl ExecutionDriver {
                 pending.map_wait_next_poll_ms = Some(now_ms.saturating_add(STAGE_MAP_WAIT_POLL_MS));
                 return Ok(Some(ActionPlan::Wait));
             }
-            if !enforce_ui_map {
+            if !enforce_map {
                 return Ok(None);
             }
             pending.map_wait_started_at = Some(now_ms);
@@ -2032,18 +2290,27 @@ impl ExecutionDriver {
                 .collect::<String>()
         };
         if normalize(&current) == normalize(required) {
-            logging::debug(
-                Some(&world.instance_id),
-                format!("地图切换确认：map=「{current}」 required=「{required}」 now={now_ms}"),
-            );
+            if waiting || awaited_stop || self.map_transition_pending || pending.map_check_after_stop {
+                logging::debug(
+                    Some(&world.instance_id),
+                    format!("地图切换确认：map=「{current}」 required=「{required}」 now={now_ms}"),
+                );
+            }
             pending.map_wait_started_at = None;
             pending.map_wait_next_poll_ms = None;
             pending.map_check_after_stop = false;
             self.map_transition_pending = false;
+            if self
+                .visible_popup
+                .as_ref()
+                .is_some_and(|popup| normalize(&popup.map_name) != normalize(&current))
+            {
+                self.visible_popup = None;
+            }
             return Ok(None);
         }
         if pending.map_wait_started_at.is_none() {
-            if !awaited_stop && !self.map_transition_pending && !enforce_ui_map {
+            if !awaited_stop && !self.map_transition_pending && !enforce_map {
                 return Ok(None);
             }
             logging::debug(
@@ -2151,7 +2418,7 @@ impl ExecutionDriver {
     ) -> Result<Option<ActionPlan>, String> {
         if pending.click.is_none()
             || (pending.is_ui_operation && pending.screen_point.is_some())
-            || world.is_auto_grinding()
+            || world.is_auto_grind_detected()
         {
             pending.position_recovery = None;
             return Ok(None);
@@ -2316,10 +2583,6 @@ impl ExecutionDriver {
                     return LeaseOutcome::Acquired;
                 }
                 if scheduler.is_queued(instance_id) {
-                    logging::debug(
-                        Some(instance_id),
-                        format!("前台租约仍在排队：now={now_ms}"),
-                    );
                     return LeaseOutcome::Queued;
                 }
                 match scheduler.request(
@@ -2419,6 +2682,22 @@ impl ExecutionDriver {
         PositionProbe::Pending
     }
 
+    fn clear_position_jump_candidate(&mut self) {
+        self.position_jump_candidate = None;
+        self.position_jump_candidate_observations = 0;
+    }
+
+    fn record_position_jump_candidate(&mut self, position: MapPoint) -> u8 {
+        if self.position_jump_candidate == Some(position) {
+            self.position_jump_candidate_observations =
+                self.position_jump_candidate_observations.saturating_add(1);
+        } else {
+            self.position_jump_candidate = Some(position);
+            self.position_jump_candidate_observations = 1;
+        }
+        self.position_jump_candidate_observations
+    }
+
     /// 解析坐标观测快照并按跳变规则更新估算位置；返回观测到的坐标。
     fn resolve_observed_position(
         &mut self,
@@ -2434,6 +2713,7 @@ impl ExecutionDriver {
                 ),
             );
             world.position_recognized = false;
+            self.clear_position_jump_candidate();
             return None;
         };
         if let Ok(baseline) = world.player_anchor()
@@ -2453,11 +2733,11 @@ impl ExecutionDriver {
             );
             // 单次移动最多 2 格；跳变过大通常是 OCR 误读，忽略并保留推算位置。
             // 但步骤点击可能导致传送/切换地图：连续两次识别到同一新坐标时确认为真实位置。
-            // 寻路中若连续读出彼此接近的新坐标（可能初始坐标误读或真实大幅位移），
-            // 也确认为新位置，避免后续有效坐标一直被跳变过滤而越走越偏。
+            // 寻路中只允许有限距离的重定位。OCR 会稳定地把 173 读成 17，
+            // 即使连续多次读到同一错误值，也不能据此向远处反向寻路。
             if self.allow_position_jump {
                 if self.position_jump_candidate == Some(position) {
-                    self.position_jump_candidate = None;
+                    self.clear_position_jump_candidate();
                     self.allow_position_jump = false;
                     world.update_estimated_position(position);
                     world.position_recognized = true;
@@ -2470,26 +2750,38 @@ impl ExecutionDriver {
                     );
                     return Some(position);
                 }
-                self.position_jump_candidate = Some(position);
+                self.record_position_jump_candidate(position);
             } else if let Some(candidate) = self.position_jump_candidate {
+                let stable_observations = self.record_position_jump_candidate(position);
                 let jump = map_distance(baseline, position);
                 let closer_to_target = self.current_target.is_none_or(|target| {
                     let before = map_distance(baseline, target);
                     let after = map_distance(position, target);
                     after < before || after <= TRANSFER_MAX_OBSERVATION_JUMP_TILES
                 });
+                // OCR 偶尔把坐标末尾整段截断，例如实际 23:41 连续读成 23:3。
+                // 多次读到较完整的数字且另一轴基本不变时，允许恢复真实坐标。
+                let restored_truncated_coordinate = stable_observations >= STABLE_AWAY_JUMP_OBSERVATIONS
+                    && ((baseline.x.to_string().len() < position.x.to_string().len()
+                        && baseline.y.abs_diff(position.y) <= 2)
+                        || (baseline.y.to_string().len() < position.y.to_string().len()
+                            && baseline.x.abs_diff(position.x) <= 2));
                 if jump >= TRANSFER_CORRECTION_MIN_JUMP_TILES
-                    && map_distance(candidate, position) <= TRANSFER_MAX_OBSERVATION_JUMP_TILES
-                    && closer_to_target
+                    && ((map_distance(candidate, position) <= TRANSFER_MAX_OBSERVATION_JUMP_TILES
+                        && closer_to_target)
+                        || (jump <= TRANSFER_CORRECTION_MAX_JUMP_TILES
+                            && stable_observations >= STABLE_AWAY_JUMP_OBSERVATIONS)
+                        || (map_distance(candidate, position) <= TRANSFER_MAX_OBSERVATION_JUMP_TILES
+                            && restored_truncated_coordinate))
                 {
-                    self.position_jump_candidate = None;
+                    self.clear_position_jump_candidate();
                     world.update_estimated_position(position);
                     world.position_recognized = true;
                     logging::info(
                         Some(&world.instance_id),
                         format!(
-                            "确认连续坐标校正：新位置 ({},{})，旧候选 ({},{})",
-                            position.x, position.y, candidate.x, candidate.y
+                            "确认连续坐标校正：新位置 ({},{})，旧候选 ({},{})，连续观测={}，接近目标={closer_to_target}",
+                            position.x, position.y, candidate.x, candidate.y, stable_observations
                         ),
                     );
                     return Some(position);
@@ -2503,14 +2795,13 @@ impl ExecutionDriver {
                         ),
                     );
                 }
-                self.position_jump_candidate = Some(position);
             } else {
-                self.position_jump_candidate = Some(position);
+                self.record_position_jump_candidate(position);
             }
             world.position_recognized = false;
             return None;
         }
-        self.position_jump_candidate = None;
+        self.clear_position_jump_candidate();
         world.update_estimated_position(position);
         world.position_recognized = true;
         logging::debug(
@@ -2908,9 +3199,98 @@ fn map_distance(from: MapPoint, to: MapPoint) -> f64 {
     (dx * dx + dy * dy).sqrt()
 }
 
+/// 仅在终点地图、尚未到目标坐标且识别明确为未挂机时复用终点的固定 UI 按钮。
+/// 无法确定按钮或状态时继续原寻路，避免把普通 UI 步骤误当成挂机开关。
+fn temporary_grind_screen(
+    pending: &PendingInput,
+    world: &ExecutionWorld,
+    actual: MapPoint,
+    target: MapPoint,
+) -> Option<ScreenPoint> {
+    if pending.is_ui_operation
+        || pending.stuck_moves < TEMPORARY_GRIND_STUCK_MOVES
+        || pending.temporary_grind_cycles >= MAX_TEMPORARY_GRIND_CYCLES
+        || map_distance(actual, target) <= TRANSFER_APPROACH_DISTANCE
+    {
+        return None;
+    }
+    let final_stage = world.route.stages.last()?;
+    if world.progress.as_ref()?.stage_id != final_stage.id
+        || final_stage.map_name.trim().is_empty()
+        || pending.stage_map_name.trim() != final_stage.map_name.trim()
+    {
+        return None;
+    }
+    let current_map = match world.snapshot.as_ref()?.get(RecognitionItemId::CurrentMap)? {
+        super::recognition::RecognitionResult::Text { value } => value,
+        _ => return None,
+    };
+    let normalized = |value: &str| value.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    if normalized(current_map) != normalized(&final_stage.map_name) {
+        return None;
+    }
+    if !matches!(
+        world.snapshot.as_ref()?.get(RecognitionItemId::AutoGrind),
+        Some(super::recognition::RecognitionResult::Boolean {
+            value: super::recognition::BooleanOutcome::False,
+        })
+    ) {
+        return None;
+    }
+    let eligible = |step: &&crate::plan::Step| {
+        step.is_ui_operation
+            && step.screen_point.is_some()
+            && step.input.as_ref().is_none_or(Vec::is_empty)
+    };
+    let toggle = final_stage
+        .steps
+        .iter()
+        .filter(eligible)
+        .find(|step| step.name.contains("挂机"))
+        .or_else(|| {
+            let mut buttons = final_stage.steps.iter().filter(eligible);
+            let only = buttons.next()?;
+            (final_stage.kind == crate::plan::StageKind::Grind && buttons.next().is_none())
+                .then_some(only)
+        })?;
+    Some(resolve_fixed_screen_point(world, toggle.screen_point?))
+}
+
 #[cfg(test)]
 mod navigation_tests {
     use super::*;
+
+    use image::{Rgba, RgbaImage};
+
+    #[test]
+    fn retry_recognizes_dialog_already_open_in_same_stage() {
+        let mut popup = RgbaImage::from_pixel(640, 480, Rgba([20, 20, 20, 255]));
+        for y in 0..180 {
+            for x in 0..320 {
+                popup.put_pixel(x, y, Rgba([180, 180, 180, 255]));
+            }
+        }
+        let mut animated = popup.clone();
+        for y in 280..440 {
+            for x in 400..600 {
+                animated.put_pixel(x, y, Rgba([240, 240, 240, 255]));
+            }
+        }
+        let stage = StageId("first-floor".into());
+        let visible = VisiblePopup {
+            stage_id: stage.clone(),
+            map_name: "九层妖塔一层".into(),
+            signature: FrameSignature::from_image(&popup),
+            focus: (0.20, 0.18),
+        };
+        assert!(visible.matches(&stage, "九层妖塔一层", &FrameSignature::from_image(&animated)));
+        assert!(!visible.matches(&stage, "九层妖塔二层", &FrameSignature::from_image(&animated)));
+        assert!(!visible.matches(
+            &stage,
+            "九层妖塔一层",
+            &FrameSignature::from_image(&RgbaImage::from_pixel(640, 480, Rgba([20, 20, 20, 255])))
+        ));
+    }
 
     fn pending_navigation() -> PendingInput {
         PendingInput {
@@ -2928,6 +3308,8 @@ mod navigation_tests {
             settle_last_position: None,
             settle_next_poll_ms: None,
             settle_origin_polls: 0,
+            last_verified_position: None,
+            last_verified_move_clicks: 0,
             position_recovery: None,
             last_click_from: None,
             last_click_kind: None,
@@ -2943,6 +3325,8 @@ mod navigation_tests {
             loop_moves: 0,
             move_clicks: 0,
             stuck_moves: 0,
+            temporary_grind: None,
+            temporary_grind_cycles: 0,
             best_target_distance: None,
             moves_without_progress: 0,
             moves_away_from_target: 0,

@@ -6,12 +6,43 @@ import {
   evaluateDraftText,
   ocrBatchRequests,
   resolveTemplateConfig,
+  snapshotTemplateRecognitionItems,
   templateWithConfig,
   withDraftRoi,
 } from '../src/app/templateDraft';
 import { makePlanFixture } from './fixtures/plans';
 
 describe('recognition drafts', () => {
+  test('a blank template does not inherit default recognition rules', () => {
+    const plan = makePlanFixture();
+    const blank = { ...plan.mapTemplates[0], inheritDefault: false, recognitionItems: [] };
+    expect(
+      resolveTemplateConfig(
+        [blank, ...plan.mapTemplates.slice(1)],
+        blank.id,
+        'currentMap',
+      ),
+    ).toBeUndefined();
+  });
+
+  test('a new template copies only its own rules without sharing nested config', () => {
+    const plan = makePlanFixture();
+    const source = plan.mapTemplates[0];
+    const defaults = plan.mapTemplates[2];
+    const override = structuredClone(
+      defaults.recognitionItems.find((item) => item.item === 'hp')!,
+    );
+    override.config.roi.x = 999;
+    source.recognitionItems = [override];
+    source.disabledItems = ['maxHp'];
+
+    const copied = snapshotTemplateRecognitionItems(plan.mapTemplates, source);
+    expect(copied.find((item) => item.item === 'currentMap')).toBeUndefined();
+    expect(copied.find((item) => item.item === 'hp')?.config.roi.x).toBe(999);
+    expect(copied.some((item) => item.item === 'maxHp')).toBe(false);
+    copied.find((item) => item.item === 'hp')!.config.roi.x = 1000;
+    expect(source.recognitionItems[0].config.roi.x).toBe(999);
+  });
   test('leaves optional choices empty for an unconfigured item', () => {
     expect(defaultDraft('number')).toEqual({
       dataType: 'number',
@@ -206,7 +237,7 @@ describe('recognition drafts', () => {
     expect(outcome).toEqual({ ok: false, error: '未找到匹配窗口' });
   });
 
-  test('resolves an item config through the selected template and default', () => {
+  test('resolves an item config only through the selected template', () => {
     const plan = makePlanFixture();
     const defaultTemplate = plan.mapTemplates.find(
       (template) => template.isDefault,

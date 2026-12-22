@@ -76,6 +76,7 @@ impl Plan {
                 id: TemplateId::from("default"),
                 name: "默认模板".into(),
                 is_default: true,
+                inherit_default: true,
                 recognition_items: Vec::new(),
                 disabled_items: Vec::new(),
             }],
@@ -150,21 +151,15 @@ impl Plan {
 
         let default_template = self.default_template();
         let mut template_ids: Vec<TemplateId> = Vec::new();
-        for stage in self
-            .route_plan
-            .routes
-            .iter()
-            .flat_map(|route| &route.stages)
-        {
-            let template_id = match &stage.template_id {
-                Some(template_id) => template_id.clone(),
-                None => default_template
-                    .ok_or(PlanError::DefaultTemplateMissing)?
-                    .id
-                    .clone(),
-            };
-            if !template_ids.contains(&template_id) {
-                template_ids.push(template_id);
+        for route in &self.route_plan.routes {
+            for stage in &route.stages {
+                let template_id = stage.template_id.as_ref()
+                    .or(route.template_id.as_ref())
+                    .or_else(|| default_template.map(|template| &template.id))
+                    .ok_or(PlanError::DefaultTemplateMissing)?;
+                if !template_ids.contains(template_id) {
+                    template_ids.push(template_id.clone());
+                }
             }
         }
         if template_ids.is_empty()
@@ -219,7 +214,7 @@ impl Plan {
             });
         }
 
-        if template.is_default {
+        if template.is_default || !template.inherit_default {
             return None;
         }
 
@@ -240,7 +235,11 @@ impl Plan {
     /// 模板从默认模板继承的识别项数量。
     pub fn inherited_count(&self, template_id: &TemplateId) -> usize {
         match self.template(template_id) {
-            Some(template) if !template.is_default && self.default_template().is_some() => {
+            Some(template)
+                if !template.is_default
+                    && template.inherit_default
+                    && self.default_template().is_some() =>
+            {
                 RECOGNITION_ITEMS
                     .len()
                     .saturating_sub(template.recognition_items.len())
@@ -334,6 +333,7 @@ impl Plan {
             id: new_id.clone(),
             name,
             is_default: false,
+            inherit_default: source.inherit_default,
             recognition_items: source.recognition_items,
             disabled_items: source.disabled_items,
         });
@@ -604,6 +604,7 @@ mod tests {
                     id: default_id,
                     name: "复古通用".into(),
                     is_default: true,
+                    inherit_default: true,
                     recognition_items: vec![
                         text_config(RecognitionItemId::CurrentMap),
                         text_config(RecognitionItemId::CharacterPosition),
@@ -617,6 +618,7 @@ mod tests {
                     id: gom_id,
                     name: "比奇省 · GOM".into(),
                     is_default: false,
+                    inherit_default: true,
                     recognition_items: vec![text_config(RecognitionItemId::CurrentMap)],
                     disabled_items: Vec::new(),
                 },
@@ -956,6 +958,27 @@ mod tests {
 
         assert_eq!(plan.override_count(&gom), 1);
         assert_eq!(plan.inherited_count(&gom), 10);
+    }
+
+    #[test]
+    fn blank_template_does_not_inherit_default_recognition() {
+        let mut plan = sample_plan();
+        let gom = TemplateId::from("tpl-gom");
+        let template = plan
+            .map_templates
+            .iter_mut()
+            .find(|template| template.id == gom)
+            .unwrap();
+        template.inherit_default = false;
+
+        assert!(plan
+            .effective_config(&gom, RecognitionItemId::Hp)
+            .is_none());
+        assert!(plan
+            .effective_config(&gom, RecognitionItemId::CurrentMap)
+            .is_some());
+        assert_eq!(plan.inherited_count(&gom), 0);
+        assert!(!plan.template_readiness(&gom).is_ready());
     }
 
     #[test]

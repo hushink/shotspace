@@ -1380,6 +1380,7 @@ mod tests {
             id: TemplateId::from("tpl-gom"),
             name: "蜈蚣洞".into(),
             is_default: false,
+            inherit_default: true,
             recognition_items: Vec::new(),
             disabled_items: vec![RecognitionItemId::AutoLoot],
         });
@@ -1529,6 +1530,7 @@ mod tests {
             id: TemplateId::from("tpl-gom"),
             name: "蜈蚣洞".into(),
             is_default: false,
+            inherit_default: true,
             recognition_items: vec![number_config(
                 RecognitionItemId::Hp,
                 rect(0, 100, 100, 50),

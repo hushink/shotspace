@@ -18,6 +18,8 @@ pub struct Model {
     pub name: String,
     /// 是否为默认模板。
     pub is_default: bool,
+    /// 是否继承方案默认模板。
+    pub inherit_default: bool,
     /// 模板顺序。
     pub position: i64,
     /// 识别项配置（JSON 数组）。

@@ -7,7 +7,7 @@ use tauri::State;
 use crate::db::Database;
 use crate::license::LicenseStore;
 use crate::ocr::OcrPool;
-use crate::plan::{Plan, RecognitionConfig, RecognitionItemId, Rect, TemplateId, parse_value};
+use crate::plan::{Plan, RecognitionConfig, RecognitionItemId, Rect, TemplateId, WindowBinding, parse_value};
 use crate::recognition::PlayerCoordinateProcessor;
 use crate::recognition_cache::RecognitionCache;
 use crate::roi_pipeline::{self, OcrRecognizer, RoiSpec, RoiTask};
@@ -27,14 +27,17 @@ pub struct StepCoordinateResult {
 pub async fn scan_plan_windows(
     db: State<'_, Database>,
     id: String,
+    window_binding: Option<WindowBinding>,
 ) -> Result<WindowScanResult, String> {
     let plan = db
         .load_plan(&id)
         .await
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "方案不存在".to_string())?;
+    let binding = window_binding.unwrap_or(plan.window_binding);
+    binding.validate().map_err(|error| error.to_string())?;
     let result =
-        tauri::async_runtime::spawn_blocking(move || window_scan::scan(&plan.window_binding))
+        tauri::async_runtime::spawn_blocking(move || window_scan::scan(&binding))
             .await
             .map_err(|error| error.to_string())?;
     if let Some(window) = result.matched.iter().find(|window| !window.minimized) {
@@ -48,6 +51,7 @@ pub async fn focus_matched_window(
     db: State<'_, Database>,
     license: State<'_, LicenseStore>,
     id: String,
+    window_binding: Option<WindowBinding>,
 ) -> Result<Option<WindowTarget>, String> {
     license.require_active()?;
     let plan = db
@@ -55,8 +59,10 @@ pub async fn focus_matched_window(
         .await
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "方案不存在".to_string())?;
+    let binding = window_binding.unwrap_or(plan.window_binding);
+    binding.validate().map_err(|error| error.to_string())?;
     let target = tauri::async_runtime::spawn_blocking(move || {
-        window_scan::focus_first_matched(&plan.window_binding)
+        window_scan::focus_first_matched(&binding)
     })
     .await
     .map_err(|error| error.to_string())?;
@@ -348,6 +354,7 @@ mod tests {
             id: TemplateId::from("other"),
             name: "其他模板".into(),
             is_default: false,
+            inherit_default: true,
             recognition_items: Vec::new(),
             disabled_items: Vec::new(),
         });

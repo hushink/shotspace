@@ -31,7 +31,7 @@ pub enum PlanError {
     DuplicateDisabledItem(RecognitionItemId),
     #[error("默认模板不能禁用识别项")]
     DefaultTemplateCannotDisable,
-    #[error("默认地图模板不存在")]
+    #[error("路线尚未选择地图模板")]
     DefaultTemplateMissing,
     #[error("只能有一个默认地图模板")]
     MultipleDefaultTemplates,

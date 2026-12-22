@@ -151,14 +151,13 @@ export function PlanDialog({
     matchRules: true,
   });
   const [selectedTemplateIds, setSelectedTemplateIds] = useState<string[]>(() => {
-    const defaultTemplate = templates.find((item) => item.isDefault) ?? templates[0];
-    return defaultTemplate ? [defaultTemplate.id] : [];
+    return templates[0] ? [templates[0].id] : [];
   });
   useEffect(() => {
     if (mode !== 'new' || templates.length === 0) return;
     setSelectedTemplateIds((current) => current.length > 0
       ? current
-      : [(templates.find((item) => item.isDefault) ?? templates[0]).id]);
+      : [templates[0].id]);
   }, [mode, templates]);
   const title =
     mode === 'new'
@@ -345,7 +344,7 @@ export function PlanDialog({
           {mode === 'new' ? (
             <Box>
               <Text fontSize="11px" color="textMain" mb="7px">选择地图模板</Text>
-              <Text fontSize="9.5px" color="textFaint" mb="8px">首个选中的模板作为本方案默认模板；以后可调整。</Text>
+              <Text fontSize="9.5px" color="textFaint" mb="8px">可选择多个地图模板，创建路线时再指定该路线使用的模板。</Text>
               <Flex direction="column" gap="5px" maxH="155px" overflowY="auto">
                 {templates.map((template) => {
                   const selected = selectedTemplateIds.includes(template.id);
@@ -783,11 +782,6 @@ export function TemplateMenu({
                       >
                         地图模板 · {template.name}
                       </Text>
-                      {template.isDefault ? (
-                        <Text fontSize="8px" color="textFaint" flexShrink={0}>
-                          默认
-                        </Text>
-                      ) : null}
                     </chakra.button>
                   );
                 })
@@ -941,12 +935,11 @@ export function StageDialog({
   const inputRecordingRef = useRef(false);
   const previousHeldRef = useRef<string[]>([]);
   const recordedMouseButtonsRef = useRef<Set<number>>(new Set());
-  const defaultTemplate = templates?.find((template) => template.isDefault);
   const initialTemplate = routeTemplateId || (stage?.templateId
     ? templates?.some((template) => template.id === stage.templateId)
       ? stage.templateId
-      : (defaultTemplate?.id ?? '')
-    : (defaultTemplate?.id ?? ''));
+      : ''
+    : '');
   const [name, setName] = useState(stage?.name ?? '新环节');
   const nameEditedRef = useRef(false);
   const [kind, setKind] = useState<StageKind>(stage?.kind ?? 'transfer');

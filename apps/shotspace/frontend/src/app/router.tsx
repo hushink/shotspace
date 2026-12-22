@@ -174,7 +174,11 @@ function LicenseRoute({ variant }: { variant: 'lock' | 'grace' | 'change' }) {
 function IndexRoute() {
   const { activated, authorizationReady, licenseStatus } = useAppState();
   if (isTauriWindow() && !authorizationReady) {
-    return <Flex width="full" align="center" justify="center" color="textSub">正在读取授权状态…</Flex>;
+    return (
+      <Flex width="full" align="center" justify="center" color="textSub">
+        正在读取授权状态…
+      </Flex>
+    );
   }
   if (isTauriWindow() && licenseStatus?.mode === 'grace') {
     return <LicenseRoute variant="grace" />;
@@ -205,7 +209,9 @@ function PlanRoute() {
       planId={planId}
       section={section}
       onSectionChange={(next) => navigate({ to: `/plans/${planId}/${next}` })}
-      onPlanSelect={(nextId) => navigate({ to: `/plans/${nextId}/${section}` })}
+      onPlanSelect={(nextId, nextSection) =>
+        navigate({ to: `/plans/${nextId}/${nextSection ?? section}` })
+      }
     />
   );
 }

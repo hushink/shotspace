@@ -1,4 +1,4 @@
-//! Windows 输入后端。设计参考 winput 的消息 / HID 分层；默认保留原 SendInput 行为。
+//! Windows 输入后端。设计参考 winput 的消息 / HID 分层；默认使用可定向到后台窗口的消息输入。
 //! 消息后端只向指定窗口投递消息；HID 后端依赖已安装的 Interception 驱动。
 
 mod interception;
@@ -26,7 +26,7 @@ use super::adapters::{
 use super::driver::InputDriver;
 use super::logging;
 
-/// `SHOTSPACE_INPUT_BACKEND=auto|sendinput|message|hid`；自动模式优先尝试 HID。
+/// `SHOTSPACE_INPUT_BACKEND=message|auto|sendinput|hid`；默认 SendInput，自动模式优先尝试 HID。
 pub struct WindowsInputDriver {
     inner: Box<dyn InputDriver>,
     foreground_required: bool,
@@ -35,19 +35,19 @@ pub struct WindowsInputDriver {
 impl WindowsInputDriver {
     pub fn from_environment() -> Result<Self, String> {
         let selected = std::env::var("SHOTSPACE_INPUT_BACKEND")
-            .unwrap_or_else(|_| "auto".to_string())
+            .unwrap_or_else(|_| "sendinput".to_string())
             .trim()
             .to_ascii_lowercase();
         let (inner, foreground_required, active): (Box<dyn InputDriver>, bool, &str) =
             match selected.as_str() {
-                "" | "auto" => match interception::InterceptionInputDriver::new() {
+                "auto" => match interception::InterceptionInputDriver::new() {
                     Ok(driver) => (Box::new(driver), true, "hid"),
                     Err(reason) => {
                         logging::info(None, format!("HID 后端不可用，使用 SendInput：{reason}"));
                         (Box::new(EnigoInputDriver::new()?), true, "sendinput")
                     }
                 },
-                "sendinput" => (Box::new(EnigoInputDriver::new()?), true, "sendinput"),
+                "" | "sendinput" => (Box::new(EnigoInputDriver::new()?), true, "sendinput"),
                 "message" => (Box::new(MessageInputDriver::default()), false, "message"),
                 "hid" => (
                     Box::new(interception::InterceptionInputDriver::new()?),
@@ -391,6 +391,7 @@ mod tests {
 
     #[test]
     fn message_backend_posts_to_a_hidden_target_window() {
+        use windows::Win32::Graphics::Gdi::ClientToScreen;
         use windows::Win32::UI::WindowsAndMessaging::{
             CreateWindowExW, DestroyWindow, MSG, PM_REMOVE, PeekMessageW, WINDOW_EX_STYLE,
             WINDOW_STYLE,
@@ -419,13 +420,27 @@ mod tests {
             .set_target_window(&format!("0x{:x}", hwnd.0 as usize))
             .unwrap();
         driver.key("F2", true).unwrap();
+        let mut click_point = POINT { x: 10, y: 20 };
+        assert!(unsafe { ClientToScreen(hwnd, &mut click_point) }.as_bool());
+        driver
+            .click(ScreenPoint {
+                x: click_point.x,
+                y: click_point.y,
+            })
+            .unwrap();
         let mut message = MSG::default();
-        let mut found = false;
+        let mut found_key = false;
+        let mut found_down = false;
+        let mut found_up = false;
         while unsafe { PeekMessageW(&mut message, Some(hwnd), 0, 0, PM_REMOVE) }.as_bool() {
-            found |= message.message == WM_KEYDOWN && message.wParam.0 == 0x71;
+            found_key |= message.message == WM_KEYDOWN && message.wParam.0 == 0x71;
+            found_down |=
+                message.message == WM_LBUTTONDOWN && message.lParam.0 == ((20 << 16) | 10);
+            found_up |= message.message == WM_LBUTTONUP && message.lParam.0 == ((20 << 16) | 10);
         }
         driver.release_all().unwrap();
         unsafe { DestroyWindow(hwnd) }.unwrap();
-        assert!(found, "后台目标窗口应收到 F2 按下消息");
+        assert!(found_key, "后台目标窗口应收到 F2 按下消息");
+        assert!(found_down && found_up, "后台目标窗口应收到点击及客户区坐标");
     }
 }

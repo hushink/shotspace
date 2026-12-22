@@ -202,7 +202,7 @@ export function makePlanFixture(id = PRIMARY_PLAN_ID, name = '主号日常'): Pl
         id: 'tpl-fugu',
         name: '复古通用',
         isDefault: false,
-        recognitionItems: [],
+        recognitionItems: defaultTemplate().recognitionItems,
         disabledItems: [],
       },
       {
@@ -312,20 +312,39 @@ export function installMockInvoke(invoke: MockInvoke) {
 }
 
 export function createMockInvoke(initialPlans: Plan[] = defaultPlans()) {
+  let licenseActive = false;
   const plans = new Map<string, Plan>(
     initialPlans.map((plan) => [plan.id, clone(plan)]),
   );
   const globalTemplates = new Map<string, MapTemplate>(
-    initialPlans.flatMap((plan) => plan.mapTemplates).map((template) => [
-      template.id,
-      clone(template),
-    ]),
+    initialPlans
+      .flatMap((plan) => plan.mapTemplates)
+      .map((template) => [template.id, clone(template)]),
   );
 
   return async (command: string, args: Record<string, unknown> = {}) => {
     const planId = String(args.id ?? '');
     const plan = plans.get(planId);
     switch (command) {
+      case 'license_status':
+        return {
+          mode: licenseActive ? 'active' : 'locked',
+          plan: licenseActive ? 'basic' : null,
+          windows: licenseActive ? 1 : 0,
+          expiresOn: licenseActive ? '2099-12-31' : null,
+          daysLeft: licenseActive ? 999 : 0,
+          machineCode: 'TEST-MACHINE',
+        };
+      case 'license_activate':
+        licenseActive = true;
+        return {
+          mode: 'active',
+          plan: 'basic',
+          windows: 1,
+          expiresOn: '2099-12-31',
+          daysLeft: 999,
+          machineCode: 'TEST-MACHINE',
+        };
       case 'load_plan_library':
         return { plans: clone([...plans.values()]) };
       case 'load_plan':
@@ -337,7 +356,9 @@ export function createMockInvoke(initialPlans: Plan[] = defaultPlans()) {
         globalTemplates.set(template.id, template);
         for (const item of plans.values()) {
           item.mapTemplates = item.mapTemplates.map((selected) =>
-            selected.id === template.id ? { ...template, isDefault: selected.isDefault } : selected,
+            selected.id === template.id
+              ? { ...template, isDefault: selected.isDefault }
+              : selected,
           );
         }
         return null;
@@ -351,7 +372,9 @@ export function createMockInvoke(initialPlans: Plan[] = defaultPlans()) {
           created.mapTemplates = selected
             .map((id, index) => {
               const template = globalTemplates.get(id);
-              return template ? { ...clone(template), isDefault: index === 0 } : null;
+              return template
+                ? { ...clone(template), isDefault: index === 0 }
+                : null;
             })
             .filter((template): template is MapTemplate => template !== null);
         }
@@ -446,7 +469,10 @@ export function createMockInvoke(initialPlans: Plan[] = defaultPlans()) {
       }
       case 'focus_matched_window': {
         if (!plan) throw new Error('方案不存在');
-        if (plan.windowBinding.matchRules.groups.length === 0) return null;
+        const binding =
+          (args.windowBinding as WindowBinding | undefined) ??
+          plan.windowBinding;
+        if (binding.matchRules.groups.length === 0) return null;
         return {
           handle: '0xB013',
           x: 120,
@@ -459,11 +485,13 @@ export function createMockInvoke(initialPlans: Plan[] = defaultPlans()) {
       }
       case 'scan_plan_windows': {
         if (!plan) throw new Error('方案不存在');
-        if (plan.windowBinding.matchRules.groups.length === 0) {
+        const binding =
+          (args.windowBinding as WindowBinding | undefined) ??
+          plan.windowBinding;
+        if (binding.matchRules.groups.length === 0) {
           return { scanned: 5, matched: [], elapsedMs: 18 };
         }
-        const groupName =
-          plan.windowBinding.matchRules.groups[0]?.name ?? '主窗口';
+        const groupName = binding.matchRules.groups[0]?.name ?? '主窗口';
         const candidates = [
           {
             fingerprint: '8C4A2F71',

@@ -26,7 +26,11 @@ import {
 } from 'lucide-react';
 import { Fragment, useEffect, useState } from 'react';
 import { planApi } from '../../app/planApi';
-import { globalTemplatesQuery, planLibraryQuery, planQuery } from '../../app/planQueries';
+import {
+  globalTemplatesQuery,
+  planLibraryQuery,
+  planQuery,
+} from '../../app/planQueries';
 import type {
   MatchCondition,
   MatchField,
@@ -319,11 +323,18 @@ function PlanSwitch({
             color={prominent && value ? 'gold' : 'textFaint'}
             whiteSpace="nowrap"
           >
-            {prominent ? (value ? '已启用 · 参与运行' : '已关闭 · 不参与运行') : hint}
+            {prominent
+              ? value
+                ? '已启用 · 参与运行'
+                : '已关闭 · 不参与运行'
+              : hint}
           </Text>
         )}
       </Flex>
-      <Box transform={prominent ? 'scale(1.3)' : undefined} transformOrigin="center">
+      <Box
+        transform={prominent ? 'scale(1.3)' : undefined}
+        transformOrigin="center"
+      >
         <Switch
           checked={value}
           onChange={(next) => {
@@ -375,30 +386,43 @@ function PlanSidebar({
       >
         方案库
       </Text>
-      <Flex align="center" justify="space-between" gap="4px" height="20px">
+      <Flex
+        align="center"
+        justify="space-between"
+        gap="4px"
+        height={{ base: '32px', lg: '46px' }}
+      >
         <Flex align="center" gap="8px">
           <GoldRule height="13px" />
           <Text fontSize="13.5px" color="textMain" lineHeight="20px">
             方案
           </Text>
         </Flex>
-        <Flex align="center" gap="12px">
-          <chakra.button
-            type="button"
-            aria-label="新建方案"
-            display={{ base: 'inline-flex', lg: 'none' }}
-            alignItems="center"
-            gap="5px"
-            color="gold"
-            fontSize="10.5px"
-            onClick={onNew}
-          >
-            <Plus size={10} /> 新建
-          </chakra.button>
-          <MonoText fontSize="10.5px" color="gold">
-            {String(plans.length).padStart(2, '0')}
-          </MonoText>
-        </Flex>
+        <chakra.button
+          type="button"
+          aria-label="新建方案"
+          display="inline-flex"
+          alignItems="center"
+          justifyContent="center"
+          gap="8px"
+          height={{ base: '32px', lg: '46px' }}
+          px={{ base: '8px', lg: '14px' }}
+          flexShrink={0}
+          bg="goldWash"
+          borderWidth="1px"
+          borderColor="gold"
+          borderRadius="3px"
+          color="gold"
+          fontSize={{ base: '11px', lg: '13px' }}
+          fontWeight="700"
+          boxShadow="0 0 0 2px rgba(203, 161, 88, 0.15), 0 8px 18px rgba(0, 0, 0, 0.2)"
+          cursor="pointer"
+          _hover={{ bg: 'panelHi', borderColor: 'gold' }}
+          onClick={onNew}
+        >
+          <Plus size={17} strokeWidth={3} />
+          新建方案
+        </chakra.button>
       </Flex>
       <Text
         fontSize="9.5px"
@@ -478,25 +502,6 @@ function PlanSidebar({
             </PlanCardButton>
           );
         })}
-        <chakra.button
-          type="button"
-          display={{ base: 'none', lg: 'flex' }}
-          alignItems="center"
-          gap="8px"
-          width="264px"
-          height="33px"
-          px="12px"
-          color="gold"
-          borderWidth="1px"
-          borderColor="line"
-          borderRadius="1px"
-          cursor="pointer"
-          _hover={{ bg: 'panel' }}
-          onClick={onNew}
-        >
-          <Plus size={10} />
-          <Text fontSize="10.5px">新建方案</Text>
-        </chakra.button>
       </Flex>
 
       <Box flex="1" display={{ base: 'none', lg: 'block' }} />
@@ -658,6 +663,7 @@ function BindingSection({
     0,
   );
   const matched = scanData?.matched ?? [];
+  const targetWindow = matched.find((candidate) => !candidate.minimized);
   const rotation = plan.routePlan?.rotation ?? {
     mode: 'sequential' as const,
     loopForever: true,
@@ -884,10 +890,12 @@ function BindingSection({
           >
             <GoldRule height="12px" />
             <Text fontSize="13px" color="textMain" whiteSpace="nowrap">
-              候选窗口
+              已识别的候选窗口
             </Text>
-            <Text fontSize="10px" color="textFaint" whiteSpace="nowrap">
-              {matched.length} 个命中窗口 · 仅用于绑定配置预览
+            <Text fontSize="10px" color="textFaint" truncate>
+              {targetWindow
+                ? `运行目标：${targetWindow.title} · ${matched.length} 个命中`
+                : `${matched.length} 个命中窗口 · 暂无运行目标`}
             </Text>
             <Box flex="1" />
             <MonoText
@@ -1135,7 +1143,7 @@ function BindingSection({
             <Flex align="center" gap="8px">
               <RouteIcon size={16} color="#C8A469" />
               <Text fontSize="15px" fontWeight="700" color="gold">
-              路线间轮转
+                路线间轮转
               </Text>
             </Flex>
             <Text fontSize="9px" color="textFaint">
@@ -2339,8 +2347,12 @@ function RoutesSection({
             ) : (
               routeRows.map((route, routeIndex) => {
                 const collapsed = collapsedRoutes.has(route.id);
-                const routeTemplateId = routes[routeIndex].templateId ?? routes[routeIndex].stages[0]?.templateId;
-                const routeTemplateName = availableTemplates.find((item) => item.id === routeTemplateId)?.name ?? '尚未选择';
+                const routeTemplateId =
+                  routes[routeIndex].templateId ??
+                  routes[routeIndex].stages[0]?.templateId;
+                const routeTemplateName =
+                  availableTemplates.find((item) => item.id === routeTemplateId)
+                    ?.name ?? '尚未选择';
                 return (
                   <Box key={route.id}>
                     <Flex
@@ -2356,13 +2368,20 @@ function RoutesSection({
                       <Text fontSize="10px" color="goldDim" whiteSpace="nowrap">
                         {route.name} · 当前路线使用的地图模板
                       </Text>
-                      <Text fontSize="14px" fontWeight="700" color="gold" truncate>
+                      <Text
+                        fontSize="14px"
+                        fontWeight="700"
+                        color="gold"
+                        truncate
+                      >
                         {routeTemplateName}
                       </Text>
                       <Box flex="1" />
                       <KButton
                         size="sm"
-                        onClick={() => setRouteDialog({ mode: 'edit', route, routeIndex })}
+                        onClick={() =>
+                          setRouteDialog({ mode: 'edit', route, routeIndex })
+                        }
                       >
                         更换地图模板
                       </KButton>
@@ -2712,7 +2731,12 @@ function RoutesSection({
           mode={routeDialog.mode}
           route={routeDialog.route}
           templates={availableTemplates}
-          templateId={routeDialog.routeIndex !== undefined ? routes[routeDialog.routeIndex]?.templateId ?? routes[routeDialog.routeIndex]?.stages[0]?.templateId : null}
+          templateId={
+            routeDialog.routeIndex !== undefined
+              ? (routes[routeDialog.routeIndex]?.templateId ??
+                routes[routeDialog.routeIndex]?.stages[0]?.templateId)
+              : null
+          }
           onClose={() => setRouteDialog(null)}
           onConfirm={({ name, enabled, templateId, start, end }) => {
             const hasWindow = Boolean(start.trim() || end.trim());
@@ -2726,8 +2750,17 @@ function RoutesSection({
                 ? routes[routeDialog.routeIndex]
                 : undefined;
             const nextRoute: Route = existing
-              ? { ...existing, name, enabled, templateId, timeWindow,
-                  stages: existing.stages.map((stage) => ({ ...stage, templateId })) }
+              ? {
+                  ...existing,
+                  name,
+                  enabled,
+                  templateId,
+                  timeWindow,
+                  stages: existing.stages.map((stage) => ({
+                    ...stage,
+                    templateId,
+                  })),
+                }
               : {
                   id: `route-${Date.now().toString(36)}`,
                   name,
@@ -2751,12 +2784,16 @@ function RoutesSection({
           stage={stageDialog.stage}
           planId={plan.id}
           templates={availableTemplates}
-          routeTemplateId={routes[stageDialog.routeIndex]?.templateId ?? routes[stageDialog.routeIndex]?.stages[0]?.templateId}
+          routeTemplateId={
+            routes[stageDialog.routeIndex]?.templateId ??
+            routes[stageDialog.routeIndex]?.stages[0]?.templateId
+          }
           onClose={() => setStageDialog(null)}
           onConfirm={({ name, kind, map, steps }) => {
             const route = routes[stageDialog.routeIndex];
             if (!route) return;
-            const templateId = route.templateId ?? route.stages[0]?.templateId ?? null;
+            const templateId =
+              route.templateId ?? route.stages[0]?.templateId ?? null;
             const existing = stageDialog.stage;
             const nextStage: Stage = existing
               ? {
@@ -2889,7 +2926,7 @@ export function PlanPage({
   planId?: string;
   section: PlanSection;
   onSectionChange: (section: PlanSection) => void;
-  onPlanSelect?: (planId: string) => void;
+  onPlanSelect?: (planId: string, section?: PlanSection) => void;
 }) {
   const { pushToast } = useToast();
   const queryClient = useQueryClient();
@@ -2925,7 +2962,11 @@ export function PlanPage({
   const activePlanId = plans.some((plan) => plan.id === selectedPlan)
     ? selectedPlan
     : plans[0]?.id;
-  const { data: plan, isError: isPlanError, error: planError } = useQuery(planQuery(activePlanId));
+  const {
+    data: plan,
+    isError: isPlanError,
+    error: planError,
+  } = useQuery(planQuery(activePlanId));
   const scanQuery = useQuery({
     queryKey: ['plans', activePlanId, 'windows'],
     queryFn: () =>
@@ -2963,6 +3004,26 @@ export function PlanPage({
     }
   };
   const toastError = (message: string) => pushToast(message, { tone: 'red' });
+
+  const navigateSection = (next: PlanSection) => {
+    if (next === 'routes' && !plan?.windowBinding.matchRules.groups.length) {
+      pushToast('请先绑定方案窗口，再配置进图路线', { tone: 'red' });
+      onSectionChange('binding');
+      return;
+    }
+    onSectionChange(next);
+  };
+
+  useEffect(() => {
+    if (
+      section === 'routes' &&
+      plan &&
+      plan.id === activePlanId &&
+      !plan.windowBinding.matchRules.groups.length
+    ) {
+      onSectionChange('binding');
+    }
+  }, [activePlanId, onSectionChange, plan, section]);
 
   const rules = section === 'rules';
 
@@ -3007,7 +3068,7 @@ export function PlanPage({
       );
       if (created) {
         setSelectedPlan(id);
-        onPlanSelect?.(id);
+        onPlanSelect?.(id, 'binding');
       }
       return;
     }
@@ -3132,9 +3193,16 @@ export function PlanPage({
   }
   if (isPlanError) {
     return (
-      <Flex flex="1" align="center" justify="center" direction="column" gap="10px">
+      <Flex
+        flex="1"
+        align="center"
+        justify="center"
+        direction="column"
+        gap="10px"
+      >
         <Text fontSize="12px" color="red">
-          方案加载失败：{planError instanceof Error ? planError.message : String(planError)}
+          方案加载失败：
+          {planError instanceof Error ? planError.message : String(planError)}
         </Text>
         <KButton size="sm" onClick={() => void refresh()}>
           重试
@@ -3226,11 +3294,11 @@ export function PlanPage({
         >
           {rules ? (
             <RulesSection
-              onBack={() => onSectionChange('binding')}
-              onNavigate={onSectionChange}
+              onBack={() => navigateSection('binding')}
+              onNavigate={navigateSection}
             />
           ) : section === 'routes' ? (
-            <RoutesSection onSectionChange={onSectionChange} />
+            <RoutesSection onSectionChange={navigateSection} />
           ) : (
             <>
               <PageHeader
@@ -3263,14 +3331,14 @@ export function PlanPage({
                         <KButton
                           size="lg"
                           display={{ base: 'none', lg: 'inline-flex' }}
-                          onClick={() => onSectionChange('rules')}
+                          onClick={() => navigateSection('rules')}
                         >
                           匹配规则 →
                         </KButton>
                         <KButton
                           size="lg"
                           display={{ base: 'none', lg: 'inline-flex' }}
-                          onClick={() => onSectionChange('routes')}
+                          onClick={() => navigateSection('routes')}
                         >
                           进图方案 →
                         </KButton>
@@ -3289,13 +3357,13 @@ export function PlanPage({
               />
               <PlanTabs
                 active={section}
-                onChange={onSectionChange}
+                onChange={navigateSection}
                 hint={meta.hint}
               />
               <Flex direction="column" flex="1" minH="0">
                 {section === 'binding' ? (
                   <BindingSection
-                    onNavigate={onSectionChange}
+                    onNavigate={navigateSection}
                     scanData={scanQuery.data ?? undefined}
                     scanLoading={scanQuery.isPending}
                     scanError={

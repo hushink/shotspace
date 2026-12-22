@@ -72,6 +72,11 @@ fn plan_has_map_recognition(plan: &Plan) -> bool {
     });
     default_has
         || plan.route_plan.routes.iter().any(|route| {
+            if route.template_id.as_ref().is_some_and(|id|
+                plan.effective_config(id, RecognitionItemId::CurrentMap).is_some()
+            ) {
+                return true;
+            }
             route.stages.iter().any(|stage| {
                 let Some(template_id) = &stage.template_id else {
                     return false;
@@ -113,7 +118,7 @@ fn compile_route_branch(
                 let node = StepNode::new(
                     stage.id.clone(),
                     stage.map_name.clone(),
-                    stage.template_id.clone(),
+                    stage.template_id.clone().or_else(|| route.template_id.clone()),
                     u32::try_from(index).unwrap_or(u32::MAX),
                     step.clone(),
                     max_attempts_u32,

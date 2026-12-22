@@ -8,7 +8,7 @@ use std::sync::Arc;
 use legend_coords::MapPoint;
 use serde::{Deserialize, Serialize};
 
-use crate::plan::{Plan, RecognitionItemId, Route, RouteId, StageId, TemplateId};
+use crate::plan::{Plan, RecognitionItemId, Route, RouteId, StageId, StageKind, TemplateId};
 
 use super::command::{ExecutionFeedback, RuntimeCommand};
 use super::event::{RuntimeEvent, RuntimeEventKind};
@@ -129,8 +129,37 @@ impl ExecutionWorld {
         }
     }
 
-    /// 当前是否处于游戏自动挂机状态（自动挂机识别为真）。
-    pub fn is_auto_grinding(&self) -> bool {
+    /// 自动挂机保护只作用于已经到达的路线终点。进图环节即使识别项
+    /// 误报为真，也必须继续寻路，否则会永远停在路线第一步。
+    pub fn auto_grind_guard_relevant(&self) -> bool {
+        let Some(progress) = &self.progress else {
+            return false;
+        };
+        let Some(target) = self.route.stages.last() else {
+            return false;
+        };
+        if progress.stage_id != target.id
+            || !(target.kind == StageKind::Grind
+                || target.steps.iter().any(|step| step.is_ui_operation))
+        {
+            return false;
+        }
+        let Some(RecognitionResult::Text { value: current_map }) = self
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.get(RecognitionItemId::CurrentMap))
+        else {
+            return false;
+        };
+        let normalized = |map: &str| -> String {
+            map.chars().filter(|ch| !ch.is_whitespace()).collect()
+        };
+        !target.map_name.trim().is_empty()
+            && normalized(current_map) == normalized(&target.map_name)
+    }
+
+    /// 只读取识别项；坐标丢失时据此避免在可能挂机的角色周围随机移动。
+    pub fn is_auto_grind_detected(&self) -> bool {
         matches!(
             self.snapshot
                 .as_ref()
@@ -139,6 +168,11 @@ impl ExecutionWorld {
                 value: BooleanOutcome::True
             })
         )
+    }
+
+    /// 到达终点并确认处于游戏自动挂机状态时，暂停键鼠接管。
+    pub fn is_auto_grinding(&self) -> bool {
+        self.auto_grind_guard_relevant() && self.is_auto_grind_detected()
     }
 
     /// 写入识别快照；若包含有效人物坐标，同步当前估算位置与识别状态。

@@ -35,10 +35,10 @@ export const planApi = {
     invoke<void>('update_plan_meta', { id, name, enabled }),
   saveWindowBinding: (id: string, binding: WindowBinding) =>
     invoke<void>('save_window_binding', { id, binding }),
-  scanWindows: (id: string) =>
-    invoke<WindowScanResult>('scan_plan_windows', { id }),
-  focusMatchedWindow: (id: string) =>
-    invoke<WindowTarget | null>('focus_matched_window', { id }),
+  scanWindows: (id: string, windowBinding?: WindowBinding) =>
+    invoke<WindowScanResult>('scan_plan_windows', { id, windowBinding }),
+  focusMatchedWindow: (id: string, windowBinding?: WindowBinding) =>
+    invoke<WindowTarget | null>('focus_matched_window', { id, windowBinding }),
   readPlayerAnchor: (id: string, templateId: string) =>
     invoke<PlayerAnchorResult>('read_player_anchor', { id, templateId }),
   resolveStepCoordinate: (
@@ -53,19 +53,21 @@ export const planApi = {
       xRatio,
       yRatio,
     }),
-  ocrRegion: (id: string, roi: Rect) =>
-    invoke<string>('ocr_region', { id, roi }),
+  ocrRegion: (id: string, roi: Rect, windowBinding?: WindowBinding) =>
+    invoke<string>('ocr_region', { id, roi, windowBinding }),
   recognizeTemplateRois: (
     id: string,
     templateId: string,
     items: RecognitionItemId[],
     rois?: RecognitionRoiRequest[],
+    windowBinding?: WindowBinding,
   ) =>
     invoke<Record<string, RawRecognition>>('recognize_template_rois', {
       id,
       templateId,
       items,
       rois,
+      windowBinding,
     }),
   evaluateRecognition: (config: RecognitionConfig, text: string) =>
     invoke<RecognitionTestResult>('evaluate_recognition', { config, text }),
@@ -75,8 +77,7 @@ export const planApi = {
     invoke<void>('save_template', { id, template }),
   deleteTemplate: (id: string, templateId: string) =>
     invoke<void>('delete_template', { id, templateId }),
-  loadGlobalTemplates: () =>
-    invoke<MapTemplate[]>('load_global_templates'),
+  loadGlobalTemplates: () => invoke<MapTemplate[]>('load_global_templates'),
   saveGlobalTemplate: (template: MapTemplate) =>
     invoke<void>('save_global_template', { template }),
   deleteGlobalTemplate: (templateId: string) =>
@@ -87,11 +88,17 @@ export const planApi = {
     invoke<TemplateImageInfo | null>('choose_template_image'),
   readTemplateImage: (name: string) =>
     invoke<number[]>('read_template_image', { name }),
-  testTemplateMatch: (id: string, roi: Rect, method: TemplateMatch) =>
+  testTemplateMatch: (
+    id: string,
+    roi: Rect,
+    method: TemplateMatch,
+    windowBinding?: WindowBinding,
+  ) =>
     invoke<TemplateMatchTestResult>('test_template_match', {
       id,
       roi,
       method,
+      windowBinding,
     }),
   saveRoute: (id: string, route: Route) =>
     invoke<void>('save_route', { id, route }),

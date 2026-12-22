@@ -248,6 +248,8 @@ export interface MapTemplate {
   id: TemplateId;
   name: string;
   isDefault: boolean;
+  /** 兼容旧数据；地图模板现为独立配置。 */
+  inheritDefault?: boolean;
   recognitionItems: RecognitionItemConfig[];
   disabledItems: RecognitionItemId[];
 }

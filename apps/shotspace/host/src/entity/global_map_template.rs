@@ -10,6 +10,7 @@ pub struct Model {
     pub template_id: String,
     pub name: String,
     pub is_default: bool,
+    pub inherit_default: bool,
     pub position: i64,
     pub recognition_items_json: String,
     pub disabled_items_json: String,

@@ -28,11 +28,18 @@ pub struct MapTemplate {
     pub name: String,
     /// 是否为方案默认模板；一个方案至多一个。
     pub is_default: bool,
+    /// 非默认模板是否继承默认模板；旧数据保持原有继承行为。
+    #[serde(default = "inherit_default_by_default")]
+    pub inherit_default: bool,
     /// 本模板覆盖的识别项。
     pub recognition_items: Vec<RecognitionItemConfig>,
     /// 本模板显式禁用的识别项；仅非默认模板可设置。
     #[serde(default)]
     pub disabled_items: Vec<RecognitionItemId>,
+}
+
+fn inherit_default_by_default() -> bool {
+    true
 }
 
 impl MapTemplate {

@@ -141,6 +141,9 @@ impl RuntimeManager {
 
     /// 更新运行时使用的方案快照；路线或模板改变时重建已绑定实例。
     pub fn update_plans(&mut self, plans: Vec<Plan>, now_ms: i64) {
+        if self.plans == plans {
+            return;
+        }
         logging::info(
             None,
             format!("更新方案快照：方案数={}，下一帧重新扫描窗口", plans.len()),
@@ -161,7 +164,7 @@ impl RuntimeManager {
             .collect();
         self.plans = plans;
         for id in changed_instances {
-            let _ = self.restart_instance(&id, now_ms);
+            let _ = self.rebuild_instance(&id, now_ms, true);
         }
         self.last_scan_ms = None;
     }
@@ -223,7 +226,22 @@ impl RuntimeManager {
 
     /// 重新开始指定实例：清除检查点并从路线起点重建执行器。
     pub fn restart_instance(&mut self, id: &InstanceId, now_ms: i64) -> Result<(), RuntimeError> {
-        logging::info(Some(id), format!("重启实例：now={now_ms}"));
+        self.rebuild_instance(id, now_ms, false)
+    }
+
+    fn rebuild_instance(
+        &mut self,
+        id: &InstanceId,
+        now_ms: i64,
+        preserve_progress: bool,
+    ) -> Result<(), RuntimeError> {
+        logging::info(
+            Some(id),
+            format!("重建实例：保留进度={preserve_progress} now={now_ms}"),
+        );
+        if preserve_progress {
+            self.persist_progress_now(id, now_ms);
+        }
         let Some(instance) = self.runtime.instance(id) else {
             return Err(RuntimeError::InstanceNotFound(id.clone()));
         };
@@ -231,7 +249,12 @@ impl RuntimeManager {
             fingerprint: instance.fingerprint.clone(),
             plan_id: instance.plan_id.clone(),
         };
-        self.checkpoints.remove(&key);
+        let resume = if preserve_progress {
+            self.checkpoints.load(&key)
+        } else {
+            self.checkpoints.remove(&key);
+            None
+        };
         self.last_saved_progress.remove(id);
         self.failures.remove(id);
         if let Some(mut executor) = self.executors.remove(id) {
@@ -239,7 +262,7 @@ impl RuntimeManager {
         }
         self.cancel_lease(id, now_ms);
         if let Some(instance) = self.runtime.instance_mut(id) {
-            instance.progress = None;
+            instance.progress = resume.clone();
             instance.frozen = false;
         }
         let state = self.runtime.instance(id).map(|instance| instance.state);
@@ -262,7 +285,7 @@ impl RuntimeManager {
             view: binding.view,
             seed: self.config.random_seed.wrapping_add(self.next_instance_seq),
         };
-        match self.create_managed_executor(config, None, key) {
+        match self.create_managed_executor(config, resume, key) {
             Ok(executor) => {
                 self.executors.insert(id.clone(), executor);
                 if state == Some(InstanceState::Abnormal) {
@@ -2501,6 +2524,32 @@ mod tests {
         harness.manager.tick(200, noon());
         assert_eq!(harness.manager.status().instances.len(), 1);
         assert_eq!(harness.manager.status().instances[0].fingerprint, "A");
+    }
+
+    #[test]
+    fn editing_a_route_preserves_its_running_stage() {
+        let mut plan = map_aware_plan(plan_with_stages(
+            "Mir2",
+            vec![
+                key_stage_on_map("s1", "起点", "盟重省", "A", None),
+                key_stage_on_map("s2", "目标", "魔灵大陆", "B", Some(500)),
+            ],
+        ));
+        let mut harness = harness(
+            vec![plan.clone()],
+            vec![runtime_window("A", "Mir2.exe", "0x1")],
+            true,
+        );
+        harness.snapshot.set_map(Some("魔灵大陆"));
+        harness.manager.tick(100, noon());
+        assert_eq!(harness.manager.status().instances[0].progress.as_ref().unwrap().stage_id, StageId::from("s2"));
+
+        plan.route_plan.routes[0].stages[0].name = "起点已修改".into();
+        harness.manager.update_plans(vec![plan], 150);
+        assert_eq!(harness.manager.status().instances[0].progress.as_ref().unwrap().stage_id, StageId::from("s2"));
+        harness.manager.tick(150, noon());
+        assert_eq!(harness.manager.status().instances[0].progress.as_ref().unwrap().stage_id, StageId::from("s2"));
+        assert!(harness.input.keys().iter().all(|(key, _)| key == "B"));
     }
 
     #[test]

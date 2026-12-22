@@ -9,7 +9,7 @@ import {
   within,
 } from '@testing-library/react';
 import App from '../src/App';
-import type { MapTemplate } from '../src/app/planTypes';
+import type { MapTemplate, WindowBinding } from '../src/app/planTypes';
 import {
   COLOR_PICK_RESULT_EVENT,
   ROI_RESULT_EVENT,
@@ -19,6 +19,7 @@ import {
   defaultPlans,
   installMockInvoke,
   PRIMARY_PLAN_ID,
+  SECONDARY_PLAN_ID,
 } from './fixtures/plans';
 
 type PageEventListener = (event: { payload: unknown }) => void;
@@ -67,18 +68,29 @@ async function renderApp() {
 }
 
 async function activate() {
-  fireEvent.change(screen.getByLabelText('序列号'), {
+  const input = screen.queryByLabelText('授权码');
+  if (!input) return;
+  fireEvent.change(input, {
     target: { value: 'LA4F-9C2E-71BD-30A6' },
   });
   fireEvent.click(screen.getByRole('button', { name: '激活并进入工作台' }));
   await settle();
 }
 
-async function selectScenario(value: string) {
+async function selectScenario(
+  value: string,
+  options: { selectTemplateContext?: boolean } = {},
+) {
   fireEvent.change(screen.getByLabelText('场景预览'), {
     target: { value },
   });
   await settle();
+  if (value === 'planTemplates' && options.selectTemplateContext !== false) {
+    fireEvent.change(screen.getByLabelText('测试窗口来源方案'), {
+      target: { value: PRIMARY_PLAN_ID },
+    });
+    await settle();
+  }
 }
 
 describe('plan pages', () => {
@@ -90,7 +102,7 @@ describe('plan pages', () => {
     expect(
       screen.getByRole('heading', { name: '窗口绑定' }),
     ).toBeInTheDocument();
-    expect(screen.getByText('候选窗口')).toBeInTheDocument();
+    expect(screen.getByText('已识别的候选窗口')).toBeInTheDocument();
     expect(screen.getByText('主号日常')).toBeInTheDocument();
 
     await selectScenario('planRules');
@@ -175,6 +187,29 @@ describe('plan pages', () => {
     ).toBeInTheDocument();
   });
 
+  test('opens window binding first after creating a plan', async () => {
+    const restore = installMockInvoke(createMockInvoke());
+    try {
+      await renderApp();
+      await activate();
+      await selectScenario('planRoutes');
+      fireEvent.click(screen.getByRole('button', { name: '新建方案' }));
+      const dialog = screen.getByRole('dialog', { name: '新建方案' });
+      fireEvent.change(within(dialog).getByLabelText('方案名称'), {
+        target: { value: '先绑定窗口方案' },
+      });
+      fireEvent.click(within(dialog).getByRole('button', { name: '创建方案' }));
+      await waitFor(() =>
+        expect(
+          screen.getByRole('heading', { name: '窗口绑定' }),
+        ).toBeInTheDocument(),
+      );
+      expect(screen.getByText('先绑定窗口方案')).toBeInTheDocument();
+    } finally {
+      restore();
+    }
+  });
+
   test('opens the copy-plan dialog with copy content controls', async () => {
     await renderApp();
     await activate();
@@ -211,13 +246,39 @@ describe('plan pages', () => {
 
     fireEvent.click(screen.getByText('主号日常'));
     await settle();
-    fireEvent.click(screen.getAllByRole('button', { name: '进图方案' }).at(-1) as HTMLElement);
+    fireEvent.click(
+      screen.getAllByRole('button', { name: '进图方案' }).at(-1) as HTMLElement,
+    );
     await settle();
 
     expect(
       screen.getByRole('heading', { name: '进图方案' }),
     ).toBeInTheDocument();
     expect(screen.getByText('白天刷图')).toBeInTheDocument();
+  });
+
+  test('requires a plan window before opening routes', async () => {
+    const plans = defaultPlans();
+    plans[0].windowBinding.matchRules.groups = [];
+    const restore = installMockInvoke(createMockInvoke(plans));
+    try {
+      await renderApp();
+      await activate();
+      await selectScenario('planBinding');
+      fireEvent.click(
+        screen
+          .getAllByRole('button', { name: '进图方案' })
+          .at(-1) as HTMLElement,
+      );
+      expect(
+        screen.getByText('请先绑定方案窗口，再配置进图路线'),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole('heading', { name: '窗口绑定' }),
+      ).toBeInTheDocument();
+    } finally {
+      restore();
+    }
   });
 
   test('handles templates without disabledItems when switching tabs', async () => {
@@ -234,9 +295,18 @@ describe('plan pages', () => {
       expect(
         screen.getByRole('heading', { name: '地图模板' }),
       ).toBeInTheDocument();
-      fireEvent.click(within(screen.getByRole('navigation', { name: '主导航' })).getByRole('button', { name: '进图方案' }));
+      fireEvent.click(
+        within(screen.getByRole('navigation', { name: '主导航' })).getByRole(
+          'button',
+          { name: '进图方案' },
+        ),
+      );
       await settle();
-      fireEvent.click(screen.getAllByRole('button', { name: '进图方案' }).at(-1) as HTMLElement);
+      fireEvent.click(
+        screen
+          .getAllByRole('button', { name: '进图方案' })
+          .at(-1) as HTMLElement,
+      );
       await settle();
       expect(
         screen.getByRole('heading', { name: '进图方案' }),
@@ -255,7 +325,11 @@ describe('plan pages', () => {
       await activate();
       await selectScenario('planBinding');
 
-      fireEvent.click(screen.getAllByRole('button', { name: '进图方案' }).at(-1) as HTMLElement);
+      fireEvent.click(
+        screen
+          .getAllByRole('button', { name: '进图方案' })
+          .at(-1) as HTMLElement,
+      );
       await settle();
 
       expect(
@@ -316,7 +390,7 @@ describe('plan pages', () => {
         screen.getByRole('heading', { name: '窗口绑定' }),
       ).toBeInTheDocument(),
     );
-    expect(screen.getByText('候选窗口')).toBeInTheDocument();
+    expect(screen.getByText('已识别的候选窗口')).toBeInTheDocument();
   });
 
   test('opens the route dialog from the routes page', async () => {
@@ -457,6 +531,223 @@ describe('plan pages', () => {
 });
 
 describe('map templates', () => {
+  test('creates a blank template or copies recognition rules from an existing template', async () => {
+    const calls: MapTemplate[] = [];
+    const backend = createMockInvoke();
+    const restore = installMockInvoke(async (command, args) => {
+      if (command === 'save_global_template')
+        calls.push(args?.template as MapTemplate);
+      return backend(command, args);
+    });
+    try {
+      await renderApp();
+      await activate();
+      await selectScenario('planTemplates');
+
+      fireEvent.click(screen.getByRole('button', { name: '新建地图模板' }));
+      let dialog = screen.getByRole('dialog', { name: '新建模板' });
+      fireEvent.change(within(dialog).getByLabelText('模板名称'), {
+        target: { value: '空白地图' },
+      });
+      fireEvent.click(within(dialog).getByRole('button', { name: '保存' }));
+      await waitFor(() => expect(calls).toHaveLength(1));
+      expect(calls[0]).toMatchObject({
+        name: '空白地图',
+        inheritDefault: false,
+        recognitionItems: [],
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: '新建地图模板' }));
+      dialog = screen.getByRole('dialog', { name: '新建模板' });
+      fireEvent.change(within(dialog).getByLabelText('基于地图模板'), {
+        target: { value: defaultPlans()[0].mapTemplates[0].id },
+      });
+      fireEvent.change(within(dialog).getByLabelText('模板名称'), {
+        target: { value: '复制地图' },
+      });
+      fireEvent.click(within(dialog).getByRole('button', { name: '保存' }));
+      await waitFor(() => expect(calls).toHaveLength(2));
+      expect(calls[1].inheritDefault).toBe(false);
+      expect(calls[1].recognitionItems.length).toBeGreaterThan(0);
+    } finally {
+      restore();
+    }
+  });
+
+  test('keeps a newly created template visible and selected after choosing a test window source', async () => {
+    const plans = defaultPlans();
+    for (let index = 0; index < 4; index += 1) {
+      plans[0].mapTemplates.push({
+        ...plans[0].mapTemplates[0],
+        id: `tpl-extra-${index}`,
+        name: `额外模板 ${index}`,
+      });
+    }
+    const restore = installMockInvoke(createMockInvoke(plans));
+    try {
+      await renderApp();
+      await activate();
+      await selectScenario('planTemplates', { selectTemplateContext: false });
+      expect(screen.getByText('额外模板 3')).toBeInTheDocument();
+
+      const sourcePlan = screen.getByLabelText('测试窗口来源方案');
+      expect(sourcePlan).toHaveValue('');
+      fireEvent.change(sourcePlan, { target: { value: PRIMARY_PLAN_ID } });
+
+      fireEvent.click(screen.getByRole('button', { name: '新建地图模板' }));
+      const dialog = screen.getByRole('dialog', { name: '新建模板' });
+      fireEvent.change(within(dialog).getByLabelText('模板名称'), {
+        target: { value: '新建的地图' },
+      });
+      fireEvent.click(within(dialog).getByRole('button', { name: '保存' }));
+
+      await waitFor(() =>
+        expect(
+          screen.getByRole('button', { name: /新建的地图/ }),
+        ).toHaveAttribute('aria-pressed', 'true'),
+      );
+      expect(screen.getByText('当前地图模板：新建的地图')).toBeInTheDocument();
+      expect(screen.getByLabelText('测试窗口来源方案')).toHaveValue('');
+
+      fireEvent.change(screen.getByLabelText('测试窗口来源方案'), {
+        target: { value: SECONDARY_PLAN_ID },
+      });
+      expect(screen.getByText('当前地图模板：新建的地图')).toBeInTheDocument();
+    } finally {
+      restore();
+    }
+  });
+
+  test('shows window binding beside recognition items and keeps plan binding', async () => {
+    const restore = installMockInvoke(createMockInvoke());
+    try {
+      await renderApp();
+      await activate();
+      await selectScenario('planTemplates', { selectTemplateContext: false });
+
+      expect(
+        screen.getByRole('button', { name: '临时窗口绑定' }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText('临时用于地图模板圈选与识别测试'),
+      ).toBeInTheDocument();
+      expect(screen.getByLabelText('测试窗口来源方案')).toHaveValue('');
+      fireEvent.change(screen.getByLabelText('测试窗口来源方案'), {
+        target: { value: PRIMARY_PLAN_ID },
+      });
+      expect(screen.getByLabelText('测试窗口来源方案')).toHaveValue(PRIMARY_PLAN_ID);
+      fireEvent.click(screen.getByRole('button', { name: '继续配置识别项 →' }));
+      expect(
+        screen.getByRole('heading', { name: '当前地图' }),
+      ).toBeInTheDocument();
+
+      await selectScenario('planBinding');
+      expect(
+        screen.getByRole('heading', { name: '窗口绑定' }),
+      ).toBeInTheDocument();
+      expect(screen.getByText('已识别的候选窗口')).toBeInTheDocument();
+      await waitFor(() =>
+        expect(screen.getByText(/运行目标：地狱杀神/)).toBeInTheDocument(),
+      );
+    } finally {
+      restore();
+    }
+  });
+
+  test('requires a binding rule before configuring a template', async () => {
+    const plans = defaultPlans();
+    plans[0].windowBinding.matchRules.groups = [];
+    const calls: { command: string; args?: Record<string, unknown> }[] = [];
+    const backend = createMockInvoke(plans);
+    const restore = installMockInvoke(async (command, args) => {
+      calls.push({ command, args });
+      return backend(command, args);
+    });
+    try {
+      await renderApp();
+      await activate();
+      await selectScenario('planTemplates');
+
+      fireEvent.click(screen.getByRole('button', { name: /当前地图/ }));
+      expect(
+        screen.getByText('请先绑定窗口，再配置识别项'),
+      ).toBeInTheDocument();
+      fireEvent.change(screen.getByLabelText('游戏窗口标题'), {
+        target: { value: '地狱杀神' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: '添加临时窗口' }));
+      fireEvent.change(screen.getByLabelText('游戏窗口标题'), {
+        target: { value: '第二个游戏窗口' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: '添加临时窗口' }));
+      await waitFor(() =>
+        expect(
+          screen.getByRole('button', { name: '继续配置识别项 →' }),
+        ).toBeInTheDocument(),
+      );
+      expect(calls.some((call) => call.command === 'save_window_binding')).toBe(
+        false,
+      );
+      await waitFor(() =>
+        expect(
+          calls.some(
+            (call) =>
+              call.command === 'scan_plan_windows' &&
+              (
+                call.args?.windowBinding as {
+                  matchRules: { groups: { name: string }[] };
+                }
+              )?.matchRules.groups
+                .map((group) => group.name)
+                .join(',') === '地狱杀神,第二个游戏窗口',
+          ),
+        ).toBe(true),
+      );
+      fireEvent.click(screen.getByRole('button', { name: '继续配置识别项 →' }));
+      expect(
+        screen.getByRole('heading', { name: '当前地图' }),
+      ).toBeInTheDocument();
+    } finally {
+      restore();
+    }
+  });
+
+  test('uses the selected temporary window for template ROI', async () => {
+    const calls: { command: string; args?: Record<string, unknown> }[] = [];
+    const backend = createMockInvoke();
+    const restore = installMockInvoke(async (command, args) => {
+      calls.push({ command, args });
+      return backend(command, args);
+    });
+    try {
+      await renderApp();
+      await activate();
+      await selectScenario('planTemplates');
+      await waitFor(() =>
+        expect(
+          screen.getAllByRole('button', { name: '用于圈选/测试' }),
+        ).toHaveLength(2),
+      );
+      fireEvent.click(
+        screen.getAllByRole('button', { name: '用于圈选/测试' })[1],
+      );
+      fireEvent.click(screen.getByRole('button', { name: /当前地图/ }));
+      fireEvent.click(screen.getByRole('button', { name: '在实例窗口圈选' }));
+      await waitFor(() =>
+        expect(
+          calls.some(
+            (call) =>
+              call.command === 'focus_matched_window' &&
+              (call.args?.windowBinding as WindowBinding | undefined)
+                ?.matchRules.groups[0]?.conditions[0]?.value === '^0xB013$',
+          ),
+        ).toBe(true),
+      );
+    } finally {
+      restore();
+    }
+  });
+
   test('lists only the remaining recognition items', async () => {
     await renderApp();
     await activate();
@@ -492,14 +783,18 @@ describe('map templates', () => {
   });
 
   test('prompts when no window matches the rules before roi selection', async () => {
-    const plans = defaultPlans();
-    plans[0].windowBinding.matchRules.groups = [];
-    const restore = installMockInvoke(createMockInvoke(plans));
+    const backend = createMockInvoke();
+    const restore = installMockInvoke((command, args) =>
+      command === 'focus_matched_window'
+        ? Promise.resolve(null)
+        : backend(command, args),
+    );
     try {
       await renderApp();
       await activate();
       await selectScenario('planTemplates');
 
+      fireEvent.click(screen.getByRole('button', { name: /当前地图/ }));
       fireEvent.click(screen.getByRole('button', { name: '在实例窗口圈选' }));
       await settle();
 
@@ -527,9 +822,11 @@ describe('map templates', () => {
     });
     fireEvent.click(within(dialog).getByRole('button', { name: '保存' }));
 
-    await waitFor(() => expect(
-      screen.getByText('已重命名为「比奇省 · 新客户端」'),
-    ).toBeInTheDocument());
+    await waitFor(() =>
+      expect(
+        screen.getByText('已重命名为「比奇省 · 新客户端」'),
+      ).toBeInTheDocument(),
+    );
   });
 
   test('shows methods and parse choices according to the data type', async () => {
@@ -602,13 +899,14 @@ describe('map templates', () => {
 
       fireEvent.click(screen.getByRole('button', { name: '保存规则' }));
       await waitFor(() =>
-        expect(calls.some((call) => call.command === 'save_global_template')).toBe(
-          true,
-        ),
+        expect(
+          calls.some((call) => call.command === 'save_global_template'),
+        ).toBe(true),
       );
 
-      const saved = calls.find((call) => call.command === 'save_global_template')?.args
-        ?.template as MapTemplate;
+      const saved = calls.find(
+        (call) => call.command === 'save_global_template',
+      )?.args?.template as MapTemplate;
       const autoGrind = saved.recognitionItems.find(
         (item) => item.item === 'autoGrind',
       );
@@ -701,7 +999,9 @@ describe('map templates', () => {
       fireEvent.click(screen.getByRole('button', { name: '保存规则' }));
       await settle();
 
-      const save = calls.find((call) => call.command === 'save_global_template');
+      const save = calls.find(
+        (call) => call.command === 'save_global_template',
+      );
       const saved = save?.args?.template as MapTemplate | undefined;
       const config = saved?.recognitionItems.find(
         (item) => item.item === 'maxHp',

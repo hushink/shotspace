@@ -360,3 +360,6 @@ screendump*.png
 /target-*
 /target-claude-check
 release/
+
+tmp/
+/tmp

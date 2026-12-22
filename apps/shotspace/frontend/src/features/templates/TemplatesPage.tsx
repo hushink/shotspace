@@ -20,7 +20,7 @@ import {
   Scan,
   Square,
 } from 'lucide-react';
-import { type ReactElement, useEffect, useRef, useState } from 'react';
+import { type ReactElement, useEffect, useMemo, useRef, useState } from 'react';
 import { parseOptionsByType } from '../../app/parseOptions';
 import { planApi } from '../../app/planApi';
 import { globalTemplatesQuery, planLibraryQuery } from '../../app/planQueries';
@@ -35,8 +35,13 @@ import type {
   RecognitionTestResult,
   Rect,
   TextParseRule,
+  WindowBinding,
+  WindowScanResult,
 } from '../../app/planTypes';
-import { PlanWorkspaceContext, usePlanWorkspace } from '../../app/planWorkspace';
+import {
+  PlanWorkspaceContext,
+  usePlanWorkspace,
+} from '../../app/planWorkspace';
 import {
   COLOR_PICK_RESULT_EVENT,
   type ColorPickResult,
@@ -56,6 +61,7 @@ import {
   ocrBatchRequests,
   type RecognitionDraft,
   recognitionItemTypes,
+  snapshotTemplateRecognitionItems,
   templateWithConfig,
   textParseFor,
   withDraftRoi,
@@ -162,17 +168,13 @@ function roiLabel(roi: Rect) {
 
 function buildRecognitionRows(
   template: MapTemplate | undefined,
-  defaultTemplate: MapTemplate | undefined,
 ): RecognitionItemRow[] {
   return recognitionItemOrder.map((item) => {
     const own = template?.recognitionItems.find(
       (config) => config.item === item,
     );
-    const inherited = defaultTemplate?.recognitionItems.find(
-      (config) => config.item === item,
-    );
     const disabled = (template?.disabledItems ?? []).includes(item);
-    const config = own?.config ?? inherited?.config;
+    const config = own?.config;
     const type = recognitionItemTypes[item];
     return {
       id: item,
@@ -183,9 +185,7 @@ function buildRecognitionRows(
         ? '已禁用'
         : own
           ? '本模板'
-          : inherited && defaultTemplate
-            ? `继承「${defaultTemplate.name}」`
-            : '未配置',
+          : '未配置',
       method: config
         ? config.dataType === 'boolean' &&
           config.method.kind === 'templateMatch'
@@ -209,7 +209,7 @@ function TemplateContextMenu({
 }: {
   state: TemplateMenuState;
   onClose: () => void;
-  onAction: (type: 'rename' | 'copy' | 'delete' | 'default') => void;
+  onAction: (type: 'rename' | 'copy' | 'delete') => void;
 }) {
   if (!state) return null;
   const { template, x, y } = state;
@@ -231,20 +231,6 @@ function TemplateContextMenu({
         zIndex="150"
         boxShadow="0 18px 40px rgba(0,0,0,0.45)"
       >
-        <MenuItem
-          type="button"
-          role="menuitem"
-          textAlign="left"
-          height="32px"
-          px="12px"
-          color={template.isDefault ? 'textMain' : 'gold'}
-          _hover={{ bg: 'panelHi' }}
-          onClick={() => onAction('default')}
-        >
-          <Text fontSize="10.5px">
-            {template.isDefault ? '取消默认' : '设为默认模板'}
-          </Text>
-        </MenuItem>
         <MenuItem
           type="button"
           role="menuitem"
@@ -276,13 +262,10 @@ function TemplateContextMenu({
           textAlign="left"
           height="32px"
           px="12px"
-          color={template.isDefault ? 'textFaint' : 'red'}
-          cursor={template.isDefault ? 'not-allowed' : 'pointer'}
-          disabled={template.isDefault}
-          _hover={{ bg: template.isDefault ? 'transparent' : 'panelHi' }}
-          onClick={() => {
-            if (!template.isDefault) onAction('delete');
-          }}
+          color="red"
+          cursor="pointer"
+          _hover={{ bg: 'panelHi' }}
+          onClick={() => onAction('delete')}
         >
           <Text fontSize="10.5px">删除模板</Text>
         </MenuItem>
@@ -293,16 +276,19 @@ function TemplateContextMenu({
 
 function TemplateDialog({
   state,
+  templates,
   onClose,
   onConfirm,
 }: {
   state: TemplateDialogState;
+  templates: TemplateRow[];
   onClose: () => void;
-  onConfirm: (name: string) => void;
+  onConfirm: (name: string, sourceTemplateId: string) => void;
 }) {
   const [name, setName] = useState(
     state?.template ? state.template.name : '新模板',
   );
+  const [sourceTemplateId, setSourceTemplateId] = useState('');
   if (!state) return null;
   const isDelete = state.type === 'delete';
   const title =
@@ -338,10 +324,10 @@ function TemplateDialog({
             variant={isDelete ? 'danger' : 'primary'}
             onClick={() => {
               if (isDelete) {
-                onConfirm(state.template?.name ?? '');
+                onConfirm(state.template?.name ?? '', sourceTemplateId);
                 return;
               }
-              if (name.trim()) onConfirm(name.trim());
+              if (name.trim()) onConfirm(name.trim(), sourceTemplateId);
             }}
           >
             {state.type === 'delete'
@@ -365,20 +351,52 @@ function TemplateDialog({
           >
             <Square size={12} color="var(--chakra-colors-red)" />
             <Text fontSize="10.5px" color="red">
-              删除后不可撤销，仅删除当前模板覆盖的区域。
+              删除后不可撤销；已被方案或路线使用的模板无法删除。
             </Text>
           </Flex>
-          <Text fontSize="10.5px" color="textSub" lineHeight="1.7">
-            继承自默认模板的识别项不受影响；默认模板需先把其它模板设为默认才能删除。
-          </Text>
         </Flex>
       ) : (
         <Flex direction="column" gap="12px">
           <Text fontSize="10.5px" color="textSub" lineHeight="1.7">
-            {state.type === 'copy'
-              ? `复制「${state.template?.name}」为一份独立模板，包含它覆盖的区域与解析规则。`
-              : '只改显示名，引用它的环节不用重新绑定。'}
+            {state.type === 'create'
+              ? '选择已有地图模板可复制其当前生效的识别规则；不选择则从空白配置。新模板创建后可独立修改。'
+              : state.type === 'copy'
+                ? `复制「${state.template?.name}」为一份独立模板，包含它覆盖的区域与解析规则。`
+                : '只改显示名，引用它的环节不用重新绑定。'}
           </Text>
+          {state.type === 'create' ? (
+            <Flex direction="column" gap="6px">
+              <chakra.label
+                htmlFor="new-template-source"
+                fontSize="11px"
+                color="textMain"
+              >
+                基于地图模板
+              </chakra.label>
+              <chakra.select
+                id="new-template-source"
+                value={sourceTemplateId}
+                onChange={(event) =>
+                  setSourceTemplateId(event.currentTarget.value)
+                }
+                width="full"
+                height="38px"
+                px="10px"
+                bg="inkRaise"
+                borderWidth="1px"
+                borderColor="line"
+                color="textMain"
+                fontSize="12px"
+              >
+                <option value="">不选择模板 · 从空白创建</option>
+                {templates.map((template) => (
+                  <option key={template.id} value={template.id}>
+                    地图模板 · {template.name}
+                  </option>
+                ))}
+              </chakra.select>
+            </Flex>
+          ) : null}
           <TextField
             label="模板名称"
             value={name}
@@ -2122,7 +2140,12 @@ function DetailPanel({
           <Text fontSize="10px" color="textFaint">
             仅可叠层圈选 · 存为左上基点
           </Text>
-          <KButton size="sm" variant="primary" fontWeight="700" onClick={onRequestRoi}>
+          <KButton
+            size="sm"
+            variant="primary"
+            fontWeight="700"
+            onClick={onRequestRoi}
+          >
             <Scan size={12} />
             在实例窗口圈选
           </KButton>
@@ -2169,58 +2192,441 @@ function DetailPanel({
   );
 }
 
-export function TemplatesSection() {
+function TemplateWindowBindingPanel({
+  templateName,
+  plan,
+  plans,
+  binding,
+  onBindingChange,
+  selectedWindowHandle,
+  onSelectWindow,
+  onSelectPlan,
+  onReady,
+}: {
+  templateName: string;
+  plan: Plan;
+  plans: Plan[];
+  binding: WindowBinding | null;
+  onBindingChange: (binding: WindowBinding) => void;
+  selectedWindowHandle: string;
+  onSelectWindow: (handle: string) => void;
+  onSelectPlan: (id: string) => void;
+  onReady: () => void;
+}) {
+  const { pushToast } = useToast();
+  const [windowTitle, setWindowTitle] = useState('');
+  const scan = useQuery<WindowScanResult>({
+    queryKey: ['templateWindowScan', plan.id, binding],
+    queryFn: () => planApi.scanWindows(plan.id, binding ?? undefined),
+    enabled: Boolean(plan.id && binding?.matchRules.groups.length),
+    refetchInterval: 15_000,
+  });
+  const groups = binding?.matchRules.groups ?? [];
+  const matched = scan.data?.matched ?? [];
+  const addTitleRule = () => {
+    const title = windowTitle.trim();
+    if (!plan.id) {
+      pushToast(plans.length ? '请先选择测试窗口来源方案' : '请先新建进图方案', { tone: 'red' });
+      return;
+    }
+    if (!title) {
+      pushToast('请输入游戏窗口标题', { tone: 'red' });
+      return;
+    }
+    const base = binding ?? plan.windowBinding;
+    if (
+      base.matchRules.groups.some((group) =>
+        group.conditions.some(
+          (condition) =>
+            condition.field === 'windowTitle' && condition.value === title,
+        ),
+      )
+    ) {
+      pushToast('该窗口标题已添加', { tone: 'red' });
+      return;
+    }
+    onBindingChange({
+      ...base,
+      gameRoot: null,
+      excludedWindowFingerprints: [],
+      matchRules: {
+        ...base.matchRules,
+        secondaryCheck: {
+          minWidth: 1,
+          minHeight: 1,
+          requireVisible: true,
+          requireNotMinimized: true,
+          requireProcessResponsive: false,
+          titleExcludes: [],
+        },
+        groups: [
+          ...base.matchRules.groups,
+          {
+            id: `temp-${Date.now().toString(36)}`,
+            name: title,
+            logic: 'and',
+            conditions: [
+              { field: 'windowTitle', operator: 'contains', value: title },
+            ],
+          },
+        ],
+      },
+    });
+    setWindowTitle('');
+    pushToast('已添加临时窗口，本次配置有效');
+  };
+
+  return (
+    <Flex
+      flex="1"
+      minW="0"
+      minH="0"
+      direction="column"
+      bg="panel"
+      borderWidth="1px"
+      borderColor="line"
+      overflowY="auto"
+    >
+      <Flex
+        align="center"
+        gap="10px"
+        minH="48px"
+        px="18px"
+        borderBottomWidth="1px"
+        borderColor="lineSoft"
+        flexWrap="wrap"
+      >
+        <Text fontSize="15px" fontWeight="600" color="textMain">
+          临时窗口绑定
+        </Text>
+        <Text fontSize="11px" color="textSub">
+          临时用于地图模板圈选与识别测试
+        </Text>
+        <Text fontSize="11px" color="gold">
+          当前地图模板：{templateName}
+        </Text>
+        <Box flex="1" />
+        <KButton
+          size="sm"
+          onClick={() => void scan.refetch()}
+          disabled={!plan.id || groups.length === 0 || scan.isFetching}
+        >
+          {scan.isFetching ? '扫描中…' : '重新扫描'}
+        </KButton>
+      </Flex>
+      <Flex direction="column" gap="16px" p={{ base: '14px', lg: '20px' }}>
+        <Flex direction="column" gap="6px">
+          <chakra.label
+            htmlFor="template-test-plan"
+            fontSize="12px"
+            fontWeight="600"
+            color="textMain"
+          >
+            测试窗口来源方案
+          </chakra.label>
+          <chakra.select
+            id="template-test-plan"
+            aria-label="测试窗口来源方案"
+            value={plan.id}
+            onChange={(event) => onSelectPlan(event.currentTarget.value)}
+            bg="inkRaise"
+            borderWidth="1px"
+            borderColor="line"
+            color="textMain"
+            fontSize="12px"
+            px="10px"
+            height="38px"
+            maxW="420px"
+          >
+            <option value="">
+              {plans.length === 0 ? '暂无方案' : '请选择测试窗口来源方案'}
+            </option>
+            {plans.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.name}
+              </option>
+            ))}
+          </chakra.select>
+          <Text fontSize="11px" color="textFaint">
+            这里只借用所选方案的窗口规则寻找游戏窗口，与当前地图模板的名称和归属无关；临时窗口不会修改进图方案。
+          </Text>
+        </Flex>
+        {plan.id ? (
+          <>
+            <Flex direction="column" gap="8px">
+              <Text fontSize="12px" fontWeight="600" color="textMain">
+                临时窗口规则 · {groups.length} 组
+              </Text>
+              {groups.length === 0 ? (
+                <Text fontSize="11px" color="amber">
+                  尚未选择临时窗口，请先输入窗口标题。
+                </Text>
+              ) : (
+                groups.map((group) => (
+                  <Flex
+                    key={group.id}
+                    align="center"
+                    gap="8px"
+                    minH="34px"
+                    px="10px"
+                    bg="inkRaise"
+                    borderWidth="1px"
+                    borderColor="lineSoft"
+                  >
+                    <Dot tone="jade" size="5px" />
+                    <Text fontSize="11px" color="textMain" truncate>
+                      {group.name}
+                    </Text>
+                    <Text fontSize="10px" color="textFaint" truncate>
+                      {group.conditions
+                        .map((condition) => condition.value)
+                        .join(' · ')}
+                    </Text>
+                    <KButton
+                      size="sm"
+                      onClick={() =>
+                        onBindingChange({
+                          ...binding!,
+                          matchRules: {
+                            ...binding!.matchRules,
+                            groups: groups.filter(
+                              (entry) => entry.id !== group.id,
+                            ),
+                          },
+                        })
+                      }
+                    >
+                      移除
+                    </KButton>
+                  </Flex>
+                ))
+              )}
+            </Flex>
+            <Flex direction="column" gap="8px">
+              <Text fontSize="12px" fontWeight="600" color="textMain">
+                添加临时窗口标题
+              </Text>
+              <Flex gap="8px" flexWrap="wrap">
+                <chakra.input
+                  aria-label="游戏窗口标题"
+                  value={windowTitle}
+                  onChange={(event) =>
+                    setWindowTitle(event.currentTarget.value)
+                  }
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') addTitleRule();
+                  }}
+                  placeholder="输入游戏窗口标题中的文字"
+                  bg="inkRaise"
+                  borderWidth="1px"
+                  borderColor="line"
+                  color="textMain"
+                  fontSize="12px"
+                  px="10px"
+                  height="38px"
+                  flex="1"
+                  minW="180px"
+                />
+                <KButton size="md" variant="primary" onClick={addTitleRule}>
+                  添加临时窗口
+                </KButton>
+                {plan.windowBinding?.matchRules.groups.length ? (
+                  <KButton
+                    size="md"
+                    onClick={() =>
+                      onBindingChange(structuredClone(plan.windowBinding))
+                    }
+                  >
+                    使用方案窗口
+                  </KButton>
+                ) : null}
+              </Flex>
+            </Flex>
+            <Flex direction="column" gap="8px">
+              <Text fontSize="12px" fontWeight="600" color="textMain">
+                命中的游戏窗口 · {matched.length} 个
+              </Text>
+              {scan.isError ? (
+                <Text fontSize="11px" color="red">
+                  扫描失败：{String(scan.error)}
+                </Text>
+              ) : null}
+              {matched.length === 0 ? (
+                <Text fontSize="11px" color="textFaint">
+                  {scan.isFetching
+                    ? '正在扫描…'
+                    : '当前没有命中窗口。请启动游戏或检查匹配规则。'}
+                </Text>
+              ) : (
+                matched.map((window) => (
+                  <Flex
+                    key={window.fingerprint}
+                    align="center"
+                    gap="8px"
+                    minH="38px"
+                    px="10px"
+                    bg={
+                      selectedWindowHandle === window.handle
+                        ? 'jadeWash'
+                        : 'inkRaise'
+                    }
+                    borderWidth="1px"
+                    borderColor={
+                      selectedWindowHandle === window.handle
+                        ? 'jade'
+                        : 'lineSoft'
+                    }
+                  >
+                    <Dot tone="jade" size="5px" />
+                    <Text
+                      fontSize="11px"
+                      color="textMain"
+                      flex="1"
+                      minW="0"
+                      truncate
+                    >
+                      {window.title}
+                    </Text>
+                    <Text fontSize="10px" color="textFaint" flexShrink={0}>
+                      {window.width} × {window.height}
+                    </Text>
+                    <KButton
+                      size="sm"
+                      onClick={() => onSelectWindow(window.handle)}
+                    >
+                      {selectedWindowHandle === window.handle
+                        ? '当前使用'
+                        : '用于圈选/测试'}
+                    </KButton>
+                  </Flex>
+                ))
+              )}
+            </Flex>
+            {groups.length > 0 ? (
+              <Flex justify="flex-end">
+                <KButton size="md" variant="primary" onClick={onReady}>
+                  继续配置识别项 →
+                </KButton>
+              </Flex>
+            ) : null}
+          </>
+        ) : (
+          <Text fontSize="12px" color="amber">
+            {plans.length === 0
+              ? '请先新建进图方案，再选择识别测试窗口。'
+              : '请先选择测试窗口来源方案，再配置临时窗口。'}
+          </Text>
+        )}
+      </Flex>
+    </Flex>
+  );
+}
+
+export function TemplatesSection({
+  plans,
+  onSelectPlan,
+}: {
+  plans: Plan[];
+  onSelectPlan: (id: string) => void;
+}) {
   const { pushToast } = useToast();
   const { plan: boundPlan, run: workspaceRun } = usePlanWorkspace();
   const queryClient = useQueryClient();
   const { data: globalTemplates = [] } = useQuery(globalTemplatesQuery);
   const plan = { ...boundPlan, mapTemplates: globalTemplates };
+  const [temporaryBindings, setTemporaryBindings] = useState<
+    Record<string, WindowBinding>
+  >({});
+  const [selectedWindowHandles, setSelectedWindowHandles] = useState<
+    Record<string, string>
+  >({});
+  useEffect(() => {
+    setTemporaryBindings({});
+    setSelectedWindowHandles({});
+  }, [boundPlan.id]);
   const run = async (action: () => Promise<unknown>, success: string) => {
     const saved = await workspaceRun(action, success);
-    if (saved) await queryClient.invalidateQueries({ queryKey: ['globalTemplates'] });
+    if (saved)
+      await queryClient.invalidateQueries({ queryKey: ['globalTemplates'] });
     return saved;
   };
-  const defaultTemplate = plan.mapTemplates.find(
-    (template) => template.isDefault,
-  );
   const templates: TemplateRow[] = plan.mapTemplates.map((template) => {
-    const disabledCount = (template.disabledItems ?? []).length;
     return {
       id: template.id,
       name: template.name,
-      isDefault: template.isDefault,
+      isDefault: false,
       overrideCount: template.recognitionItems.length,
-      inheritedCount: template.isDefault
-        ? 0
-        : Math.max(
-            0,
-            recognitionItemOrder.length -
-              template.recognitionItems.length -
-              disabledCount,
-          ),
+      inheritedCount: 0,
       ready: `${template.recognitionItems.length} / ${recognitionItemOrder.length} 项`,
     };
   });
   const [selectedTemplate, setSelectedTemplate] = useState(
     plan.mapTemplates[0]?.id ?? '',
   );
+  const pendingTemplateSelection = useRef<string | null>(null);
+  const temporaryBinding =
+    temporaryBindings[selectedTemplate] ??
+    (boundPlan.id ? boundPlan.windowBinding : null);
+  const selectedWindowHandle = selectedWindowHandles[selectedTemplate] ?? '';
+  const setTemporaryBinding = (binding: WindowBinding) => {
+    setTemporaryBindings((current) => ({
+      ...current,
+      [selectedTemplate]: binding,
+    }));
+    setSelectedWindowHandles((current) => ({
+      ...current,
+      [selectedTemplate]: '',
+    }));
+  };
+  const recognitionBinding = useMemo(
+    () =>
+      temporaryBinding && selectedWindowHandle
+        ? {
+            ...temporaryBinding,
+            matchRules: {
+              ...temporaryBinding.matchRules,
+              groups: [
+                {
+                  id: 'temporary-selected-window',
+                  name: '当前圈选窗口',
+                  logic: 'and' as const,
+                  conditions: [
+                    {
+                      field: 'windowHandle' as const,
+                      operator: 'regex' as const,
+                      value: `^${selectedWindowHandle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`,
+                    },
+                  ],
+                },
+              ],
+            },
+          }
+        : temporaryBinding,
+    [temporaryBinding, selectedWindowHandle],
+  );
   useEffect(() => {
-    if (
-      plan.mapTemplates.length > 0 &&
-      !plan.mapTemplates.some((template) => template.id === selectedTemplate)
-    ) {
-      setSelectedTemplate(plan.mapTemplates[0].id);
+    if (plan.mapTemplates.some((template) => template.id === selectedTemplate)) {
+      if (pendingTemplateSelection.current === selectedTemplate) {
+        pendingTemplateSelection.current = null;
+      }
+      return;
     }
+    if (pendingTemplateSelection.current === selectedTemplate) return;
+    setSelectedTemplate(plan.mapTemplates[0]?.id ?? '');
   }, [plan.mapTemplates, selectedTemplate]);
   const selectedModel =
     plan.mapTemplates.find((template) => template.id === selectedTemplate) ??
     plan.mapTemplates[0];
-  const recognitionItems = buildRecognitionRows(selectedModel, defaultTemplate);
-  const [selectedItemId, setSelectedItemId] = useState('currentMap');
+  const recognitionItems = buildRecognitionRows(selectedModel);
+  const [selectedItemId, setSelectedItemId] = useState('windowBinding');
   const [noWindowOpen, setNoWindowOpen] = useState(false);
+  useEffect(() => {
+    setSelectedItemId('windowBinding');
+  }, [plan.id]);
   useEffect(() => {
     if (
       recognitionItems.length > 0 &&
+      selectedItemId !== 'windowBinding' &&
       !recognitionItems.some((item) => item.id === selectedItemId)
     ) {
       setSelectedItemId(recognitionItems[0].id);
@@ -2356,6 +2762,7 @@ export function TemplatesSection() {
           plan.id,
           draft.roi,
           draft.method,
+          recognitionBinding ?? undefined,
         );
         const matchedBy =
           result.matchedBy ??
@@ -2432,6 +2839,7 @@ export function TemplatesSection() {
         selectedTemplate,
         requests.map((request) => request.item),
         requests,
+        recognitionBinding ?? undefined,
       );
       const result = results[id];
       const text = result?.kind === 'text' ? result.text : '';
@@ -2503,7 +2911,7 @@ export function TemplatesSection() {
       disposed = true;
       unlisten?.();
     };
-  }, [plan.id, pushToast]);
+  }, [plan.id, pushToast, recognitionBinding]);
 
   const handleDraftChange = (next: RecognitionDraft) => {
     if (!selectedItem) return;
@@ -2551,10 +2959,7 @@ export function TemplatesSection() {
       selectedItem.id as RecognitionItemId,
       built.config,
     );
-    void run(
-      () => planApi.saveGlobalTemplate(nextTemplate),
-      '识别规则已保存',
-    );
+    void run(() => planApi.saveGlobalTemplate(nextTemplate), '识别规则已保存');
   };
 
   const handleTestRecognition = () => {
@@ -2565,7 +2970,10 @@ export function TemplatesSection() {
   const requestRoi = async (item: RecognitionItemRow) => {
     let target: Awaited<ReturnType<typeof planApi.focusMatchedWindow>>;
     try {
-      target = await planApi.focusMatchedWindow(plan.id);
+      target = await planApi.focusMatchedWindow(
+        plan.id,
+        recognitionBinding ?? undefined,
+      );
     } catch (cause) {
       pushToast(cause instanceof Error ? cause.message : String(cause), {
         tone: 'red',
@@ -2608,25 +3016,10 @@ export function TemplatesSection() {
     }
   };
 
-  const handleMenuAction = (type: 'rename' | 'copy' | 'delete' | 'default') => {
+  const handleMenuAction = (type: 'rename' | 'copy' | 'delete') => {
     const template = menu?.template;
     setMenu(null);
     if (!template) return;
-    if (type === 'default') {
-      const model = plan.mapTemplates.find((row) => row.id === template.id);
-      if (!model) return;
-      void run(
-        () =>
-          planApi.saveGlobalTemplate({
-            ...model,
-            isDefault: !model.isDefault,
-          }),
-        model.isDefault
-          ? `已取消默认模板「${model.name}」`
-          : `已设为默认模板「${model.name}」`,
-      );
-      return;
-    }
     setDialog({ type, template });
   };
 
@@ -2650,10 +3043,11 @@ export function TemplatesSection() {
           模板
         </Text>
         <Flex gap="10px" align="center" flex="1" minW="0" overflowX="auto">
-          {templates.slice(0, 5).map((template) => (
+          {templates.map((template) => (
             <TemplateButton
               key={template.id}
               type="button"
+              aria-pressed={selectedTemplate === template.id}
               width="160px"
               height={{ base: '36px', lg: '46px' }}
               flexShrink={0}
@@ -2666,7 +3060,10 @@ export function TemplatesSection() {
                 selectedTemplate === template.id ? 'goldDim' : 'line'
               }
               cursor="pointer"
-              onClick={() => setSelectedTemplate(template.id)}
+              onClick={() => {
+                pendingTemplateSelection.current = null;
+                setSelectedTemplate(template.id);
+              }}
               onContextMenu={(event) => {
                 event.preventDefault();
                 setMenu({ template, x: event.clientX, y: event.clientY });
@@ -2680,20 +3077,6 @@ export function TemplatesSection() {
                 >
                   {template.name}
                 </Text>
-                {template.isDefault ? (
-                  <Flex
-                    px="5px"
-                    height="13px"
-                    align="center"
-                    bg="ink"
-                    borderWidth="1px"
-                    borderColor="line"
-                  >
-                    <Text fontSize="7.5px" color="textSub">
-                      默认
-                    </Text>
-                  </Flex>
-                ) : null}
               </Flex>
               <Text fontSize="8.5px" color="textFaint" mt="3px">
                 {template.ready}
@@ -2747,7 +3130,7 @@ export function TemplatesSection() {
         >
           <Dot tone="gold" size="4px" />
           <Text fontSize="9px" color="textSub" truncate>
-            右键可设默认 / 删除 · 可滑动
+            右键可重命名 / 复制 / 删除 · 可滑动
           </Text>
         </Flex>
       </Flex>
@@ -2802,14 +3185,77 @@ export function TemplatesSection() {
             borderColor="lineSoft"
           >
             <Text fontSize="14px" fontWeight="600" color="textMain">
-              识别项
+              模板配置
             </Text>
             <Box flex="1" />
-            <MonoText fontSize="10.5px" color="textFaint">
-              {recognitionItemOrder.length} 项
-            </MonoText>
           </Flex>
           <Box flex="1">
+            <ItemButton
+              type="button"
+              display="flex"
+              alignItems="center"
+              width="full"
+              height="42px"
+              px="14px"
+              bg={selectedItemId === 'windowBinding' ? 'goldWash' : 'panel'}
+              border="none"
+              borderBottomWidth="1px"
+              borderColor="lineSoft"
+              cursor="pointer"
+              onClick={() => setSelectedItemId('windowBinding')}
+            >
+              <Scan size={15} color="var(--chakra-colors-gold)" />
+              <Text
+                ml="10px"
+                flex="1"
+                textAlign="left"
+                fontSize="13px"
+                fontWeight="600"
+                color={selectedItemId === 'windowBinding' ? 'gold' : 'textMain'}
+              >
+                临时窗口绑定
+              </Text>
+              <Dot
+                tone={
+                  temporaryBinding?.matchRules.groups.length ? 'jade' : 'amber'
+                }
+              />
+            </ItemButton>
+            <ItemButton
+              type="button"
+              display="flex"
+              alignItems="center"
+              width="full"
+              height="36px"
+              px="14px"
+              bg={selectedItemId === 'windowBinding' ? 'panel' : 'goldWash'}
+              border="none"
+              borderBottomWidth="1px"
+              borderColor="lineSoft"
+              cursor="pointer"
+              onClick={() => {
+                if (!temporaryBinding?.matchRules.groups.length) {
+                  pushToast('请先绑定窗口，再配置识别项', { tone: 'red' });
+                  return;
+                }
+                setSelectedItemId(recognitionItems[0]?.id ?? 'currentMap');
+              }}
+            >
+              <Crosshair size={15} color="var(--chakra-colors-gold)" />
+              <Text
+                ml="10px"
+                flex="1"
+                textAlign="left"
+                fontSize="13px"
+                fontWeight="600"
+                color={selectedItemId === 'windowBinding' ? 'textMain' : 'gold'}
+              >
+                识别项
+              </Text>
+              <MonoText fontSize="10.5px" color="textFaint">
+                {recognitionItemOrder.length} 项
+              </MonoText>
+            </ItemButton>
             <Flex align="center" height="22px" px="14px">
               <Text fontSize="10px" color="textFaint">
                 必录 · 4
@@ -2829,7 +3275,14 @@ export function TemplatesSection() {
                   bg={selectedItemId === item.id ? 'goldWash' : 'panel'}
                   border="none"
                   cursor="pointer"
-                  onClick={() => setSelectedItemId(item.id)}
+                  onClick={() => {
+                    if (!temporaryBinding?.matchRules.groups.length) {
+                      pushToast('请先绑定窗口，再配置识别项', { tone: 'red' });
+                      setSelectedItemId('windowBinding');
+                      return;
+                    }
+                    setSelectedItemId(item.id);
+                  }}
                 >
                   <MonoText
                     width="24px"
@@ -2882,7 +3335,14 @@ export function TemplatesSection() {
                   bg={selectedItemId === item.id ? 'goldWash' : 'panel'}
                   border="none"
                   cursor="pointer"
-                  onClick={() => setSelectedItemId(item.id)}
+                  onClick={() => {
+                    if (!temporaryBinding?.matchRules.groups.length) {
+                      pushToast('请先绑定窗口，再配置识别项', { tone: 'red' });
+                      setSelectedItemId('windowBinding');
+                      return;
+                    }
+                    setSelectedItemId(item.id);
+                  }}
                 >
                   <MonoText
                     width="24px"
@@ -2919,23 +3379,45 @@ export function TemplatesSection() {
           </Box>
         </Flex>
 
-        <DetailPanel
-          key={selectedItem.id}
-          item={selectedItem}
-          draft={
-            selectedDraft ?? draftFromItem(selectedItem.id as RecognitionItemId)
-          }
-          testResult={testResults[selectedItem.id as RecognitionItemId]}
-          testValue={testValues[selectedItem.id as RecognitionItemId] ?? ''}
-          testError={testErrors[selectedItem.id as RecognitionItemId]}
-          testing={ocrBusy[selectedItem.id as RecognitionItemId] ?? false}
-          onDraftChange={handleDraftChange}
-          onTestValueChange={handleTestValueChange}
-          onRequestRoi={() => void requestRoi(selectedItem)}
-          onSave={handleSaveRules}
-          onTest={handleTestRecognition}
-          onToast={pushToast}
-        />
+        {selectedItemId === 'windowBinding' ? (
+          <TemplateWindowBindingPanel
+            templateName={selectedModel?.name ?? ''}
+            plan={plan}
+            plans={plans}
+            binding={temporaryBinding}
+            onBindingChange={setTemporaryBinding}
+            selectedWindowHandle={selectedWindowHandle}
+            onSelectWindow={(handle) =>
+              setSelectedWindowHandles((current) => ({
+                ...current,
+                [selectedTemplate]: handle,
+              }))
+            }
+            onSelectPlan={onSelectPlan}
+            onReady={() =>
+              setSelectedItemId(recognitionItems[0]?.id ?? 'currentMap')
+            }
+          />
+        ) : selectedItem ? (
+          <DetailPanel
+            key={selectedItem.id}
+            item={selectedItem}
+            draft={
+              selectedDraft ??
+              draftFromItem(selectedItem.id as RecognitionItemId)
+            }
+            testResult={testResults[selectedItem.id as RecognitionItemId]}
+            testValue={testValues[selectedItem.id as RecognitionItemId] ?? ''}
+            testError={testErrors[selectedItem.id as RecognitionItemId]}
+            testing={ocrBusy[selectedItem.id as RecognitionItemId] ?? false}
+            onDraftChange={handleDraftChange}
+            onTestValueChange={handleTestValueChange}
+            onRequestRoi={() => void requestRoi(selectedItem)}
+            onSave={handleSaveRules}
+            onTest={handleTestRecognition}
+            onToast={pushToast}
+          />
+        ) : null}
       </Flex>
 
       <TemplateContextMenu
@@ -2946,32 +3428,49 @@ export function TemplatesSection() {
       <TemplateDialog
         key={`${dialog?.type ?? 'closed'}-${dialog?.template?.id ?? 'new'}`}
         state={dialog}
+        templates={templates}
         onClose={() => setDialog(null)}
-        onConfirm={(name) => {
+        onConfirm={(name, sourceTemplateId) => {
           const type = dialog?.type;
           const dialogTemplateId = dialog?.template?.id;
           const model = dialogTemplateId
             ? plan.mapTemplates.find((row) => row.id === dialogTemplateId)
             : undefined;
-          setDialog(null);
           if (!type) return;
           if (type === 'create') {
+            const source = sourceTemplateId
+              ? plan.mapTemplates.find((row) => row.id === sourceTemplateId)
+              : undefined;
+            if (sourceTemplateId && !source) {
+              pushToast('来源地图模板已不存在，请重新选择', { tone: 'red' });
+              return;
+            }
+            setDialog(null);
             const template: MapTemplate = {
               id: `tpl-${Date.now().toString(36)}`,
               name,
-              isDefault: plan.mapTemplates.length === 0,
-              recognitionItems: [],
+              isDefault: false,
+              inheritDefault: false,
+              recognitionItems: source
+                ? snapshotTemplateRecognitionItems(plan.mapTemplates, source)
+                : [],
               disabledItems: [],
             };
             void run(
               () => planApi.saveGlobalTemplate(template),
               '模板已创建',
             ).then((saved) => {
-              if (saved) setSelectedTemplate(template.id);
+              if (saved) {
+                pendingTemplateSelection.current = template.id;
+                setSelectedTemplate(template.id);
+                setSelectedItemId('windowBinding');
+                onSelectPlan('');
+              }
             });
             return;
           }
           if (!model) return;
+          setDialog(null);
           if (type === 'rename') {
             void run(
               () => planApi.saveGlobalTemplate({ ...model, name }),
@@ -2985,15 +3484,23 @@ export function TemplatesSection() {
               id: `tpl-${Date.now().toString(36)}`,
               name,
               isDefault: false,
-              recognitionItems: model.recognitionItems.map((item) => ({
-                ...item,
-              })),
+              inheritDefault: false,
+              recognitionItems: snapshotTemplateRecognitionItems(
+                plan.mapTemplates,
+                model,
+              ),
+              disabledItems: [],
             };
             void run(
               () => planApi.saveGlobalTemplate(copy),
               `已复制模板「${name}」`,
             ).then((saved) => {
-              if (saved) setSelectedTemplate(copy.id);
+              if (saved) {
+                pendingTemplateSelection.current = copy.id;
+                setSelectedTemplate(copy.id);
+                setSelectedItemId('windowBinding');
+                onSelectPlan('');
+              }
             });
             return;
           }
@@ -3034,7 +3541,7 @@ export function GlobalTemplatesPage() {
   const queryClient = useQueryClient();
   const { data: plans = [] } = useQuery(planLibraryQuery);
   const [selectedPlanId, setSelectedPlanId] = useState('');
-  const boundPlan = plans.find((item) => item.id === selectedPlanId) ?? plans[0];
+  const boundPlan = plans.find((item) => item.id === selectedPlanId);
   const plan = boundPlan ?? ({ id: '', mapTemplates: [] } as unknown as Plan);
   const refresh = async () => {
     await queryClient.invalidateQueries({ queryKey: ['plans'] });
@@ -3046,41 +3553,46 @@ export function GlobalTemplatesPage() {
       await refresh();
       return true;
     } catch (error) {
-      pushToast(error instanceof Error ? error.message : String(error), { tone: 'red' });
+      pushToast(error instanceof Error ? error.message : String(error), {
+        tone: 'red',
+      });
       return false;
     }
   };
   return (
-    <PlanWorkspaceContext.Provider value={{
-      plan,
-      planId: plan.id,
-      ordinal: 1,
-      refresh,
-      run,
-      toastError: (message) => pushToast(message, { tone: 'red' }),
-    }}>
-      <Flex direction="column" flex="1" minW="0" minH="0" p={{ base: '14px', lg: '26px 36px' }} gap="14px" overflowY="auto">
+    <PlanWorkspaceContext.Provider
+      value={{
+        plan,
+        planId: plan.id,
+        ordinal: 1,
+        refresh,
+        run,
+        toastError: (message) => pushToast(message, { tone: 'red' }),
+      }}
+    >
+      <Flex
+        direction="column"
+        flex="1"
+        minW="0"
+        minH="0"
+        p={{ base: '14px', lg: '26px 36px' }}
+        gap="14px"
+        overflowY="auto"
+      >
         <Flex align="center" gap="12px" flexWrap="wrap">
           <Box flex="1" minW="220px">
-            <Text fontSize="10px" color="gold" letterSpacing="1.5px">MAP TEMPLATES</Text>
-            <Text as="h1" fontFamily="heading" fontSize="25px" color="textMain">地图模板</Text>
-            <Text fontSize="11px" color="textSub">可配置多个模板，进图方案的每个环节可选择不同模板。</Text>
+            <Text fontSize="10px" color="gold" letterSpacing="1.5px">
+              MAP TEMPLATES
+            </Text>
+            <Text as="h1" fontFamily="heading" fontSize="25px" color="textMain">
+              地图模板
+            </Text>
+            <Text fontSize="11px" color="textSub">
+              可配置多个模板，进图方案的每个环节可选择不同模板。
+            </Text>
           </Box>
-          <Flex align="center" gap="7px">
-            <Text fontSize="10px" color="textFaint">识别测试窗口</Text>
-            <chakra.select
-              aria-label="识别测试窗口所属方案"
-              value={boundPlan?.id ?? ''}
-              onChange={(event) => setSelectedPlanId(event.currentTarget.value)}
-              bg="inkRaise" borderWidth="1px" borderColor="line" color="textMain"
-              fontSize="11px" px="8px" height="30px" minW="125px"
-            >
-              {plans.length === 0 ? <option value="">暂无方案</option> : null}
-              {plans.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-            </chakra.select>
-          </Flex>
         </Flex>
-        <TemplatesSection />
+        <TemplatesSection plans={plans} onSelectPlan={setSelectedPlanId} />
       </Flex>
     </PlanWorkspaceContext.Provider>
   );
