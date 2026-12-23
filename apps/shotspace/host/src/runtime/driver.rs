@@ -1484,17 +1484,19 @@ impl ExecutionDriver {
         }
 
         let movement_action = matches!(action, PendingAction::RightClick { .. } | PendingAction::RandomMove { .. });
-        let transfer_click = matches!(action, PendingAction::Standard { click: Some(_), .. })
-            && world.progress.as_ref().and_then(|progress| {
-                world.route.stages.iter().find(|stage| stage.id == progress.stage_id)
-            }).is_some_and(|stage| stage.kind == crate::plan::StageKind::Transfer);
+        let physical_click = matches!(action, PendingAction::TemporaryGrindToggle { .. })
+            || (matches!(action, PendingAction::Standard { click: Some(_), .. })
+                && (pending.is_ui_operation
+                    || world.progress.as_ref().and_then(|progress| {
+                        world.route.stages.iter().find(|stage| stage.id == progress.stage_id)
+                    }).is_some_and(|stage| stage.kind == crate::plan::StageKind::Transfer)));
         let foreground = self.services.foreground.as_ref().map_or(Ok(()), |guard| {
             guard
                 .ensure_input_allowed(&world.window_handle)
                 .and_then(|()| {
                     let required = if movement_action {
                         self.services.input.requires_foreground_for_transfer_move()
-                    } else if transfer_click {
+                    } else if physical_click {
                         self.services.input.requires_foreground_for_transfer_click()
                     } else {
                         self.services.input.requires_foreground()
@@ -1513,7 +1515,7 @@ impl ExecutionDriver {
                         Some(&world.instance_id),
                         format!("寻路受攻击恢复：{}临时挂机，点击 {screen:?}", if *enable { "开启" } else { "关闭" }),
                     );
-                    self.services.input.click(*screen)
+                    self.services.input.transfer_click(*screen)
                 }
                 PendingAction::RightClick {
                     screen,
@@ -1564,7 +1566,7 @@ impl ExecutionDriver {
                         &world.instance_id,
                         *click,
                         &pending.events,
-                        transfer_click,
+                        physical_click,
                     )
                 }
             },
@@ -2311,12 +2313,7 @@ impl ExecutionDriver {
             pending.map_wait_next_poll_ms = Some(now_ms.saturating_add(STAGE_MAP_WAIT_POLL_MS));
             return Ok(Some(ActionPlan::Wait));
         };
-        let normalize = |value: &str| {
-            value
-                .chars()
-                .filter(|character| !character.is_whitespace())
-                .collect::<String>()
-        };
+        let normalize = super::map_name::normalize_map_name;
         if normalize(&current) == normalize(required) {
             if waiting || awaited_stop || self.map_transition_pending || pending.map_check_after_stop {
                 logging::debug(

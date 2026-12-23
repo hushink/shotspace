@@ -18,6 +18,7 @@ mod guard;
 mod instance;
 mod lease;
 mod logging;
+mod map_name;
 mod manager;
 mod recognition;
 mod recognition_jobs;

@@ -3560,7 +3560,7 @@ fn auto_grind_detection_does_not_block_transfer_to_target_map() {
 }
 
 #[test]
-fn auto_grinding_skips_all_game_operations_until_disabled() {
+fn auto_grind_detection_does_not_block_unfinished_grind_stage() {
     let input = RecordingInput::new();
     let snapshot = ScriptedSnapshot::in_auto_grind(vec![Some((100, 100)); 10]);
     let mut grind_stage = stage(
@@ -3574,27 +3574,6 @@ fn auto_grinding_skips_all_game_operations_until_disabled() {
 
     assert_eq!(
         executor.tick(0, noexcept()),
-        shotspace_lib::runtime::ExecutorTick::Running
-    );
-    assert!(
-        input.calls().is_empty(),
-        "快照确认识别到自动挂机为真后，不应执行寻路或点击等操作"
-    );
-    assert_eq!(
-        executor.tick(100, noexcept()),
-        shotspace_lib::runtime::ExecutorTick::Running
-    );
-    assert!(input.calls().is_empty());
-    let events = executor.take_events();
-    assert!(!events.iter().any(|event| matches!(
-        event.kind,
-        RuntimeEventKind::StepSucceeded { .. } | RuntimeEventKind::RoundSettled { .. }
-    )));
-
-    snapshot.set_auto_grind(false);
-    executor.refresh_hud_snapshot(200);
-    assert_eq!(
-        executor.tick(200, noexcept()),
         shotspace_lib::runtime::ExecutorTick::RoundCompleted {
             route_id: "r1".into(),
             round: 1,
@@ -3606,12 +3585,12 @@ fn auto_grinding_skips_all_game_operations_until_disabled() {
             MapPoint::new(100, 100),
             MapPoint::new(101, 100)
         ))],
-        "自动挂机结束后应恢复按当前步骤执行操作"
+        "终点环节尚未执行时，已有挂机状态不能阻断目标位置操作"
     );
 }
 
 #[test]
-fn auto_grinding_confirmed_mid_round_freezes_steps_until_disabled() {
+fn auto_grind_detection_does_not_freeze_unfinished_grind_steps() {
     let input = RecordingInput::new();
     let snapshot = ScriptedSnapshot::new(vec![Some((100, 100)); 10]);
     let plan = plan_with(vec![route(
@@ -3674,18 +3653,6 @@ fn auto_grinding_confirmed_mid_round_freezes_steps_until_disabled() {
     );
     assert_eq!(
         executor.tick(600, noexcept()),
-        shotspace_lib::runtime::ExecutorTick::Running
-    );
-    assert_eq!(
-        input.calls().len(),
-        2,
-        "自动挂机确认期间不应继续执行后续键鼠操作或推进步骤"
-    );
-
-    snapshot.set_auto_grind(false);
-    executor.refresh_hud_snapshot(700);
-    assert_eq!(
-        executor.tick(700, noexcept()),
         shotspace_lib::runtime::ExecutorTick::RoundCompleted {
             route_id: "r1".into(),
             round: 1,

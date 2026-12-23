@@ -181,11 +181,7 @@ function buildRecognitionRows(
       label: recognitionLabels[item],
       type,
       required: requiredRecognitionItems.has(item),
-      source: disabled
-        ? '已禁用'
-        : own
-          ? '本模板'
-          : '未配置',
+      source: disabled ? '已禁用' : own ? '本模板' : '未配置',
       method: config
         ? config.dataType === 'boolean' &&
           config.method.kind === 'templateMatch'
@@ -1231,7 +1227,12 @@ function TemplateMatchCard({
               扫描范围
             </Text>
             <Text fontSize="9.5px" lineHeight="14px" color="textMain">
-              整个 ROI · {colorFallback ? '任意命中像素即可' : '未启用'}
+              整个 ROI ·{' '}
+              {colorFallback
+                ? colorFallback.minPixelRatio > 0
+                  ? `命中像素至少 ${(colorFallback.minPixelRatio * 100).toFixed(1)}%`
+                  : '任意命中像素即可'
+                : '未启用'}
             </Text>
           </Flex>
           <Flex
@@ -2226,7 +2227,10 @@ function TemplateWindowBindingPanel({
   const addTitleRule = () => {
     const title = windowTitle.trim();
     if (!plan.id) {
-      pushToast(plans.length ? '请先选择测试窗口来源方案' : '请先新建进图方案', { tone: 'red' });
+      pushToast(
+        plans.length ? '请先选择测试窗口来源方案' : '请先新建进图方案',
+        { tone: 'red' },
+      );
       return;
     }
     if (!title) {
@@ -2605,7 +2609,9 @@ export function TemplatesSection({
     [temporaryBinding, selectedWindowHandle],
   );
   useEffect(() => {
-    if (plan.mapTemplates.some((template) => template.id === selectedTemplate)) {
+    if (
+      plan.mapTemplates.some((template) => template.id === selectedTemplate)
+    ) {
       if (pendingTemplateSelection.current === selectedTemplate) {
         pendingTemplateSelection.current = null;
       }

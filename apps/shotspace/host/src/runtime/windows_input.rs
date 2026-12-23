@@ -12,8 +12,9 @@ use legend_coords::ScreenPoint;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Input::KeyboardAndMouse::{MAPVK_VK_TO_VSC, MapVirtualKeyW, VkKeyScanW};
+use windows::Win32::UI::Input::KeyboardAndMouse::{MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, mouse_event};
 use windows::Win32::UI::WindowsAndMessaging::{
-    IsWindow, PostMessageW, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
+    GetCursorPos, IsWindow, PostMessageW, SetCursorPos, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
     WM_MBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
@@ -96,7 +97,9 @@ impl InputDriver for WindowsInputDriver {
     }
     fn transfer_click(&self, point: ScreenPoint) -> Result<(), String> {
         match &self.movement {
-            Some(driver) => driver.click(point),
+            // 游戏的挂机按钮需要真实前台点击。直接设置系统光标位置并延长按下
+            // 时间，避免 Enigo 的绝对坐标换算在多显示器 DPI 下偏离实际位置。
+            Some(_) => click_foreground_control(point),
             None => self.inner.click(point),
         }
     }
@@ -129,6 +132,25 @@ impl InputDriver for WindowsInputDriver {
         let movement = self.movement.as_ref().map(EnigoInputDriver::release_all);
         regular.and(movement.unwrap_or(Ok(())))
     }
+}
+
+fn click_foreground_control(point: ScreenPoint) -> Result<(), String> {
+    unsafe { SetCursorPos(point.x, point.y) }
+        .map_err(|error| format!("无法定位游戏控件：{error}"))?;
+    std::thread::sleep(Duration::from_millis(CURSOR_SETTLE_MS));
+    let mut actual = POINT::default();
+    unsafe { GetCursorPos(&mut actual) }
+        .map_err(|error| format!("无法核对游戏控件位置：{error}"))?;
+    if (actual.x - point.x).abs() > 2 || (actual.y - point.y).abs() > 2 {
+        return Err(format!(
+            "游戏控件点击位置偏移：目标 ({}, {})，实际 ({}, {})",
+            point.x, point.y, actual.x, actual.y
+        ));
+    }
+    unsafe { mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0) };
+    std::thread::sleep(Duration::from_millis(60));
+    unsafe { mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0) };
+    Ok(())
 }
 
 fn parse_hwnd(handle: &str) -> Result<HWND, String> {

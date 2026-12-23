@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import re
@@ -23,7 +24,6 @@ NAME = f"shotspace-{VERSION}-{DATE}-r{REVISION}"
 DEST = DIST / NAME
 ARCHIVE = DIST / f"{NAME}.zip"
 SOURCE_RESOURCES = ROOT / "apps" / "shotspace" / "host" / "resources"
-SOURCE_DB = SOURCE_RESOURCES / "data" / "shotspace.sqlite3"
 SOURCE_EXE = ROOT / "target" / "release" / "shotspace.exe"
 FRONTEND_INDEX = ROOT / "apps" / "shotspace" / "frontend" / "dist" / "index.html"
 
@@ -48,9 +48,14 @@ def referenced_images(db: sqlite3.Connection) -> set[str]:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description="Package Shotspace with a consistent live database snapshot")
+    parser.add_argument("--resources-source", type=Path, default=SOURCE_RESOURCES)
+    args = parser.parse_args()
+    source_resources = args.resources_source.resolve()
+    source_db = source_resources / "data" / "shotspace.sqlite3"
     if DEST.exists() or ARCHIVE.exists():
         raise SystemExit(f"Package already exists: {DEST} or {ARCHIVE}")
-    if not SOURCE_EXE.is_file() or not SOURCE_DB.is_file():
+    if not SOURCE_EXE.is_file() or not source_db.is_file():
         raise SystemExit("Release executable or source database is missing")
     if not FRONTEND_INDEX.is_file():
         raise SystemExit("Production frontend has not been built")
@@ -63,13 +68,13 @@ def main() -> None:
     data = resources / "data"
     data.mkdir(parents=True)
     shutil.copy2(SOURCE_EXE, DEST / "shotspace.exe")
-    shutil.copytree(SOURCE_RESOURCES / "ocr", resources / "ocr")
-    shutil.copytree(SOURCE_RESOURCES / "template-images", resources / "template-images")
-    source_backups = SOURCE_RESOURCES / "data" / "backups"
+    shutil.copytree(source_resources / "ocr", resources / "ocr")
+    shutil.copytree(source_resources / "template-images", resources / "template-images")
+    source_backups = source_resources / "data" / "backups"
     if source_backups.is_dir():
         shutil.copytree(source_backups, data / "backups")
 
-    source = sqlite3.connect(f"file:{SOURCE_DB.as_posix()}?mode=ro", uri=True)
+    source = sqlite3.connect(f"file:{source_db.as_posix()}?mode=ro", uri=True)
     live_copy = data / "shotspace.sqlite3"
     target = sqlite3.connect(live_copy)
     try:
@@ -123,6 +128,7 @@ def main() -> None:
 
     print(json.dumps({
         "archive": str(ARCHIVE),
+        "source_db": str(source_db),
         "archive_bytes": ARCHIVE.stat().st_size,
         "exe_sha256": digest(DEST / "shotspace.exe"),
         "db_sha256": digest(live_copy),

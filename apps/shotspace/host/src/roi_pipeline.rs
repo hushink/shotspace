@@ -258,7 +258,7 @@ impl TemplateMatchRecognizer {
         }
         if let Some(fallback) = &self.color_fallback {
             let ratio = color_ratio(crop, fallback);
-            if ratio > 0.0 {
+            if ratio > 0.0 && ratio >= fallback.min_pixel_ratio {
                 return TemplateMatchEvaluation {
                     matched: true,
                     similarity,
@@ -1050,7 +1050,7 @@ mod tests {
     }
 
     #[test]
-    fn color_fallback_matches_with_a_single_pixel() {
+    fn color_fallback_respects_minimum_pixel_ratio() {
         let recognizer = TemplateMatchRecognizer::new(
             solid_image([0, 200, 0, 255]),
             0.99,
@@ -1066,8 +1066,8 @@ mod tests {
 
         let evaluation = recognizer.evaluate(&crop);
 
-        assert!(evaluation.matched);
-        assert_eq!(evaluation.source, MatchSource::Color);
+        assert!(!evaluation.matched);
+        assert_eq!(evaluation.source, MatchSource::None);
         assert_eq!(evaluation.color_ratio, Some(0.0001));
     }
 }

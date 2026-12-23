@@ -385,7 +385,7 @@ pub struct ColorFallback {
     pub target_color: String,
     /// 颜色容差。
     pub tolerance: u8,
-    /// 旧版命中像素占比下限（0–1）；当前规则为任意命中像素即判真，仅保留兼容。
+    /// 目标颜色命中像素占比下限（0–1）；0 表示任意命中像素即可。
     pub min_pixel_ratio: f32,
 }
 

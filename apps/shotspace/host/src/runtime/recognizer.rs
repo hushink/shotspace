@@ -319,7 +319,7 @@ where
                                     let item_config = &pending[item_index].config;
                                     let outcome = recognitions
                                         .get(item_config.item.key())
-                                        .and_then(|raw| self.evaluate_item(item_config, raw).ok());
+                                        .and_then(|raw| self.evaluate_item(plan, item_config, raw).ok());
                                     outcomes[item_index] = outcome;
                                 }
                                 logging::debug(
@@ -483,6 +483,7 @@ where
 
     fn evaluate_item(
         &self,
+        plan: &Plan,
         config: &RecognitionItemConfig,
         raw: &RawRecognition,
     ) -> Result<RecognitionResult, String> {
@@ -509,7 +510,14 @@ where
                 let normalized = normalize_ocr_text(text);
                 let value =
                     evaluate(&config.config, &normalized).map_err(|error| error.to_string())?;
-                Ok(evaluated_result(value))
+                Ok(match (config.item, evaluated_result(value)) {
+                    (RecognitionItemId::CurrentMap, RecognitionResult::Text { value }) => {
+                        RecognitionResult::Text {
+                            value: super::map_name::resolve_ocr_map_name(&value, plan),
+                        }
+                    }
+                    (_, result) => result,
+                })
             }
         }
     }
@@ -1674,6 +1682,7 @@ mod tests {
 
     #[test]
     fn raw_recognition_kinds_are_checked_against_the_config() {
+        let plan = Plan::new("test", "test plan");
         // 模板匹配任务只接受布尔原始结果，OCR 任务只接受文本原始结果。
         let templates = TestTemplates::new(loot_template());
         let ocr = GrayOcr::default();
@@ -1690,13 +1699,13 @@ mod tests {
         );
         assert!(
             recognizer
-                .evaluate_item(&config, &RawRecognition::Text { text: "x".into() })
+                .evaluate_item(&plan, &config, &RawRecognition::Text { text: "x".into() })
                 .is_err()
         );
         let ocr_config = text_config(RecognitionItemId::CurrentMap, rect(0, 0, 100, 50));
         assert!(
             recognizer
-                .evaluate_item(&ocr_config, &RawRecognition::Boolean { matched: true })
+                .evaluate_item(&plan, &ocr_config, &RawRecognition::Boolean { matched: true })
                 .is_err()
         );
     }

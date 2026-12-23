@@ -132,6 +132,13 @@ impl ExecutionWorld {
     /// 自动挂机保护只作用于已经到达的路线终点。进图环节即使识别项
     /// 误报为真，也必须继续寻路，否则会永远停在路线第一步。
     pub fn auto_grind_guard_relevant(&self) -> bool {
+        self.snapshot
+            .as_ref()
+            .is_some_and(|snapshot| self.auto_grind_guard_relevant_with(snapshot))
+    }
+
+    /// 按指定快照判断终点挂机保护，供执行器使用最新的 HUD 或决策快照。
+    pub fn auto_grind_guard_relevant_with(&self, snapshot: &Snapshot) -> bool {
         let Some(progress) = &self.progress else {
             return false;
         };
@@ -139,21 +146,18 @@ impl ExecutionWorld {
             return false;
         };
         if progress.stage_id != target.id
+            || (progress.step_index as usize) < target.steps.len()
             || !(target.kind == StageKind::Grind
                 || target.steps.iter().any(|step| step.is_ui_operation))
         {
             return false;
         }
-        let Some(RecognitionResult::Text { value: current_map }) = self
-            .snapshot
-            .as_ref()
-            .and_then(|snapshot| snapshot.get(RecognitionItemId::CurrentMap))
+        let Some(RecognitionResult::Text { value: current_map }) = snapshot
+            .get(RecognitionItemId::CurrentMap)
         else {
             return false;
         };
-        let normalized = |map: &str| -> String {
-            map.chars().filter(|ch| !ch.is_whitespace()).collect()
-        };
+        let normalized = super::map_name::normalize_map_name;
         !target.map_name.trim().is_empty()
             && normalized(current_map) == normalized(&target.map_name)
     }
