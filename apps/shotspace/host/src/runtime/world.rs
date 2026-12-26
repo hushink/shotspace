@@ -29,7 +29,8 @@ pub struct WindowView {
     pub origin_y: i32,
 }
 
-/// 每实例可变的执行世界（作为 playact 的行为树 World）。
+/// 每实例可变的执行世界（由 playact2 决策节点共享）。
+#[derive(Clone)]
 pub struct ExecutionWorld {
     /// 实例 ID。
     pub instance_id: InstanceId,

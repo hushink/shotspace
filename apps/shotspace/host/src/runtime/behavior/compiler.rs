@@ -1,4 +1,4 @@
-//! playact 行为树编译器：方案模型 → 可执行行为树。
+//! playact2 行为树编译器：方案模型 → 可执行行为树。
 //!
 //! 映射：
 //! - 方案根 = `Selector`，每个启用的可执行路线一个分支；
@@ -10,14 +10,14 @@
 //! 路线轮转（顺序 / 随机 / 生效时段 / 轮次）由执行器驱动，
 //! 守卫条件根据执行器选中的路线决定本次激活哪个分支。
 
-use std::num::NonZeroUsize;
+use std::sync::Arc;
 
-use playact::{BehaviorTree, BehaviorTreeBuilder, BoxedNode, Condition, Retry, Selector, Sequence};
+use playact2::{NodeBuilder, Status, Tree, TreeBuilder, condition_fn, fallback, node, seq};
 
 use crate::plan::{Plan, RecognitionItemId, Route, StageId};
 
-use super::super::world::ExecutionWorld;
 use super::StepNode;
+use super::compat::{ExecutionTree, RetryNextTick, StepAdapter, WorldBridge};
 
 /// 行为树编译错误。
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -28,38 +28,50 @@ pub enum CompileError {
     /// 方案没有可执行的启用路线。
     #[error("没有可执行的启用路线")]
     NoRunnableRoutes,
-    /// playact 构建失败。
+    /// playact2 构建失败。
     #[error("行为树构建失败：{0}")]
     Build(String),
 }
 
-impl From<playact::BuildError> for CompileError {
-    fn from(error: playact::BuildError) -> Self {
+impl From<playact2::Error> for CompileError {
+    fn from(error: playact2::Error) -> Self {
         Self::Build(error.to_string())
     }
 }
 
 /// 把方案编译为行为树；启用的空路线（草稿）跳过，空环节视为错误。
-pub fn compile_plan(plan: &Plan) -> Result<BehaviorTree<ExecutionWorld>, CompileError> {
-    let max_attempts =
-        NonZeroUsize::new(usize::from(plan.route_plan.rotation.retries) + 1).expect("至少尝试一次");
+pub fn compile_plan(plan: &Plan) -> Result<ExecutionTree, CompileError> {
+    let bridge = WorldBridge::new();
+    // Validate while constructing the executor; the non-Send tree is rebuilt on its actor thread.
+    let _ = build_tree(plan, &bridge)?;
+    Ok(ExecutionTree::new(bridge, Arc::new(plan.clone())))
+}
+
+pub(super) fn build_tree(plan: &Plan, bridge: &WorldBridge) -> Result<Tree, CompileError> {
+    let max_attempts = i32::from(plan.route_plan.rotation.retries) + 1;
     let map_aware = plan_has_map_recognition(plan);
     let mut branches = Vec::new();
     for route in &plan.route_plan.routes {
         if !route.enabled || route.stages.is_empty() {
             continue;
         }
-        branches.push(compile_route_branch(route, max_attempts, map_aware)?);
+        branches.push(compile_route_branch(
+            route,
+            max_attempts,
+            map_aware,
+            bridge,
+        )?);
     }
     if branches.is_empty() {
         return Err(CompileError::NoRunnableRoutes);
     }
 
-    let root = Selector::new(branches).with_name("routes");
-    let tree = BehaviorTreeBuilder::<ExecutionWorld>::new(format!("plan:{}", plan.id.0))
-        .raw(Box::new(root))
-        .build()?;
-    Ok(tree)
+    let root = branches
+        .into_iter()
+        .fold(fallback().named("routes"), NodeBuilder::child);
+    Ok(TreeBuilder::new()
+        .named(format!("plan:{}", plan.id.0))
+        .build(root)?)
 }
 
 /// 方案是否启用当前地图识别（用于区分地图感知方案与纯测试方案）。
@@ -72,9 +84,10 @@ fn plan_has_map_recognition(plan: &Plan) -> bool {
     });
     default_has
         || plan.route_plan.routes.iter().any(|route| {
-            if route.template_id.as_ref().is_some_and(|id|
-                plan.effective_config(id, RecognitionItemId::CurrentMap).is_some()
-            ) {
+            if route.template_id.as_ref().is_some_and(|id| {
+                plan.effective_config(id, RecognitionItemId::CurrentMap)
+                    .is_some()
+            }) {
                 return true;
             }
             route.stages.iter().any(|stage| {
@@ -93,16 +106,17 @@ fn plan_has_map_recognition(plan: &Plan) -> bool {
 
 fn compile_route_branch(
     route: &Route,
-    max_attempts: NonZeroUsize,
+    max_attempts: i32,
     map_aware: bool,
-) -> Result<BoxedNode<ExecutionWorld>, CompileError> {
-    let max_attempts_u32 = u32::try_from(max_attempts.get()).unwrap_or(u32::MAX);
-    let mut stage_nodes: Vec<BoxedNode<ExecutionWorld>> = Vec::with_capacity(route.stages.len());
+    bridge: &WorldBridge,
+) -> Result<NodeBuilder, CompileError> {
+    let max_attempts_u32 = max_attempts as u32;
+    let mut stage_nodes = Vec::with_capacity(route.stages.len());
     for stage in &route.stages {
         if stage.steps.is_empty() {
             return Err(CompileError::EmptyStage(stage.id.clone()));
         }
-        let step_nodes: Vec<BoxedNode<ExecutionWorld>> = stage
+        let step_nodes: Vec<NodeBuilder> = stage
             .steps
             .iter()
             .enumerate()
@@ -115,40 +129,54 @@ fn compile_route_branch(
                     && !step.is_ui_operation
                     && step.coordinate.is_some()
                     && (step.screen_point.is_some() || map_aware);
-                let node = StepNode::new(
+                let step_node = StepNode::new(
                     stage.id.clone(),
                     stage.map_name.clone(),
-                    stage.template_id.clone().or_else(|| route.template_id.clone()),
+                    stage
+                        .template_id
+                        .clone()
+                        .or_else(|| route.template_id.clone()),
                     u32::try_from(index).unwrap_or(u32::MAX),
                     step.clone(),
                     max_attempts_u32,
                     approach_interaction,
                 );
-                Box::new(node) as BoxedNode<ExecutionWorld>
+                let name = step_node.name().to_owned();
+                node(StepAdapter::new(step_node, bridge.clone())).named(name)
             })
             .collect();
-        let stage_sequence = Sequence::new(step_nodes).with_name(format!("stage:{}", stage.id.0));
-        let retry = Retry::new(max_attempts, Box::new(stage_sequence))
-            .with_name(format!("retry:{}", stage.id.0));
-        stage_nodes.push(Box::new(retry));
+        let stage_sequence = step_nodes.into_iter().fold(
+            seq().named(format!("stage:{}", stage.id.0)),
+            NodeBuilder::child,
+        );
+        let retry = node(RetryNextTick::new(max_attempts_u32))
+            .named(format!("retry:{}", stage.id.0))
+            .child(stage_sequence);
+        stage_nodes.push(retry);
     }
 
-    let route_sequence = Sequence::new(stage_nodes).with_name(format!("route:{}", route.id.0));
-    let route_id = route.id.clone();
-    let guard = Condition::new(
-        format!("route_selected:{}", route.id.0),
-        move |ctx: &playact::Context<'_, ExecutionWorld>| {
-            ctx.world_ref().selected_route.as_ref() == Some(&route_id)
-        },
+    let route_sequence = stage_nodes.into_iter().fold(
+        seq().named(format!("route:{}", route.id.0)),
+        NodeBuilder::child,
     );
-    let branch = Sequence::new(vec![Box::new(guard), Box::new(route_sequence)])
-        .with_name(format!("branch:{}", route.id.0));
-    Ok(Box::new(branch))
+    let route_id = route.id.clone();
+    let guard_bridge = bridge.clone();
+    let guard = condition_fn(format!("route_selected:{}", route.id.0), move |_| {
+        Ok(if guard_bridge.selected_route(&route_id) {
+            Status::Success
+        } else {
+            Status::Failure
+        })
+    });
+    Ok(seq()
+        .named(format!("branch:{}", route.id.0))
+        .child(guard)
+        .child(route_sequence))
 }
 
 #[cfg(test)]
 mod tests {
-    use playact::{Kind, TreeDescription};
+    use playact2::{NodeKind, NodeSnapshot, TreeSnapshot};
 
     use crate::plan::{Plan, Route, Stage, StageKind, Step};
 
@@ -194,11 +222,12 @@ mod tests {
         plan
     }
 
-    fn find<'a>(node: &'a TreeDescription, name: &str) -> Option<&'a TreeDescription> {
-        if node.name == name {
-            return Some(node);
-        }
-        node.children.iter().find_map(|child| find(child, name))
+    fn find<'a>(tree: &'a TreeSnapshot, name: &str) -> Option<&'a NodeSnapshot> {
+        tree.nodes.iter().find(|node| node.name == name)
+    }
+
+    fn child<'a>(tree: &'a TreeSnapshot, parent: &NodeSnapshot, index: usize) -> &'a NodeSnapshot {
+        &tree.nodes[parent.children[index].raw() as usize]
     }
 
     #[test]
@@ -219,43 +248,47 @@ mod tests {
         ]);
 
         let tree = compile_plan(&plan).expect("编译应成功");
-        let root = tree.describe();
+        let snapshot = tree.snapshot();
+        let root = &snapshot.nodes[snapshot.root.raw() as usize];
 
         assert_eq!(root.name, "routes");
-        assert_eq!(root.kind, Kind::Selector);
+        assert_eq!(root.kind, NodeKind::Control);
         assert_eq!(root.children.len(), 2, "禁用的路线不参与编译");
 
-        let branch = &root.children[0];
+        let branch = child(&snapshot, root, 0);
         assert_eq!(branch.name, "branch:r1");
-        assert_eq!(branch.kind, Kind::Sequence);
+        assert_eq!(branch.kind, NodeKind::Control);
         assert_eq!(branch.children.len(), 2);
-        assert_eq!(branch.children[0].kind, Kind::Condition);
-        assert_eq!(branch.children[0].name, "route_selected:r1");
+        assert_eq!(child(&snapshot, branch, 0).kind, NodeKind::Condition);
+        assert_eq!(child(&snapshot, branch, 0).name, "route_selected:r1");
 
-        let stages = &branch.children[1];
+        let stages = child(&snapshot, branch, 1);
         assert_eq!(stages.name, "route:r1");
-        assert_eq!(stages.kind, Kind::Sequence);
+        assert_eq!(stages.kind, NodeKind::Control);
         assert_eq!(stages.children.len(), 2);
 
-        let retry = &stages.children[0];
+        let retry = child(&snapshot, stages, 0);
         assert_eq!(retry.name, "retry:s1");
-        assert_eq!(retry.kind, Kind::Retry);
+        assert_eq!(retry.kind, NodeKind::Decorator);
         assert_eq!(retry.children.len(), 1);
 
-        let stage_sequence = &retry.children[0];
+        let stage_sequence = child(&snapshot, retry, 0);
         assert_eq!(stage_sequence.name, "stage:s1");
-        assert_eq!(stage_sequence.kind, Kind::Sequence);
+        assert_eq!(stage_sequence.kind, NodeKind::Control);
         assert_eq!(stage_sequence.children.len(), 2);
-        assert_eq!(stage_sequence.children[0].name, "step:st1");
-        assert_eq!(stage_sequence.children[0].kind, Kind::Action);
-        assert_eq!(stage_sequence.children[1].name, "step:st2");
+        assert_eq!(child(&snapshot, stage_sequence, 0).name, "step:st1");
+        assert_eq!(child(&snapshot, stage_sequence, 0).kind, NodeKind::Action);
+        assert_eq!(child(&snapshot, stage_sequence, 1).name, "step:st2");
 
-        let second_stage = &stages.children[1];
+        let second_stage = child(&snapshot, stages, 1);
         assert_eq!(second_stage.name, "retry:s2");
-        assert_eq!(second_stage.children[0].children[0].name, "step:st3");
+        assert_eq!(
+            child(&snapshot, child(&snapshot, second_stage, 0), 0).name,
+            "step:st3"
+        );
 
-        assert_eq!(root.children[1].name, "branch:r3");
-        assert!(find(&root, "route_selected:r2").is_none());
+        assert_eq!(child(&snapshot, root, 1).name, "branch:r3");
+        assert!(find(&snapshot, "route_selected:r2").is_none());
     }
 
     #[test]
@@ -266,10 +299,11 @@ mod tests {
         ]);
 
         let tree = compile_plan(&plan).expect("空路线应跳过");
-        let root = tree.describe();
+        let snapshot = tree.snapshot();
+        let root = &snapshot.nodes[snapshot.root.raw() as usize];
 
         assert_eq!(root.children.len(), 1);
-        assert_eq!(root.children[0].name, "branch:r1");
+        assert_eq!(child(&snapshot, root, 0).name, "branch:r1");
     }
 
     #[test]

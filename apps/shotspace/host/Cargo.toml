@@ -41,7 +41,7 @@ image = { workspace = true }
 rusto-rs = { workspace = true }
 xcap = { workspace = true }
 legend-coords = { workspace = true }
-playact = { workspace = true }
+playact2 = { workspace = true }
 chrono = { workspace = true }
 license-core = { workspace = true }
 hex = { workspace = true }

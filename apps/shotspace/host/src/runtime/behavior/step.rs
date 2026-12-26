@@ -7,7 +7,9 @@
 //! 4. 任一步失败 → 发出 `StepFailed` 事件并返回 `Failure`，由环节级 `Retry` 重试。
 
 use legend_coords::MapPoint;
-use playact::{Context, Kind, Node, Status};
+use playact2::Status;
+
+use super::compat::Context;
 
 use crate::plan::{RECOGNITION_ITEMS, StageId, Step, TemplateId};
 
@@ -85,7 +87,7 @@ impl StepNode {
             .ok_or_else(|| "缺少默认模板".to_string())
     }
 
-    fn start(&mut self, ctx: &mut Context<'_, ExecutionWorld>, now_ms: i64) -> Status {
+    fn start(&mut self, ctx: &mut Context<'_>, now_ms: i64) -> Status {
         let template_id = match self.resolve_template(ctx.world_ref()) {
             Ok(template_id) => template_id,
             Err(reason) => return self.fail(ctx, reason, now_ms),
@@ -144,7 +146,7 @@ impl StepNode {
             || (stage_index == resume_index && self.step_index < world.resume_step_index)
     }
 
-    fn after_snapshot(&mut self, ctx: &mut Context<'_, ExecutionWorld>, now_ms: i64) -> Status {
+    fn after_snapshot(&mut self, ctx: &mut Context<'_>, now_ms: i64) -> Status {
         match ctx.world().take_feedback() {
             Some(ExecutionFeedback::SnapshotReady) => {}
             Some(ExecutionFeedback::RecognizeFailed(reason)) => {
@@ -190,7 +192,7 @@ impl StepNode {
 
     fn after_input_command(
         &mut self,
-        ctx: &mut Context<'_, ExecutionWorld>,
+        ctx: &mut Context<'_>,
         now_ms: i64,
     ) -> Status {
         match ctx.world().take_feedback() {
@@ -204,7 +206,7 @@ impl StepNode {
         }
     }
 
-    fn after_input(&mut self, ctx: &mut Context<'_, ExecutionWorld>, now_ms: i64) -> Status {
+    fn after_input(&mut self, ctx: &mut Context<'_>, now_ms: i64) -> Status {
         if let Some(delay_ms) = self.step.delay_ms.filter(|delay| *delay > 0) {
             logging::debug(
                 Some(&ctx.world_ref().instance_id),
@@ -224,7 +226,7 @@ impl StepNode {
         }
     }
 
-    fn complete(&mut self, ctx: &mut Context<'_, ExecutionWorld>, now_ms: i64) -> Status {
+    fn complete(&mut self, ctx: &mut Context<'_>, now_ms: i64) -> Status {
         let stage_id = self.stage_id.clone();
         let step_index = self.step_index;
         let world = ctx.world();
@@ -268,7 +270,7 @@ impl StepNode {
 
     fn fail(
         &mut self,
-        ctx: &mut Context<'_, ExecutionWorld>,
+        ctx: &mut Context<'_>,
         reason: String,
         now_ms: i64,
     ) -> Status {
@@ -320,8 +322,8 @@ impl StepNode {
     }
 }
 
-impl Node<ExecutionWorld> for StepNode {
-    fn tick(&mut self, ctx: &mut Context<'_, ExecutionWorld>) -> Status {
+impl StepNode {
+    pub(super) fn tick(&mut self, ctx: &mut Context<'_>) -> Status {
         let now_ms = ctx.time().now.as_millis() as i64;
         match self.phase {
             StepPhase::Idle => {
@@ -352,20 +354,11 @@ impl Node<ExecutionWorld> for StepNode {
         }
     }
 
-    fn reset(&mut self) {
-        self.phase = StepPhase::Idle;
-        self.failures = 0;
-    }
-
-    fn abort(&mut self, _ctx: &mut Context<'_, ExecutionWorld>) {
+    pub(super) fn abort(&mut self, _ctx: &mut Context<'_>) {
         self.phase = StepPhase::Idle;
     }
 
-    fn name(&self) -> &str {
+    pub(super) fn name(&self) -> &str {
         &self.name
-    }
-
-    fn kind(&self) -> Kind {
-        Kind::Action
     }
 }

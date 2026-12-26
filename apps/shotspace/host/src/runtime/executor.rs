@@ -2,18 +2,18 @@
 //!
 //! 执行器把一帧拆成两半：执行层 [`super::ExecutionDriver`] 消费决策层发出的命令
 //! （租约 / 输入 / 识别作业调度），其中截图与 OCR 在 tick 外的执行线程完成、
-//! tick 仅非阻塞 poll Ack；决策层（playact 行为树）只读执行世界并输出命令与状态。
+//! tick 仅非阻塞 poll Ack；决策层（playact2 行为树）只读执行世界并输出命令与状态。
 //! 生产环境可把整个执行器放入独立实例线程（Actor 模式），由管理器非阻塞收发。
 
 use std::sync::Arc;
 
-use playact::{BehaviorTree, Status, Time};
+use playact2::Status;
 
 use crate::plan::{
     Plan, RecognitionItemId, RouteId, RouteRotationMode, Stage, StageKind, TemplateId, TimeOfDay,
 };
 
-use super::behavior::{CompileError, compile_plan};
+use super::behavior::{CompileError, ExecutionTree, Time, compile_plan};
 use super::command::RuntimeCommand;
 use super::driver::{ExecutionDriver, ExecutionServices};
 use super::event::{EventLevel, RuntimeEvent, RuntimeEventKind};
@@ -70,7 +70,7 @@ pub enum ExecutorTick {
 /// 单实例执行器。
 pub struct InstanceExecutor {
     world: ExecutionWorld,
-    tree: BehaviorTree<ExecutionWorld>,
+    tree: ExecutionTree,
     driver: ExecutionDriver,
     next_index: usize,
     used_routes: Vec<RouteId>,
@@ -398,13 +398,6 @@ impl InstanceExecutor {
                     logging::debug(
                         Some(&self.world.instance_id),
                         format!("行为树本轮返回 Skipped，保持运行等待下一帧 now={now_ms}"),
-                    );
-                    return ExecutorTick::Running;
-                }
-                _ => {
-                    logging::warn(
-                        Some(&self.world.instance_id),
-                        format!("行为树返回未知状态，保持运行等待下一帧 now={now_ms}"),
                     );
                     return ExecutorTick::Running;
                 }
@@ -2252,10 +2245,7 @@ mod tests {
             vec![stage("s1", vec![coordinate_step("st1", 102, 101)])],
         )]);
         let mut executor = executor_with(plan, services);
-        executor.tree = playact::BehaviorTreeBuilder::<ExecutionWorld>::new("skipped")
-            .action("skip", |_| Status::Skipped)
-            .build()
-            .expect("构建跳过行为树");
+        executor.tree = ExecutionTree::skipped(executor.world.plan.clone());
 
         assert_eq!(executor.tick(0, noon()), ExecutorTick::Running);
         assert_eq!(executor.tick(100, noon()), ExecutorTick::Running);

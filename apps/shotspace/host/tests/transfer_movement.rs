@@ -2425,7 +2425,7 @@ fn transfer_ignores_implausible_ocr_jump_while_dead_reckoning() {
 }
 
 #[test]
-fn immobilized_on_target_map_temporarily_grinds_then_resumes_pathfinding() {
+fn immobilized_on_target_map_tries_pathfinding_before_temporary_grind() {
     let input = RecordingInput::new();
     let snapshot = ScriptedSnapshot::new(vec![Some((100, 100)); 100]);
     let grind_button = ScreenPoint::new(800, 200);
@@ -2453,9 +2453,17 @@ fn immobilized_on_target_map_temporarily_grinds_then_resumes_pathfinding() {
     while input.calls().iter().filter(|call| **call == InputCall::Left(grind_button)).count() == 0 {
         executor.tick(now, noexcept());
         now += TRANSFER_MOVE_INTERVAL_MS;
-        assert!(now < 15_000, "原地受阻后应临时开启挂机");
+        assert!(
+            now < 60_000,
+            "充分尝试绕路后才应临时开启挂机：now={now}, calls={:?}",
+            input.calls()
+        );
     }
-    assert!(input.calls().iter().any(|call| matches!(call, InputCall::Right(_))));
+    assert!(
+        input.calls().iter().filter(|call| matches!(call, InputCall::Right(_))).count()
+            >= 8,
+        "前往目标坐标时应优先尝试移动和绕路，不能遇到小怪便提前挂机"
+    );
     assert_eq!(executor.progress().map(|p| p.step_index), Some(0));
 
     // 临时挂机期间人物恢复移动：关闭挂机，但仍停留在去终点坐标的步骤。

@@ -60,7 +60,7 @@ pub const MAX_TRANSFER_MOVE_CLICKS: usize = 512;
 pub const MAX_TRANSFER_UNVERIFIED_MOVE_CLICKS: usize = 3;
 /// 人物连续多次未移动（原地不动）后判定寻路被卡住。
 pub const MAX_TRANSFER_STUCK_MOVES: u32 = 10;
-/// 连续真实坐标不变时，先用目标地图的挂机动作清掉围攻角色的怪物。
+/// 至少确认连续受阻；临时清怪仅在所有绕路方向均失败后触发。
 const TEMPORARY_GRIND_STUCK_MOVES: u32 = 3;
 const TEMPORARY_GRIND_WAIT_MS: i64 = 5_000;
 const MAX_TEMPORARY_GRIND_CYCLES: u8 = 3;
@@ -2055,13 +2055,6 @@ impl ExecutionDriver {
                             } else if pending.last_click_from.is_some() {
                                 resolve_obstacle(pending, actual, target)?;
                             }
-                            if let Some(screen) = temporary_grind_screen(pending, world, actual, target) {
-                                return Ok(ActionPlan::Execute(PendingAction::TemporaryGrindToggle {
-                                    screen,
-                                    enable: true,
-                                    anchor: actual,
-                                }));
-                            }
                             if pending.approach_interaction && pending.move_clicks > 0 {
                                 pending.interaction_action_ready_at_ms = Some(
                                     now_ms.saturating_add(TRANSFER_INTERACTION_ACTION_DELAY_MS),
@@ -2118,7 +2111,19 @@ impl ExecutionDriver {
                     ));
                 }
                 let (waypoint, kind) = if !within_approach {
-                    next_move_waypoint(pending, anchor, target)?
+                    match next_move_waypoint(pending, anchor, target) {
+                        Ok(next) => next,
+                        Err(reason) => {
+                            if let Some(screen) = temporary_grind_screen(pending, world, anchor, target) {
+                                return Ok(ActionPlan::Execute(PendingAction::TemporaryGrindToggle {
+                                    screen,
+                                    enable: true,
+                                    anchor,
+                                }));
+                            }
+                            return Err(reason);
+                        }
+                    }
                 } else if anchor != target {
                     (
                         approach_waypoint(anchor, target, TRANSFER_MOVE_CLICK_DISTANCE),

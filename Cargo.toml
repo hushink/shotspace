@@ -18,7 +18,7 @@ xcap = { version = "0.10.1", features = ["wgc"] }
 rustautogui  = { version = "2.5.0" }
 enigo = { version = "0.6.1" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-playact = { version = "0.6", features = ["macros", "schema"]}
+playact2 = "0.0.10"
 anyhow = "1"
 thiserror = "2"
 log = "0.4"
